@@ -734,6 +734,21 @@ func normalizeSentFields(fields *PolicyFields, create, acl bool) error {
 	imported := fields.ACLImport != ""
 	order := requestOrder(fields.Rules)
 	err := normalizePublishableSorted(fields, create, order)
+	// CC rules count requests: the node runs only rate_limit and challenge (securitypublication
+	// compileCCV2RuleMatchAndAction). Checked on writes only — a stored policy still reads and compiles
+	// (CC-POLICY-UNPUBLISHABLE-ACTION-1: block was accepted, then 503 "cannot be represented safely" at publish).
+	if err == nil && fields.Kind == KindCC {
+		ruleOrder := order
+		if len(ruleOrder) != len(fields.Rules) {
+			ruleOrder = nil
+		}
+		for position, rule := range fields.Rules {
+			if rule.Action != ActionRateLimit && rule.Action != ActionChallenge {
+				err = refuse(rulePath(ruleOrder, position)+".action", fielderr.Invalid)
+				break
+			}
+		}
+	}
 	if err == nil && acl && fields.Kind == KindACL {
 		if len(order) != len(fields.Rules) {
 			order = nil

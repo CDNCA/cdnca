@@ -127,6 +127,8 @@ const ccCountFields = ['distinct_user_agents', 'status_404_count']
 // CC v7: JA4 equals / in.
 const ccFingerprintFields = ['ja4']
 const actions: SecurityPolicyAction[] = ['allow', 'block', 'rate_limit', 'challenge', 'log']
+// CC rules count requests: the node runs only rate limits and challenges (the server refuses the rest).
+const ccRuleActions: SecurityPolicyAction[] = ['rate_limit', 'challenge']
 const challengeTypes = ['js', 'five_second', 'click', 'simple_click', 'slider', 'simple_slider', 'captcha', 'rotate_image', 'redirect']
 const ccFilterTypes = ['req_rate', 'browser_verify_auto', 'five_second', 'click', 'simple_click', 'slider', 'simple_slider', 'captcha', 'rotate_image', '302_challenge', 'url_auth'] as const
 
@@ -466,7 +468,9 @@ function CCSystemRuleEditor({
 
 function emptyRule(action: SecurityPolicyAction = 'block'): RuleForm {
   return {
-    name: '', priority: 100, enabled: true, action, flow: 'stop', action_config: {},
+    name: '', priority: 100, enabled: true, action, flow: 'stop',
+    // A new CC rule starts as a 60 s / 120 requests rate limit: only the match is left to fill.
+    action_config: action === 'rate_limit' ? { rate_limit: { window_seconds: 60, max_requests: 120 } } : {},
     conditions: [{ field: 'client_ip', operator: 'ip_in_cidr', values: '' }],
   }
 }
@@ -773,7 +777,7 @@ function RulePolicyEditor({
   const sectionID = useId()
   useSubmitFieldError(form, submitError, onFieldMarked)
   // managed_waf (OWASP CRS rule sets) exists only in WAF policies.
-  const ruleActions = kind === 'waf' ? [...actions, 'ban' as const, 'managed_waf' as const] : actions
+  const ruleActions = kind === 'waf' ? [...actions, 'ban' as const, 'managed_waf' as const] : kind === 'cc' ? ccRuleActions : actions
   const catalog = useSystemRules(accessToken, kind === 'waf' ? 'waf_rule_set' : 'cc_rule_group', catalogKey)
   // PA-12: the CRS profile packs a managed_waf rule may select.
   const crsProfiles = useQuery({
@@ -843,7 +847,7 @@ function RulePolicyEditor({
     if (!open) return
     setDefaultMessage('')
     const values: PolicyForm = item ? formFromPolicy(item) : {
-			kind, name: '', description: '', enabled: true, default_action: 'allow', acl_import: '', rules: appendAllowRule ? [] : [emptyRule()],
+			kind, name: '', description: '', enabled: true, default_action: 'allow', acl_import: '', rules: appendAllowRule ? [] : [emptyRule(kind === 'cc' ? 'rate_limit' : undefined)],
       ...(kind === 'waf' ? wafSettingsToForm(undefined) : {}),
       ...(appendAllowRule && createTarget ? { target_scope_id: createTarget.scopeId, owner_id: createTarget.ownerId } : {}),
     }
@@ -958,7 +962,7 @@ function RulePolicyEditor({
                   {accessToken && kind === 'waf' && !item ? (
                     <Button onClick={() => void applySystemDefault()}>{t('editor.useSystemDefault')}</Button>
                   ) : null}
-                  <Button icon={<Plus size={14} />} onClick={() => add(emptyRule())}>{t('actions.addRule')}</Button>
+                  <Button icon={<Plus size={14} />} onClick={() => add(emptyRule(kind === 'cc' ? 'rate_limit' : undefined))}>{t('actions.addRule')}</Button>
                 </div>
               </div>
               {defaultMessage ? <Alert className="identity-alert" type="info" showIcon role="status" message={defaultMessage} /> : null}

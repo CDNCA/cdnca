@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/cdnca/cdnca/services/control-api/internal/fielderr"
 	"github.com/google/uuid"
 )
 
@@ -319,5 +320,36 @@ func validFields(condition Condition) PolicyFields {
 			Name: "rule", Priority: 100, Enabled: true, Conditions: []Condition{condition},
 			Action: ActionBlock, Flow: FlowStop,
 		}},
+	}
+}
+
+// CC rules count requests: a write may only use rate_limit or challenge, the actions the node runs
+// (CC-POLICY-UNPUBLISHABLE-ACTION-1: block was accepted and refused only at publish); a stored policy
+// still normalizes and compiles.
+func TestCCWriteRefusesActionsTheNodeCannotRun(t *testing.T) {
+	ccFields := func(action string) PolicyFields {
+		fields := validFields(Condition{Field: "path", Operator: "equals", Values: []string{"/codex-qa-cc-block"}})
+		fields.Kind, fields.DefaultAction = KindCC, ActionAllow
+		fields.Rules[0].Action = action
+		fields.Rules[0].ActionConfig = ActionConfig{}
+		if action == ActionRateLimit {
+			fields.Rules[0].ActionConfig.RateLimit = &RateLimitConfig{WindowSeconds: 60, MaxRequests: 120}
+		}
+		return fields
+	}
+	for _, action := range []string{ActionBlock, ActionAllow, ActionLog} {
+		fields := ccFields(action)
+		err := normalizeSentFields(&fields, true, true)
+		if located, ok := fielderr.As(err); !ok || located.Field != "rules[0].action" {
+			t.Fatalf("CC write with %s: %v", action, err)
+		}
+		stored := ccFields(action)
+		if err := normalizeFields(&stored, false); err != nil && action == ActionBlock {
+			t.Fatalf("a stored CC policy with %s no longer normalizes: %v", action, err)
+		}
+	}
+	fields := ccFields(ActionRateLimit)
+	if err := normalizeSentFields(&fields, true, true); err != nil {
+		t.Fatalf("CC write with rate_limit: %v", err)
 	}
 }

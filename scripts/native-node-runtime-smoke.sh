@@ -44,7 +44,7 @@ http {
   server {
     listen 127.0.0.1:18443 ssl;
     listen 127.0.0.1:18443 quic reuseport;
-    http2 on; http3 on; quic_retry on;
+    http2 on; http3 on; quic_retry on; quic_host_key $SMOKE_WORK/quic-host.key;
     server_name native-smoke.invalid;
     ssl_protocols TLSv1.3;
     ssl_certificate $SMOKE_WORK/server.crt;
@@ -146,6 +146,9 @@ main() {
   curl --version | grep -w HTTP2 >/dev/null
   for file in "$PAYLOAD_DIR/runtime/bin/h3probe" "$PAYLOAD_DIR/runtime/lib/ld-musl-x86_64.so.1" "$PAYLOAD_DIR/runtime/openresty/nginx/sbin/nginx"; do readelf -h "$file" | grep -E 'Machine:.*Advanced Micro Devices X86-64' >/dev/null; done
   umask 077; mkdir "$EVIDENCE_DIR"; SMOKE_WORK=$(mktemp -d /tmp/cdnca-native-runtime-smoke.XXXXXXXX)
+  # Like the node (http3runtime quic_host_key): a fixed QUIC host key keeps the retry/NEW_TOKEN tokens valid across
+  # the reload; without it each cycle draws a new key and a client reusing its token gets INVALID_TOKEN (p141 stage2).
+  head -c 32 /dev/urandom > "$SMOKE_WORK/quic-host.key"
   SMOKE_INSIDE=0; SMOKE_RUNNER=; SMOKE_MASTER=; trap cleanup_smoke EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
   cat > "$SMOKE_WORK/inventory.py" <<'INVENTORY'
 import hashlib, json, os, pathlib, re, stat, sys
