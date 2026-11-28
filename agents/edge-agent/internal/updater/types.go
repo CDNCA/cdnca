@@ -69,6 +69,18 @@ func (e *InstallerRefusal) Error() string {
 }
 func (e *InstallerRefusal) Unwrap() error { return e.cause }
 
+// InstallerUncertain is a helper response that could not establish its state
+// (CURRENT_UNAVAILABLE, STATE_UNCERTAIN, DEADLINE). It unwraps to
+// ErrInstallerUncertain and keeps the helper code so the agent can report it.
+type InstallerUncertain struct {
+	Code string
+}
+
+func (e *InstallerUncertain) Error() string {
+	return ErrInstallerUncertain.Error() + " (" + e.Code + ")"
+}
+func (e *InstallerUncertain) Unwrap() error { return ErrInstallerUncertain }
+
 type Artifact struct {
 	URL    string `json:"url"`
 	SHA256 string `json:"sha256"`

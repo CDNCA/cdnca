@@ -5,9 +5,7 @@ package controlplaneupgrade
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -150,6 +148,12 @@ func inspectNativeProcess(pid int) (nativeProcess, error) {
 }
 
 func inspectNativeServiceProcess(pid int) (nativeProcess, error) {
+	return inspectNativeServiceProcessWith(pid, nil)
+}
+
+// inspectNativeServiceProcessWith may reuse cache for the executable digest
+// while the opened executable's identity is unchanged.
+func inspectNativeServiceProcessWith(pid int, cache *nativeDigestCache) (nativeProcess, error) {
 	root := filepath.Join("/proc", strconv.Itoa(pid))
 	encoded, err := os.ReadFile(filepath.Join(root, "stat"))
 	end := strings.LastIndex(string(encoded), ") ")
@@ -172,12 +176,11 @@ func inspectNativeServiceProcess(pid int) (nativeProcess, error) {
 		return nativeProcess{}, err
 	}
 	defer file.Close()
-	hash := sha256.New()
-	size, err := io.Copy(hash, io.LimitReader(file, nativeArchiveLimit+1))
+	digest, size, err := cache.digest(file, nativeArchiveLimit, "")
 	if err != nil || size < 1 || size > nativeArchiveLimit {
 		return nativeProcess{}, ErrTargetMismatch
 	}
-	return nativeProcess{startID: strings.TrimSpace(string(boot)) + ":" + fields[19], digest: fmt.Sprintf("%x", hash.Sum(nil))}, nil
+	return nativeProcess{startID: strings.TrimSpace(string(boot)) + ":" + fields[19], digest: digest}, nil
 }
 
 type nativeMaintenanceState struct {

@@ -84,3 +84,28 @@ func TestNativeLoopWithoutPendingPlanStaysIdle(t *testing.T) {
 		t.Fatalf("idle loop err=%v fetches=%d runs=%d", err, fetches, len(runner.bundles))
 	}
 }
+
+// A cold first verification longer than the probe budget left the live
+// checks with an expired context; startup probes again on the warm cache.
+func TestNativeStartupReprobesWhenFirstVerificationOutlastsBudget(t *testing.T) {
+	previous := nativeProbeTimeout
+	nativeProbeTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { nativeProbeTimeout = previous })
+	calls := 0
+	runner := nativeVerifierRunner{probe: func(ctx context.Context) (controlplaneupgrade.NativeStandaloneStatus, error) {
+		calls++
+		if calls == 1 {
+			<-ctx.Done()
+			return controlplaneupgrade.NativeStandaloneStatus{Reason: "control_upgrade_runner_unconfirmed", Phase: "idle"}, controlplaneupgrade.ErrTargetMismatch
+		}
+		if ctx.Err() != nil {
+			t.Error("second probe started with an expired budget")
+		}
+		return controlplaneupgrade.NativeStandaloneStatus{Ready: true, Reason: "ready", Phase: "idle", CurrentVersion: "1.0.36"}, nil
+	}}
+	var logs bytes.Buffer
+	logNativeStartup(t.Context(), runner, slog.New(slog.NewTextHandler(&logs, nil)))
+	if line := logs.String(); calls != 2 || !strings.Contains(line, "runner started") || !strings.Contains(line, "ready=true") {
+		t.Fatalf("startup after slow first verification: calls=%d %q", calls, line)
+	}
+}

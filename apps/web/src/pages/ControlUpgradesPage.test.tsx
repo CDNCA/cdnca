@@ -970,6 +970,127 @@ describe('ControlUpgradesPage', () => {
     expect(within(row).queryByText('升级中')).not.toBeInTheDocument()
   })
 
+  // 重新升级后打开日志，日志要跟随本次准备阶段与新计划自动刷新，而不是停在上一次已结束的计划上。
+  it('follows the node upgrade log from the preparation to the new plan while the dialog is open', async () => {
+    authenticate(['control.upgrades.read', 'control.upgrades.manage', 'nodes.read'])
+    const nodes = [inventoryNode(1)]
+    const oldPlan = rolloutDetail([nodes[0].id], { id: '00000000-0000-4000-8000-000000000019', state: 'completed', completion: 'rolled_back',
+      created_at: '2026-11-28T00:00:00Z', updated_at: '2026-11-28T00:05:00Z',
+      nodes: [{ node_id: nodes[0].id, agent_version: '2.0.0', protocol_version: 1, state: 'failed', dispatch_revision: '3' }] })
+    const preparation = preparationOf([nodes[0].id], { plan_id: ids.plan, phase: 'downloading', created_at: '2026-11-28T01:00:00Z', updated_at: '2026-11-28T01:00:05Z' })
+    const newPlan = rolloutDetail([nodes[0].id], { state: 'canary', revision: '2', created_at: '2026-11-28T01:00:10Z', updated_at: '2026-11-28T01:00:20Z',
+      nodes: [{ node_id: nodes[0].id, agent_version: '2.0.0', protocol_version: 1, state: 'dispatched', dispatch_revision: '2' }],
+      events: [{ id: '00000000-0000-4000-8000-0000000000e1', revision: '2', from: 'queued', to: 'canary', action: 'start',
+        reason: 'new_start', batch_id: ids.batch, node_id: '', occurred_at: '2026-11-28T01:00:20Z' }] })
+    // The upgrade was just submitted again: its preparation is newer than the failed plan.
+    let stage: 'preparing' | 'started' = 'preparing'
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = new URL(String(input), 'https://test.invalid')
+      if (url.pathname === '/v1/nodes') return Promise.resolve(json({ items: nodes }))
+      if (url.pathname === '/v1/admin/control-upgrade-plan') return Promise.resolve(json(nativeStatusFixture()))
+      if (url.pathname.endsWith('/maintenance-upgrade-status')) return Promise.resolve(json({ data: maintenanceStatus({ nodes: url.searchParams.getAll('node_id').map((id) => nodeUpgrade(id)) }) }))
+      if (url.pathname.endsWith(oldPlan.id)) return Promise.resolve(json({ data: oldPlan }))
+      if (url.pathname.endsWith(ids.plan)) return Promise.resolve(json({ data: newPlan }))
+      if (stage === 'preparing') return Promise.resolve(json(listWithPreparations([preparation], oldPlan)))
+      return Promise.resolve(json(listResponse(newPlan, oldPlan)))
+    })
+    const user = userEvent.setup()
+    renderWithProviders(<ControlUpgradesPage />, ['/sys/op'])
+    const row = (await screen.findByText('Node 1')).closest('tr')!
+    expect(await within(row).findByText('准备中：下载并校验升级包')).toBeInTheDocument()
+    await user.click(within(row).getByRole('button', { name: '日志' }))
+    const dialog = await findDialog('节点升级日志')
+    const box = () => (within(dialog).getByLabelText('日志内容 脚本日志') as HTMLTextAreaElement).value
+    await waitFor(() => expect(box()).toContain('已提交升级，开始准备升级包'))
+    expect(box()).toContain('准备中：下载并校验升级包')
+    // Not the failed plan the node had before.
+    expect(box()).not.toContain('创建升级任务')
+    stage = 'started'
+    // No click: the open dialog reads again on its own and moves to the new plan.
+    await waitFor(() => expect(box()).toContain('开始执行升级任务 (new_start)'), { timeout: 8000 })
+    expect(box()).not.toContain('已提交升级，开始准备升级包')
+  })
+
+  // 节点名称后显示节点 IP；按名称或 IP（含部分）筛选；分页默认每页 20。
+  it('shows node addresses, filters by part of a name or address and pages the node list', async () => {
+    authenticate(['control.upgrades.read', 'control.upgrades.manage', 'nodes.read'])
+    const nodes = Array.from({ length: 25 }, (_, index) => ({ ...inventoryNode(index + 1), ipv4: `10.0.0.${index + 1}` }))
+    nodes[2] = { ...nodes[2], ipv4: '203.0.113.98', ipv6: '2001:db8::98' } as typeof nodes[number]
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = new URL(String(input), 'https://test.invalid')
+      if (url.pathname === '/v1/nodes') return Promise.resolve(json({ items: nodes }))
+      if (url.pathname === '/v1/admin/control-upgrade-plan') return Promise.resolve(json(nativeStatusFixture()))
+      if (url.pathname.endsWith('/maintenance-upgrade-status')) return Promise.resolve(json({ data: maintenanceStatus({ nodes: url.searchParams.getAll('node_id').map((id) => nodeUpgrade(id)) }) }))
+      return Promise.resolve(json(listResponse()))
+    })
+    const user = userEvent.setup()
+    renderWithProviders(<ControlUpgradesPage />, ['/sys/op'])
+    const section = screen.getByRole('heading', { name: '节点升级' }).closest('section')!
+    const shown = () => [...section.querySelectorAll('tbody tr[data-row-key]')].map((row) => row.querySelector('td:nth-child(3)')!.textContent)
+    const row3 = (await within(section).findByText('Node 3')).closest('tr')!
+    expect(within(section).getByRole('columnheader', { name: '节点 IP' })).toBeInTheDocument()
+    expect(row3.querySelector('td:nth-child(4)')).toHaveTextContent('203.0.113.98')
+    expect(row3.querySelector('td:nth-child(4)')).toHaveTextContent('2001:db8::98')
+    expect(shown()).toHaveLength(20)
+    expect(section).toHaveTextContent('共 25 个节点')
+    await user.click(within(section).getByTitle('2'))
+    expect(shown()).toEqual(['Node 21', 'Node 22', 'Node 23', 'Node 24', 'Node 25'])
+    const filter = within(section).getByRole('textbox', { name: '按节点名称或 IP 筛选' })
+    await user.type(filter, '203.0.113{Enter}')
+    expect(shown()).toEqual(['Node 3'])
+    await user.clear(filter)
+    await user.type(filter, '2001:DB8{Enter}')
+    expect(shown()).toEqual(['Node 3'])
+    await user.clear(filter)
+    await user.type(filter, 'node 2{Enter}')
+    expect(shown()).toEqual(['Node 2', ...Array.from({ length: 6 }, (_, index) => `Node ${index + 20}`)])
+    await user.clear(filter)
+    await user.type(filter, 'no-such{Enter}')
+    expect(within(section).getByText('没有匹配的节点')).toBeInTheDocument()
+    await user.click(within(section).getByRole('button', { name: '重置' }))
+    expect(shown()).toHaveLength(20)
+  })
+
+  // 勾选后再筛选/翻页，批量升级只针对已勾选的节点；无勾选时针对筛选结果中可升级的节点。
+  it('keeps the selection across filters and upgrades only the selected nodes', async () => {
+    authenticate(['control.upgrades.read', 'control.upgrades.manage', 'nodes.read'])
+    const nodes = [inventoryNode(1), inventoryNode(2), inventoryNode(3)]
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = new URL(String(input), 'https://test.invalid')
+      if (url.pathname === '/v1/nodes') return Promise.resolve(json({ items: nodes }))
+      if (url.pathname === '/v1/admin/control-upgrade-plan') return Promise.resolve(json(nativeStatusFixture()))
+      if (url.pathname.endsWith('/maintenance-upgrade-status')) return Promise.resolve(json({ data: maintenanceStatus({ nodes: url.searchParams.getAll('node_id').map((id) => nodeUpgrade(id)) }) }))
+      if (url.pathname === '/v1/admin/control-upgrade-rollouts' && init?.method === 'POST') return Promise.resolve(json({ data: preparationOf([nodes[0].id]), replayed: false }, 202))
+      return Promise.resolve(json(listResponse()))
+    })
+    const user = userEvent.setup()
+    renderWithProviders(<ControlUpgradesPage />, ['/sys/op'])
+    const section = screen.getByRole('heading', { name: '节点升级' }).closest('section')!
+    await within(section).findByText('Node 1')
+    const filter = within(section).getByRole('textbox', { name: '按节点名称或 IP 筛选' })
+    await user.type(filter, 'Node 2{Enter}')
+    expect(within(section).queryByText('Node 1')).not.toBeInTheDocument()
+    await waitFor(() => expect(within(section).getByRole('button', { name: '升级节点' })).toBeEnabled())
+    await user.click(within(section).getByRole('button', { name: '升级节点' }))
+    // Nothing selected: the batch takes the nodes the filter shows.
+    const confirm = await findDialog('升级节点')
+    expect(confirm).toHaveTextContent('Node 2')
+    expect(confirm).not.toHaveTextContent(/Node [13]/)
+    await user.click(within(getDialog('升级节点')).getByRole('button', { name: '取消' }))
+    await user.click(within(section).getByRole('button', { name: '重置' }))
+    await user.click(within(within(section).getByText('Node 1').closest('tr')!).getByRole('checkbox'))
+    await user.type(filter, 'Node 3{Enter}')
+    expect(within(section).queryByText('Node 1')).not.toBeInTheDocument()
+    const batch = within(section).getByRole('button', { name: '升级节点（1）' })
+    await waitFor(() => expect(batch).toBeEnabled())
+    await user.click(batch)
+    await user.click(within(await findDialog('升级节点')).getByRole('button', { name: '确定' }))
+    await screen.findByText('已提交升级，正在准备升级包，就绪后自动开始。')
+    const posts = fetchSpy.mock.calls.filter(([, request]) => request?.method === 'POST')
+    expect(posts).toHaveLength(1)
+    expect(JSON.parse(String(posts[0][1]!.body)).node_ids).toEqual([nodes[0].id])
+  })
+
   it('shows the master script log and program log tabs from the runner run log', async () => {
     authenticate(['control.upgrades.read', 'control.upgrades.manage', 'nodes.read'])
     const publication = nativePublicationFixture()
@@ -1061,7 +1182,7 @@ describe('ControlUpgradesPage', () => {
     expect(startCalls[1][1]?.body).toBe(startCalls[0][1]?.body)
   })
 
-  it('loads more than 100 nodes and obtains each page status without reusing a historical target', async () => {
+  it('loads every node page past 100 and obtains each page status without reusing a historical target', async () => {
     authenticate(['control.upgrades.read', 'control.upgrades.manage', 'nodes.read'])
     const first = Array.from({ length: 100 }, (_, index) => inventoryNode(index + 1))
     const second = inventoryNode(101)
@@ -1073,14 +1194,15 @@ describe('ControlUpgradesPage', () => {
     })
     const user = userEvent.setup()
     renderWithProviders(<ControlUpgradesPage />, ['/sys/op'])
-    await screen.findByText('Node 100')
-    await user.click(screen.getByRole('button', { name: '加载更多节点' }))
+    await screen.findByText('Node 1')
+    // The next cursor page is read without a click.
+    await waitFor(() => expect(screen.getByLabelText('节点版本摘要')).toHaveTextContent('节点数 101'))
+    await user.type(screen.getByRole('textbox', { name: '按节点名称或 IP 筛选' }), 'Node 101{Enter}')
     const row = (await screen.findByText('Node 101')).closest('tr')!
     expect(await within(row).findByText('2.1.0')).toBeInTheDocument()
     expect(within(row).getByText('2.0.0')).toBeInTheDocument()
     expect(row).not.toHaveTextContent('8.8.8')
     expect(within(row).getByRole('button', { name: '升级' })).toBeEnabled()
-    expect(screen.queryByRole('button', { name: '加载更多节点' })).not.toBeInTheDocument()
     const requests = fetchSpy.mock.calls.map(([input]) => new URL(String(input), 'https://test.invalid')).filter((url) => url.pathname.endsWith('/maintenance-upgrade-status'))
     expect(requests.map((url) => url.searchParams.getAll('node_id').length)).toEqual([0, 100, 1])
     await user.click(within(row).getByRole('button', { name: '升级' }))
@@ -1106,12 +1228,9 @@ describe('ControlUpgradesPage', () => {
     const names = () => [...section.querySelectorAll('tbody tr[data-row-key]')].map((row) => row.querySelector('td:nth-child(3)')!.textContent)
     const selected = (await within(section).findByText('Node 2')).closest('tr')!
     await user.click(within(selected).getByRole('checkbox'))
-    await user.click(within(section).getByRole('columnheader', { name: /节点ID/ }))
-    expect(names()).toEqual(['Node 2', 'Node 10', 'Node 3'])
-    expect(within(section).getByRole('columnheader', { name: /节点ID/ })).toHaveAttribute('aria-sort', 'ascending')
-    expect(screen.getByLabelText('节点版本摘要')).toHaveTextContent('已加载节点 3')
-    await user.click(within(section).getByRole('button', { name: '加载更多节点' }))
     await within(section).findByText('Node 1')
+    await user.click(within(section).getByRole('columnheader', { name: /节点ID/ }))
+    expect(within(section).getByRole('columnheader', { name: /节点ID/ })).toHaveAttribute('aria-sort', 'ascending')
     expect(names()).toEqual(['Node 1', 'Node 2', 'Node 10', 'Node 4', 'Node 3'])
     expect(screen.getByLabelText('节点版本摘要')).toHaveTextContent('节点数 5')
     await user.click(within(section).getByRole('columnheader', { name: /节点ID/ }))
@@ -1160,11 +1279,9 @@ describe('ControlUpgradesPage', () => {
       return Promise.resolve(json(listResponse()))
     })
     renderWithProviders(<ControlUpgradesPage />, ['/sys/op'])
-    await userEvent.click(await screen.findByRole('button', { name: '加载更多节点' }))
     expect(await screen.findByText('节点分页游标重复，已停止加载；请刷新重试。')).toBeInTheDocument()
     expect(screen.getByText('Node 1')).toBeInTheDocument()
     expect(screen.getAllByText('Node 1')).toHaveLength(1)
-    expect(screen.queryByRole('button', { name: '加载更多节点' })).not.toBeInTheDocument()
     expect(fetchSpy.mock.calls.filter(([input]) => String(input).startsWith('/v1/nodes?'))).toHaveLength(2)
   })
 

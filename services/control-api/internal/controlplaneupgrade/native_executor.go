@@ -40,6 +40,8 @@ type nativeExecutor struct {
 	controlDSN func(context.Context) (string, error)
 	freeSpace  func(string) (int64, error)
 	backupDir  string
+	// digests keeps verified digests of unchanged files between probes.
+	digests *nativeDigestCache
 }
 
 func (*nativeExecutor) Target() Target { return TargetNativeStandalone }
@@ -331,12 +333,14 @@ func (executor *nativeExecutor) verifySourceTree(ctx context.Context, source Nat
 	if executor.config.SourceGitDirectory == "" {
 		return ErrTargetMismatch
 	}
-	output, err := executor.command(ctx, "git", "--no-replace-objects", "--git-dir="+executor.config.SourceGitDirectory,
-		"rev-parse", "--verify", source.Commit+"^{tree}")
-	if err != nil || strings.TrimSpace(string(output)) != source.Tree {
-		return ErrTargetMismatch
-	}
-	return nil
+	return executor.digests.source(executor.config.SourceGitDirectory, source, func() error {
+		output, err := executor.command(ctx, "git", "--no-replace-objects", "--git-dir="+executor.config.SourceGitDirectory,
+			"rev-parse", "--verify", source.Commit+"^{tree}")
+		if err != nil || strings.TrimSpace(string(output)) != source.Tree {
+			return ErrTargetMismatch
+		}
+		return nil
+	})
 }
 
 func (executor *nativeExecutor) command(ctx context.Context, name string, arguments ...string) ([]byte, error) {

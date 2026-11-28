@@ -7,6 +7,7 @@ import {
   Button,
   Descriptions,
   Drawer,
+  Input,
   Modal,
   Result,
   Space,
@@ -41,11 +42,11 @@ import ControlDBPoolPanel from './ControlDBPoolPanel'
 import NodeGatewayAddressPanel from './NodeGatewayAddressPanel'
 import { nativeControlUpgradesApi } from '../api/controlUpgrades.native'
 import UpgradeLogModal, { type UpgradeLogStatus } from './UpgradeLogModal'
-import { masterProgramLogLines, masterRunLogLines, masterUpgradeLogLines, nodeUpgradeLogLines, rolloutVersionText } from './controlUpgradeLogs'
+import { masterProgramLogLines, masterRunLogLines, masterUpgradeLogLines, nodePreparationLogLines, nodeUpgradeLogLines, rolloutVersionText } from './controlUpgradeLogs'
 import { runLogMessage } from '../i18n/controlUpgradeRunLog'
-import { maintenanceUpgradeCandidateHint, maintenanceUpgradeMessage, maintenanceUpgradeReasonMessage, maintenanceUpgradeRuntimeHint, autoStartFailureMessage, preparationFailureMessage } from '../i18n/maintenanceUpgrade'
+import { maintenanceUpgradeCandidateHint, maintenanceUpgradeFormat, maintenanceUpgradeMessage, maintenanceUpgradeReasonMessage, maintenanceUpgradeRuntimeHint, autoStartFailureMessage, preparationFailureMessage } from '../i18n/maintenanceUpgrade'
 import './ControlUpgradesPage.css'
-import { FeedbackWhen, OutcomeUnknown, Table } from '@cdnca/ui'
+import { AdvancedFilters, FeedbackWhen, OutcomeUnknown, Table } from '@cdnca/ui'
 import { useNamedRowSelection } from '../components/namedRowSelection'
 
 // A node upgrade is one rollout plan with fixed safe defaults: the selected
@@ -62,6 +63,13 @@ interface UpgradeAttempt {
 
 // Recent rollout plans read to project node upgrade progress.
 const rolloutFactsPageSize = 10
+// How often an open node log reads its plan (and the plans) while the upgrade runs.
+const nodeLogPollInterval = 2500
+const nodePageSizes = [10, 20, 50, 100]
+const preparingKeys = {
+  queued: 'nodeUpgradePreparing_queued', issuing: 'nodeUpgradePreparing_issuing', downloading: 'nodeUpgradePreparing_downloading',
+  finalizing: 'nodeUpgradePreparing_finalizing', starting: 'nodeUpgradePreparing_starting', done: 'nodeUpgradePreparing_starting',
+} as const
 const activeRolloutStates = new Set<ControlUpgradePlanState>(['queued', 'canary', 'running', 'paused', 'rolling_back'])
 
 type NodeRolloutStatus = 'waiting' | 'upgrading' | 'paused' | 'rollingBack' | 'failed' | 'rolledBack' | 'preparing' | 'prepareFailed'
@@ -262,8 +270,9 @@ function MaintenanceOverview({
       return { plans, preparations: list.preparations }
     },
     enabled: canNodeRead,
+    // With a node log open the plans are read as often as the log, so a new plan is followed at once.
     refetchInterval: (query) => query.state.data?.plans.some((plan) => activeRolloutStates.has(plan.state)) ||
-      query.state.data?.preparations.some((item) => item.state === 'preparing') ? 5000 : 30000,
+      query.state.data?.preparations.some((item) => item.state === 'preparing') ? nodeLog ? nodeLogPollInterval : 5000 : 30000,
     retry: false,
   })
   const nodeLogPlanID = nodeLog?.planID
@@ -271,7 +280,7 @@ function MaintenanceOverview({
     queryKey: ['maintenance-node-upgrade-log', ownerKey, nodeLogPlanID],
     queryFn: async () => (await controlUpgradesApi.detail(accessToken, nodeLogPlanID!)).data,
     enabled: canNodeRead && Boolean(nodeLogPlanID),
-    refetchInterval: (query) => query.state.data && !activeRolloutStates.has(query.state.data.state) ? false : 5000,
+    refetchInterval: (query) => query.state.data && !activeRolloutStates.has(query.state.data.state) ? false : nodeLogPollInterval,
     retry: false, gcTime: 0,
   })
   // The master upgrade log is the native runner's checkpoint journal; it is
@@ -329,12 +338,31 @@ function MaintenanceOverview({
       }
     }
   }
-  useEffect(() => {
-    const planID = nodeLog && !nodeLog.planID ? nodeRollouts.get(nodeLog.nodeID)?.plan.id : undefined
-    if (planID) setNodeLog({ nodeID: nodeLog!.nodeID, planID })
-  })
   const nodeLogPlan = nodeLogPlanID
     ? nodeLogQuery.data ?? rolloutPlans?.find((plan) => plan.id === nodeLogPlanID) : undefined
+  // The open log adopts the node's plan once it has one, and a newer plan (the node
+  // upgraded again) when it appears; a plan finishing keeps its log.
+  useEffect(() => {
+    const latest = nodeLog ? nodeRollouts.get(nodeLog.nodeID)?.plan : undefined
+    if (!nodeLog || !latest || latest.id === nodeLog.planID) return
+    if (!nodeLog.planID || (nodeLogPlan && Date.parse(latest.created_at) > Date.parse(nodeLogPlan.created_at))) {
+      setNodeLog({ nodeID: nodeLog.nodeID, planID: latest.id })
+    }
+  })
+  // A create still preparing (or failed) newer than the shown plan is the node's
+  // current upgrade: the log shows its steps until its plan exists.
+  const nodeLogPreparation = nodeLog ? nodePreparations.get(nodeLog.nodeID) : undefined
+  const nodeLogLines = () => {
+    if (!nodeLog) return []
+    if (nodeLogPreparation && (!nodeLogPlan || Date.parse(nodeLogPreparation.created_at) > Date.parse(nodeLogPlan.created_at))) {
+      const step = nodeLogPreparation.state === 'failed'
+        ? runLogMessage(language, 'nodeWithCause', { text: mt('nodeUpgradePrepareFailed'),
+          cause: preparationFailureMessage(language, nodeLogPreparation.failure_code ?? 'internal_error', nodeLogPreparation.failure_reason) })!
+        : mt(preparingKeys[nodeLogPreparation.phase])
+      return nodePreparationLogLines(nodeLogPreparation, mt('logPrepareSubmitted'), step)
+    }
+    return nodeLogPlan ? nodeUpgradeLogLines(nodeLogPlan, nodeLog.nodeID, mt, language) : []
+  }
   const rows = canNodeRead ? [...new Map((nodeQuery.data?.pages ?? []).flatMap((page) => page.items).map((node) => [node.id, node])).values()] : []
   const nodeStates = new Map((canNodeRead ? nodeStatusQueries : []).flatMap((query) => query.isError ? [] : query.data?.nodes ?? []).map((node) => [node.node_id, node]))
   const control = controlQuery.isError ? undefined : controlQuery.data?.control
@@ -396,6 +424,25 @@ function MaintenanceOverview({
   }
   const lastCursor = nodeQuery.data?.pages.at(-1)?.next_cursor
   const cursorRepeated = Boolean(lastCursor && nodeQuery.data?.pageParams.includes(lastCursor))
+  // The whole inventory is read page by page, so the summary, the filter and the
+  // batch upgrade cover every node.
+  const { hasNextPage, isFetchingNextPage, isError: nodeListFailed, fetchNextPage } = nodeQuery
+  useEffect(() => {
+    if (hasNextPage && !isFetchingNextPage && !nodeListFailed) void fetchNextPage()
+  }, [hasNextPage, isFetchingNextPage, nodeListFailed, fetchNextPage])
+  // Name or address filter (part of either matches), applied by 查询 or Enter.
+  const [nodeFilterDraft, setNodeFilterDraft] = useState('')
+  const [nodeFilter, setNodeFilter] = useState('')
+  const [nodePage, setNodePage] = useState(1)
+  const [nodePageSize, setNodePageSize] = useState(20)
+  const applyNodeFilter = (value: string) => {
+    setNodeFilterDraft(value)
+    setNodeFilter(value.trim().toLowerCase())
+    setNodePage(1)
+  }
+  const shownRows = nodeFilter
+    ? rows.filter((node) => [node.name, node.ipv4, node.ipv6].some((value) => value?.toLowerCase().includes(nodeFilter)))
+    : rows
   const requiredVersions = new Set(rows.map((node) => {
     const candidate = nodeStates.get(node.id)?.candidate
     return freshCandidate(candidate) ? candidate?.version : undefined
@@ -415,8 +462,11 @@ function MaintenanceOverview({
   const [confirmNodeIDs, setConfirmNodeIDs] = useState<string[] | null>(null)
   const [unknownAttempt, setUnknownAttempt] = useState<UpgradeAttempt | null>(null)
   const [upgradeError, setUpgradeError] = useState<unknown>(null)
-  const upgradableNodeIDs = canNodeRead && canManage ? rows.map((n) => n.id).filter(nodeUpgradable) : []
-  const canUpgradeSelection = upgradableNodeIDs.length > 0 && !unknownAttempt
+  // With nothing selected the batch upgrade covers the nodes the filter shows.
+  const upgradableNodeIDs = canNodeRead && canManage ? shownRows.map((n) => n.id).filter(nodeUpgradable) : []
+  // Selected nodes (on any page, filtered out or not) are exactly what the batch upgrade takes.
+  const batchUpgradeNodeIDs = selectedNodeIDs.length > 0 ? (canNodeRead && canManage ? selectedNodeIDs.filter(nodeUpgradable) : []) : upgradableNodeIDs
+  const canUpgradeSelection = batchUpgradeNodeIDs.length > 0 && !unknownAttempt
   const upgradeMutation = useMutation({
     mutationFn: async (attempt: UpgradeAttempt) => {
       if (!accessToken || !hasPermission('control.upgrades.manage')) throw new ApiError('Permission changed', 403, 'permission_denied')
@@ -522,10 +572,6 @@ function MaintenanceOverview({
     waiting: 'processing', upgrading: 'processing', rollingBack: 'processing', paused: 'warning', failed: 'error', rolledBack: 'warning',
     preparing: 'processing', prepareFailed: 'error',
   }
-  const preparingKeys = {
-    queued: 'nodeUpgradePreparing_queued', issuing: 'nodeUpgradePreparing_issuing', downloading: 'nodeUpgradePreparing_downloading',
-    finalizing: 'nodeUpgradePreparing_finalizing', starting: 'nodeUpgradePreparing_starting', done: 'nodeUpgradePreparing_starting',
-  } as const
   const maintenanceNodeStatus = (item: NodeInventoryItem) => {
     const node = nodeStates.get(item.id)
     const rollout = rolloutStatus(item)
@@ -541,14 +587,16 @@ function MaintenanceOverview({
   }
   const statusCollator = new Intl.Collator(i18n.resolvedLanguage ?? 'zh-CN')
   const nodeColumns: TableColumnsType<NodeInventoryItem> = [
-    { title: mt('nodeID'), dataIndex: 'display_id', width: '15%', sorter: compareMaintenanceNodeID, render: (value: string, item) => value || item.id },
-    { title: mt('nodeName'), dataIndex: 'name', width: '15%' },
-    { title: mt('currentVersion'), key: 'current_version', width: '15%', render: (_, item) => <strong>{nodeStates.get(item.id)?.current_version ?? mt('versionUnconfirmed')}</strong> },
-    { title: mt('requiredVersion'), key: 'required_version', width: '15%', render: (_, item) => {
+    { title: mt('nodeID'), dataIndex: 'display_id', width: '10%', sorter: compareMaintenanceNodeID, render: (value: string, item) => value || item.id },
+    { title: mt('nodeName'), dataIndex: 'name', width: '14%' },
+    { title: mt('nodeIP'), key: 'ip', width: '14%', render: (_, item) => <span className="maintenance-node-ip">
+      {[item.ipv4, item.ipv6].filter(Boolean).map((address) => <span key={address}>{address}</span>)}</span> },
+    { title: mt('currentVersion'), key: 'current_version', width: '11%', render: (_, item) => <strong>{nodeStates.get(item.id)?.current_version ?? mt('versionUnconfirmed')}</strong> },
+    { title: mt('requiredVersion'), key: 'required_version', width: '11%', render: (_, item) => {
       const candidate = nodeStates.get(item.id)?.candidate
       return <strong>{freshCandidate(candidate) ? candidate?.version : mt('versionUnconfirmed')}</strong>
     } },
-    { title: mt('status'), key: 'status', width: '25%', sorter: (left, right) => statusCollator.compare(maintenanceNodeStatus(left), maintenanceNodeStatus(right)),
+    { title: mt('status'), key: 'status', width: '20%', sorter: (left, right) => statusCollator.compare(maintenanceNodeStatus(left), maintenanceNodeStatus(right)),
       render: (_, item) => {
         const rollout = rolloutStatus(item)
         const node = nodeStates.get(item.id)
@@ -616,7 +664,7 @@ function MaintenanceOverview({
       </section>
       <ControlDBPoolPanel accessToken={accessToken} />
       <section className="maintenance-card node-upgrade-section" aria-labelledby="node-upgrade-title">
-        <div className="maintenance-section-heading"><div><h2 id="node-upgrade-title">{mt('nodeTitle')}</h2></div><Space><Button type="primary" icon={<UploadCloud size={15} />} disabled={!canUpgradeSelection} onClick={() => openUpgrade(selectedNodeIDs.length > 0 ? selectedNodeIDs.filter(nodeUpgradable) : upgradableNodeIDs)}>{selectedNodeIDs.length ? `${mt('upgradeNodes')}（${selectedNodeIDs.length}）` : mt('upgradeNodes')}</Button><Button icon={<RefreshCw size={15} />} loading={controlQuery.isFetching || nodeQuery.isFetching || rolloutQuery.isFetching || nodeStatusQueries.some((query) => query.isFetching)} onClick={() => void refresh()}>{mt('refresh')}</Button></Space></div>
+        <div className="maintenance-section-heading"><div><h2 id="node-upgrade-title">{mt('nodeTitle')}</h2></div><Space><Button type="primary" icon={<UploadCloud size={15} />} disabled={!canUpgradeSelection} onClick={() => openUpgrade(batchUpgradeNodeIDs)}>{selectedNodeIDs.length ? `${mt('upgradeNodes')}（${selectedNodeIDs.length}）` : mt('upgradeNodes')}</Button><Button icon={<RefreshCw size={15} />} loading={controlQuery.isFetching || nodeQuery.isFetching || rolloutQuery.isFetching || nodeStatusQueries.some((query) => query.isFetching)} onClick={() => void refresh()}>{mt('refresh')}</Button></Space></div>
         <div className="maintenance-pills" aria-label={mt('nodeVersionSummary')}><span>{mt('requiredVersion')} <strong>{requiredVersion}</strong></span><span>{mt(nodeQuery.hasNextPage || cursorRepeated || nodeQuery.isError ? 'loadedNodes' : 'nodeCount')} <strong>{canNodeRead && nodeQuery.data ? formatNumber(rows.length, i18n.resolvedLanguage) : mt('nodeCountUnavailable')}</strong></span></div>
         {!canNodeRead ? <Alert type="info" showIcon message={mt('noNodePermission')} /> : null}
         {nodeQuery.error ? <FeedbackWhen title={mt('nodeLoadFailed')} /> : null}
@@ -627,8 +675,18 @@ function MaintenanceOverview({
             <Button size="small" type="primary" loading={upgradeMutation.isPending} onClick={() => upgradeMutation.mutate(unknownAttempt)}>{t('actions.retrySameRequest')}</Button>
             <Button size="small" onClick={() => { setUnknownAttempt(null); setUpgradeError(null); void refresh() }}>{t('actions.closeAndRefresh')}</Button>
           </Space>} className="maintenance-write-result" /> : upgradeError ? <FeedbackWhen title={errorText(upgradeError, 'write', t, mt('upgradePreparingConflict'))} /> : null}
-        <div className="maintenance-node-table"><Table<NodeInventoryItem> rowKey="id" size="small" tableLayout="fixed" columns={nodeColumns} dataSource={rows} loading={canNodeRead && nodeQuery.isPending} locale={{ emptyText: nodeQuery.isError ? <DataState status="error" message={mt('nodeLoadFailed')} onRetry={() => void nodeQuery.refetch()} /> : mt('noNodes') }} rowSelection={canNodeRead ? namedRows<NodeInventoryItem>({ columnWidth: '5%', selectedRowKeys: selectedNodeIDs, onChange: (keys) => onSelectedNodeIDsChange(keys.map(String)) }, (item) => item.name, mt('nodeSelectionScope')) : undefined} pagination={false} scroll={{ x: 1000 }} /></div>
-        {nodeQuery.hasNextPage ? <Button loading={nodeQuery.isFetchingNextPage} onClick={() => void nodeQuery.fetchNextPage()}>{mt('loadMoreNodes')}</Button> : null}
+        {canNodeRead ? <AdvancedFilters className="maintenance-node-filters" items={[]}
+          primary={<Input allowClear aria-label={mt('nodeFilterLabel')} placeholder={mt('nodeFilterPlaceholder')} value={nodeFilterDraft}
+            onChange={(event) => { setNodeFilterDraft(event.target.value); if (!event.target.value) applyNodeFilter('') }}
+            onPressEnter={() => applyNodeFilter(nodeFilterDraft)} />}
+          onQuery={() => applyNodeFilter(nodeFilterDraft)} onReset={() => applyNodeFilter('')}
+          onClearAdvanced={() => undefined} onRemove={() => undefined} /> : null}
+        <div className="maintenance-node-table"><Table<NodeInventoryItem> rowKey="id" size="small" tableLayout="fixed" columns={nodeColumns} dataSource={shownRows} loading={canNodeRead && nodeQuery.isPending} locale={{ emptyText: nodeQuery.isError ? <DataState status="error" message={mt('nodeLoadFailed')} onRetry={() => void nodeQuery.refetch()} /> : mt(nodeFilter ? 'noFilteredNodes' : 'noNodes') }}
+          rowSelection={canNodeRead ? namedRows<NodeInventoryItem>({ columnWidth: '5%', preserveSelectedRowKeys: true, selectedRowKeys: selectedNodeIDs, onChange: (keys) => onSelectedNodeIDsChange(keys.map(String)) }, (item) => item.name, mt('nodeSelectionScope')) : undefined}
+          pagination={{ current: nodePage, pageSize: nodePageSize, pageSizeOptions: nodePageSizes, showSizeChanger: true,
+            showTotal: (count) => maintenanceUpgradeFormat(language, 'nodeTotal', { count }),
+            onChange: (page, size) => { setNodePage(size === nodePageSize ? page : 1); setNodePageSize(size) } }}
+          scroll={{ x: 1100 }} /></div>
         {canNodeRead && canNodeManage ? <div className="maintenance-node-footer"><a href="/dashboard/node/list">{mt('installNewNode')}</a></div> : null}
       </section>
       <UpgradeLogModal title={mt('masterLogTitle')} open={masterLogOpen} contentLabel={mt('logContent')} refreshLabel={mt('logRefresh')}
@@ -644,7 +702,7 @@ function MaintenanceOverview({
         error={(rolloutQuery.isError && !nodeLogPlan) || (nodeLogQuery.isError && !nodeLogQuery.data) ? mt('logLoadFailed') : undefined}
         sections={[
           { key: 'script', label: rl('tabScript'), emptyText: mt('logEmpty'),
-            lines: nodeLog && nodeLogPlan ? nodeUpgradeLogLines(nodeLogPlan, nodeLog.nodeID, mt, language) : [] },
+            lines: nodeLogLines() },
           { key: 'program', label: rl('tabProgram'), emptyText: rl('nodeProgramEmpty'), lines: [] },
         ]} />
       <Modal title={mt('upgradeConfirmTitle')} open={Boolean(confirmNodeIDs)} okText={mt('upgradeConfirm')} cancelText={mt('upgradeCancel')}

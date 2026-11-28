@@ -132,6 +132,9 @@
 .maintenance-node-table .ant-table-column-title { flex: 0 1 auto; }
 .maintenance-node-table .ant-table-tbody .ant-space { flex-wrap: wrap; }
 .maintenance-node-table .ant-table-tbody > tr > td { height: 48px; color: var(--cdnca-color-neutral71, #526077); }
+.maintenance-node-ip { display: flex; flex-direction: column; }
+.maintenance-node-filters { margin-bottom: 14px; }
+.maintenance-node-filters .ant-input-affix-wrapper { width: 260px; max-width: 100%; }
 
 .node-install-command { margin: 0; padding: 14px 16px; overflow-x: auto; color: var(--cdnca-color-neutral70, #536178); font: 13px/1.7 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; white-space: pre-wrap; word-break: break-word; background: var(--cdnca-color-bg-panel, #fbfdff); border: 1px solid var(--cdnca-color-neutral31, #dce7f3); border-radius: 7px; }
 .node-install-copy { margin: 4px 0 0 2px; padding: 0 4px; color: var(--cdnca-color-primary); }

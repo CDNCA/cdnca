@@ -1,7 +1,11 @@
 package updater
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
 	"os"
 	"testing"
 	"time"
@@ -201,14 +205,17 @@ func TestValidPreparedInstallAcceptsV3SameVersionRerelease(t *testing.T) {
 	}
 }
 
-// currentWireTransport answers Current the way a node's helper did: the
+// currentWireTransport answers Current with code, the way a node's helper did: the
 // stale prepared transaction left by an out-of-band upgrade made it STATE_UNCERTAIN.
-type currentWireTransport struct{ currents int }
+type currentWireTransport struct {
+	code     protocol.ErrorCode
+	currents int
+}
 
 func (t *currentWireTransport) RoundTrip(_ context.Context, request protocol.Request, _ *os.File) (protocol.Response, error) {
 	if request.Operation == protocol.OperationCurrent {
 		t.currents++
-		return protocol.FailureForVersion(request.ProtocolVersion, protocol.ErrorStateUncertain), nil
+		return protocol.FailureForVersion(request.ProtocolVersion, t.code), nil
 	}
 	return protocol.FailureForVersion(request.ProtocolVersion, protocol.ErrorBadRequest), nil
 }
@@ -225,9 +232,26 @@ func (i *currentWireInstaller) Current(ctx context.Context) (ActivationReceipt, 
 // After claimed, Manager.prepare called helper Current, got
 // "installer operation failed" and returned it, ending the gateway session about every
 // 2 s; no helper transaction existed, so the INSTALLER_REFUSED close never ran.
+// The failure carries the helper's reason, STATE_UNCERTAIN apart.
 func TestUpgradeRuntimeClosesUnavailableInstallerCurrentAsFailed(t *testing.T) {
+	for helperCode, wantCode := range map[protocol.ErrorCode]string{
+		protocol.ErrorStateUncertain:     installerStateUncertainCode,
+		protocol.ErrorCurrentUnavailable: installerCurrentUnavailableCode,
+		protocol.ErrorDeadline:           installerCurrentUnavailableCode,
+	} {
+		t.Run(string(helperCode), func(t *testing.T) {
+			testUpgradeRuntimeClosesUnavailableInstallerCurrentAsFailed(t, helperCode, wantCode)
+		})
+	}
+}
+
+func testUpgradeRuntimeClosesUnavailableInstallerCurrentAsFailed(t *testing.T, helperCode protocol.ErrorCode, wantCode string) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
 	fixture, environment, _ := newJournalOrderEnvironment(t)
-	transport := &currentWireTransport{}
+	transport := &currentWireTransport{code: helperCode}
 	installer := &currentWireInstaller{v2SandboxInstaller: newV2SandboxInstaller(environment.installer),
 		wire: &PackagingInstaller{transport: transport}}
 	store, runtime := newJournalOrderRuntime(t, environment, fixture, environment.root, installer)
@@ -249,7 +273,7 @@ func TestUpgradeRuntimeClosesUnavailableInstallerCurrentAsFailed(t *testing.T) {
 		t.Fatalf("queued states = %v, want %v", states, want)
 	}
 	last, found, err := store.LastStatus(context.Background(), accepted.Status.CommandID)
-	if err != nil || !found || last.State != EdgeUpgradeStateFailed || last.ErrorCode != installerCurrentUnavailableCode ||
+	if err != nil || !found || last.State != EdgeUpgradeStateFailed || last.ErrorCode != wantCode ||
 		last.InstallerTransactionID == "" || !last.AlertRequired || last.CurrentVersion != fixture.execution.CurrentVersion {
 		t.Fatalf("terminal status = (%+v, %t, %v)", last, found, err)
 	}
@@ -258,5 +282,36 @@ func TestUpgradeRuntimeClosesUnavailableInstallerCurrentAsFailed(t *testing.T) {
 	}
 	if err := runtime.Recover(context.Background()); err != nil || transport.currents != 1 || installer.prepareCalls != 0 {
 		t.Fatalf("second Recover() = %v with %d Current and %d Prepare calls, want nil, 1, 0", err, transport.currents, installer.prepareCalls)
+	}
+	var warned bool
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var entry map[string]any
+		if json.Unmarshal(line, &entry) == nil && entry["event"] == "upgrade_installer_current_failed" {
+			warned = entry["level"] == "WARN" && entry["code"] == wantCode && entry["reason"] == string(helperCode)
+		}
+	}
+	if !warned {
+		t.Fatalf("no WARN log with code %s and reason %s: %s", wantCode, helperCode, logs.String())
+	}
+}
+
+// The agent maps a failed helper Current by the helper's answer.
+func TestInstallerCurrentFailureCodes(t *testing.T) {
+	for _, test := range []struct {
+		err       error
+		code, why string
+	}{
+		{&InstallerUncertain{Code: string(protocol.ErrorStateUncertain)}, installerStateUncertainCode, string(protocol.ErrorStateUncertain)},
+		{&InstallerUncertain{Code: string(protocol.ErrorCurrentUnavailable)}, installerCurrentUnavailableCode, string(protocol.ErrorCurrentUnavailable)},
+		{&InstallerRefusal{Code: string(protocol.ErrorBadRequest), cause: ErrInstaller}, installerCurrentUnavailableCode, string(protocol.ErrorBadRequest)},
+		{ErrInstaller, installerCurrentUnavailableCode, ErrInstaller.Error()},
+	} {
+		code, why := installerCurrentFailure(test.err)
+		if code != test.code || why != test.why {
+			t.Fatalf("installerCurrentFailure(%v) = (%s, %s), want (%s, %s)", test.err, code, why, test.code, test.why)
+		}
+	}
+	if !errors.Is(&InstallerUncertain{Code: string(protocol.ErrorStateUncertain)}, ErrInstallerUncertain) {
+		t.Fatal("InstallerUncertain does not unwrap to ErrInstallerUncertain")
 	}
 }

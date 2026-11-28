@@ -1,4 +1,4 @@
-import type { ControlUpgradeRolloutDetail, ControlUpgradeRolloutSummary } from '../api/controlUpgrades'
+import type { ControlUpgradePreparation, ControlUpgradeRolloutDetail, ControlUpgradeRolloutSummary } from '../api/controlUpgrades'
 import type { NativeUpgradeHistoryEntry, NativeUpgradeRunLog, NativeUpgradeRunLogEntry, NativeUpgradeStatus } from '../api/controlUpgrades.native'
 import { runLogMessage } from '../i18n/controlUpgradeRunLog'
 import type { maintenanceUpgradeMessage } from '../i18n/maintenanceUpgrade'
@@ -100,6 +100,16 @@ export function nodeUpgradeLogLines(plan: ControlUpgradeRolloutDetail, nodeID: s
   return [
     line('INFO', Date.parse(plan.created_at), `${mt('logPlanCreated')} ${rolloutVersionText(plan, mt)}`),
     ...entries.map((entry) => line(errorEntries.has(entry.kind) ? 'ERROR' : warningEntries.has(entry.kind) ? 'WARNING' : 'INFO', entry.at, entry.text)),
+  ]
+}
+
+// A node's upgrade before its plan exists: the create is being prepared in the
+// background (grant, package download). step is the current phase, or the
+// failure with its cause once the preparation failed.
+export function nodePreparationLogLines(preparation: ControlUpgradePreparation, submitted: string, step: string): string[] {
+  return [
+    line('INFO', Date.parse(preparation.created_at), submitted),
+    line(preparation.state === 'failed' ? 'ERROR' : 'INFO', Date.parse(preparation.updated_at), step),
   ]
 }
 

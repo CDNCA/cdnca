@@ -53,7 +53,9 @@ func (executor *nativeExecutor) verifyArtifact(artifact Artifact) (NativeManifes
 	if !executor.ownedArchive(filename) {
 		return NativeManifest{}, nativeReleaseMismatch("archive_not_owned", filepath.Base(filename))
 	}
-	manifest, err := validateNativeReleaseArchive(filename, artifact, executor.platform, executor.config.ArtifactPublicKeys)
+	manifest, err := executor.digests.archive(filename, artifact, func() (NativeManifest, error) {
+		return validateNativeReleaseArchive(filename, artifact, executor.platform, executor.config.ArtifactPublicKeys)
+	})
 	if err != nil {
 		return NativeManifest{}, fmt.Errorf("archive_invalid %s: %w", filepath.Base(filename), err)
 	}
@@ -165,7 +167,7 @@ func (executor *nativeExecutor) verifyDirectory(directory string, manifest Nativ
 			if file.SHA256 != digestBytes(nil) {
 				return nativeReleaseMismatch("file_digest_differs", relative)
 			}
-		} else if digest, size, err := digestRegularFile(filename, file.Bytes); err != nil || size != file.Bytes || digest != file.SHA256 {
+		} else if digest, size, err := digestRegularFileWith(filename, file.Bytes, executor.digests, file.SHA256); err != nil || size != file.Bytes || digest != file.SHA256 {
 			return nativeReleaseMismatch("file_digest_differs", relative)
 		}
 		seen++

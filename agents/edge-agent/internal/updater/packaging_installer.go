@@ -352,7 +352,7 @@ func (i *PackagingInstaller) roundTrip(ctx context.Context, request protocol.Req
 		case protocol.ErrorTransactionConflict:
 			return protocol.Response{}, &InstallerRefusal{Code: code, cause: ErrInstallerUncertain}
 		case protocol.ErrorCurrentUnavailable, protocol.ErrorStateUncertain, protocol.ErrorDeadline:
-			return protocol.Response{}, ErrInstallerUncertain
+			return protocol.Response{}, &InstallerUncertain{Code: code}
 		default:
 			return protocol.Response{}, &InstallerRefusal{Code: code, cause: ErrInstaller}
 		}

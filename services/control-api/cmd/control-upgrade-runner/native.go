@@ -86,12 +86,25 @@ func runNativeStandalone(ctx context.Context, installationID string, trust *enti
 		})
 }
 
+// nativeProbeTimeout bounds the live checks (systemctl, HTTP) of one Probe.
+var nativeProbeTimeout = 5 * time.Second
+
 // logNativeStartup records what the runner sees at start. An unverified
 // current release keeps the runner up and refusing plans; it is not an exit.
+// The first Probe digests the whole release (not bound by ctx) and caches it;
+// if that used up the live checks' budget, one more Probe runs on the warm
+// cache, so the log and first status reflect the release, not a deadline.
 func logNativeStartup(ctx context.Context, runner nativeStatusRunner, logger *slog.Logger) {
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	status, err := runner.Probe(probeCtx)
+	probe := func() (controlplaneupgrade.NativeStandaloneStatus, bool, error) {
+		probeCtx, cancel := context.WithTimeout(ctx, nativeProbeTimeout)
+		defer cancel()
+		status, err := runner.Probe(probeCtx)
+		return status, probeCtx.Err() != nil, err
+	}
+	status, expired, err := probe()
+	if expired && ctx.Err() == nil {
+		status, _, err = probe()
+	}
 	attributes := []any{"current_version", status.CurrentVersion, "ready", status.Ready, "busy", status.Busy,
 		"phase", status.Phase, "reason", status.Reason}
 	if status.Reason == controlplaneupgrade.NativeReasonCurrentReleaseUnverified {
@@ -123,7 +136,7 @@ func newNativePlanVerifier(ctx context.Context, trust *entitlementguard.TrustSto
 			// return its terminal receipt. The library revalidates exact bindings.
 			return nil
 		}
-		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		probeCtx, cancel := context.WithTimeout(ctx, nativeProbeTimeout)
 		defer cancel()
 		status, err := runner.Probe(probeCtx)
 		if err != nil || !status.Ready || status.Busy || status.Phase != "idle" || status.Reason != "ready" ||
@@ -200,7 +213,7 @@ func runNativeWithStatus(ctx context.Context, runner nativeStatusRunner, path st
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	publish := func(ctx context.Context) error {
-		probeCtx, done := context.WithTimeout(ctx, 5*time.Second)
+		probeCtx, done := context.WithTimeout(ctx, nativeProbeTimeout)
 		defer done()
 		return runner.PublishStatus(probeCtx, path)
 	}

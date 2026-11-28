@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"regexp"
 	"sync"
 	"time"
+
+	"github.com/cdnca/cdnca/agents/edge-agent/packaging/helper/protocol"
 )
 
 type Manager struct {
@@ -259,7 +262,10 @@ func (m *Manager) prepareLocked(ctx context.Context, plan Plan) (preparedUpgrade
 	}
 	current, err := m.installer.Current(ctx)
 	if err != nil {
-		return preparedUpgrade{}, nil, &preconditionFailure{code: installerCurrentUnavailableCode, cause: ErrInstaller}
+		code, reason := installerCurrentFailure(err)
+		slog.Warn("upgrade refused: installer could not report the installed release",
+			"event", "upgrade_installer_current_failed", "plan_id", plan.PlanID, "code", code, "reason", reason)
+		return preparedUpgrade{}, nil, &preconditionFailure{code: code, cause: ErrInstaller}
 	}
 	if err := validateReceipt(current, m.config.ReceiptKeys, m.clock.Now().UTC()); err != nil || current.Status != ReceiptStatusActive {
 		return preparedUpgrade{}, nil, &preconditionFailure{code: installerReceiptInvalidCode, cause: ErrInvalidReceipt}
@@ -1292,7 +1298,29 @@ const (
 	installerReceiptInvalidCode     = "INSTALLER_RECEIPT_INVALID"
 	currentVersionMismatchCode      = "CURRENT_VERSION_MISMATCH"
 	executionReplayedCode           = "EXECUTION_REPLAYED"
+	// installerStateUncertainCode: the helper answered STATE_UNCERTAIN, its journals
+	// do not account for the installed release.
+	installerStateUncertainCode = "INSTALLER_STATE_UNCERTAIN"
 )
+
+// installerCurrentFailure maps a failed helper Current to the upgrade code and the
+// reason logged on the node (the helper code, or the transport error when the helper
+// did not answer). Before, every failure was INSTALLER_CURRENT_UNAVAILABLE and nothing
+// was logged.
+func installerCurrentFailure(err error) (string, string) {
+	var uncertain *InstallerUncertain
+	if errors.As(err, &uncertain) {
+		if uncertain.Code == string(protocol.ErrorStateUncertain) {
+			return installerStateUncertainCode, uncertain.Code
+		}
+		return installerCurrentUnavailableCode, uncertain.Code
+	}
+	var refusal *InstallerRefusal
+	if errors.As(err, &refusal) {
+		return installerCurrentUnavailableCode, refusal.Code
+	}
+	return installerCurrentUnavailableCode, err.Error()
+}
 
 func (m *Manager) beforeActivating(ctx context.Context, version string) error {
 	if m.config.BeforeActivating == nil {

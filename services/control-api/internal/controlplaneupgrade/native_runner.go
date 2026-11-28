@@ -83,6 +83,8 @@ func NewNativeStandaloneRunner(config NativeStandaloneConfig, trust *entitlement
 	runner, err := newNativeStandaloneRunner(config, trust, store, now, 0, execCommands{}, inspectNativeServiceProcess)
 	if err == nil {
 		runner.executor.runnerUnit = nativeRunnerUnit()
+		digests := runner.executor.digests
+		runner.executor.inspect = func(pid int) (nativeProcess, error) { return inspectNativeServiceProcessWith(pid, digests) }
 	}
 	return runner, err
 }
@@ -182,7 +184,7 @@ func newNativeStandaloneRunner(config NativeStandaloneConfig, trust *entitlement
 	executor := &nativeExecutor{config: config, owner: owner, commands: commands, inspect: inspect,
 		now: now, client: client, webClient: webClient, platform: NativePlatform{OS: "linux", Arch: runtime.GOARCH},
 		database: nativePGTools{directory: config.DatabaseToolsDirectory}, freeSpace: nativeFreeSpace,
-		backupDir: filepath.Join(store.root, nativeBackupDirectory)}
+		backupDir: filepath.Join(store.root, nativeBackupDirectory), digests: newNativeDigestCache()}
 	// The current release is runtime state, not configuration: a release that
 	// no longer matches its signed manifest keeps the runner up and not ready
 	// (Probe reports NativeReasonCurrentReleaseUnverified), and Facts, Expand

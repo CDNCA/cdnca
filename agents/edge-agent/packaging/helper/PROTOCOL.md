@@ -275,7 +275,15 @@ and is not filesystem authority.
   manifest against the pinned release key. Its release sequence is the maximum
   of the installed manifest, accepted-manifest high-water mark, and persisted
   helper high-water mark. Unknown or contradictory facts return
-  `ERR_STATE_UNCERTAIN`; they are not guessed.
+  `ERR_STATE_UNCERTAIN`; they are not guessed. With v3 journals, a verified
+  release installed without the helper (toolset refresh, `install-node.sh`) is
+  adopted only when no journal is installing or rollbacking, the accepted
+  manifest is not ahead of it, and its release sequence is strictly above every
+  release sequence an active or rolled_back journal or its receipts record and
+  above the persisted current receipt: `current` then signs and persists a
+  schema 2 `active` receipt for it whose execution sequence is the v3 execution
+  high-water mark. A lower or equal release sequence returns
+  `ERR_STATE_UNCERTAIN`.
 
 ## Receipt signature and key lifecycle
 

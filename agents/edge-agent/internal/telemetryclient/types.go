@@ -16,7 +16,7 @@ var (
 	ErrInvalidConfiguration = errors.New("invalid telemetry client configuration")
 	ErrInvalidPublication   = errors.New("invalid event spool publication")
 	ErrInvalidResponse      = errors.New("invalid telemetry gateway response")
-	ErrPermanentProtocol    = errors.New("permanent telemetry protocol failure")
+	ErrPermanentProtocol    = errors.New("telemetry protocol rejected by gateway")
 	ErrPartialAcknowledged  = errors.New("telemetry batch was partially acknowledged")
 	ErrBackpressure         = errors.New("telemetry gateway applied backpressure")
 	// ErrAttributionUnconfirmed: a scoped record's site is carried by no

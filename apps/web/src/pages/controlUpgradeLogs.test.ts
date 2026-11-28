@@ -1,7 +1,7 @@
-import type { ControlUpgradeRolloutDetail } from '../api/controlUpgrades'
+import type { ControlUpgradePreparation, ControlUpgradeRolloutDetail } from '../api/controlUpgrades'
 import { nativePublicationFixture, nativeStatusFixture } from '../api/controlUpgrades.native.fixtures'
 import { maintenanceUpgradeMessage } from '../i18n/maintenanceUpgrade'
-import { masterUpgradeLogLines, nodeErrorText, nodeUpgradeLogLines, rolloutVersionText, upgradeLogTime } from './controlUpgradeLogs'
+import { masterUpgradeLogLines, nodeErrorText, nodePreparationLogLines, nodeUpgradeLogLines, rolloutVersionText, upgradeLogTime } from './controlUpgradeLogs'
 
 const mt = (key: Parameters<typeof maintenanceUpgradeMessage>[1]) => maintenanceUpgradeMessage('zh-CN', key)
 const nodeA = '00000000-0000-4000-8000-0000000000a1'
@@ -9,6 +9,18 @@ const nodeB = '00000000-0000-4000-8000-0000000000b1'
 const batch = '00000000-0000-4000-8000-0000000000c1'
 
 describe('upgrade log lines', () => {
+  // 节点重新升级时，计划生成前的准备阶段也要有日志，失败行按 ERROR 输出。
+  it('renders a preparation as its submit and current step, the failure as an error', () => {
+    const preparation: ControlUpgradePreparation = { id: '00000000-0000-4000-8000-0000000000d1', plan_id: '', state: 'preparing',
+      phase: 'downloading', start_when_ready: true, node_ids: [nodeA], created_at: '2026-11-28T01:00:00Z', updated_at: '2026-11-28T01:00:05Z' }
+    expect(nodePreparationLogLines(preparation, '已提交升级', '准备中：下载')).toEqual([
+      `[INFO] [${upgradeLogTime(Date.parse(preparation.created_at))}] 已提交升级`,
+      `[INFO] [${upgradeLogTime(Date.parse(preparation.updated_at))}] 准备中：下载`,
+    ])
+    expect(nodePreparationLogLines({ ...preparation, state: 'failed', failure_code: 'artifact_download_failed' }, '已提交升级', '准备失败')[1])
+      .toBe(`[ERROR] [${upgradeLogTime(Date.parse(preparation.updated_at))}] 准备失败`)
+  })
+
   it.each([
     'RUNTIME_SIGNATURE_INVALID', 'RUNTIME_AGENT_MISMATCH', 'RUNTIME_NOT_PACKAGED', 'RUNTIME_INSTALL_FAILED',
     'RUNTIME_PRECHECK_FAILED', 'RUNTIME_SWITCH_FAILED', 'RUNTIME_RELOAD_FAILED', 'RUNTIME_STATUS_UNAVAILABLE',
@@ -22,7 +34,7 @@ describe('upgrade log lines', () => {
 
   // The edge agent closes an upgrade it could not start with these codes.
   it.each([
-    'INSTALLER_REFUSED', 'INSTALLER_CURRENT_UNAVAILABLE', 'INSTALLER_RECEIPT_INVALID', 'CURRENT_VERSION_MISMATCH',
+    'INSTALLER_REFUSED', 'INSTALLER_CURRENT_UNAVAILABLE', 'INSTALLER_STATE_UNCERTAIN', 'INSTALLER_RECEIPT_INVALID', 'CURRENT_VERSION_MISMATCH',
     'EXECUTION_REPLAYED', 'EXECUTION_REJECTED', 'UPGRADE_IN_PROGRESS', 'PLAN_INVALID',
   ])('explains the edge agent refusal %s in both languages', (code) => {
     for (const language of ['zh-CN', 'en-US']) {

@@ -363,11 +363,20 @@ func (executor *SystemdExecutor) verifyArtifact(artifact Artifact) (string, erro
 }
 
 func digestRegularFile(path string, maximum int64) (string, int64, error) {
+	return digestRegularFileWith(path, maximum, nil, "")
+}
+
+// digestRegularFileWith may reuse cache for an unchanged file; see nativeDigestCache.
+func digestRegularFileWith(path string, maximum int64, cache *nativeDigestCache, expected string) (string, int64, error) {
 	info, err := os.Lstat(path)
 	stat, ok := infoSysStat(info)
 	if err != nil || info == nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 ||
 		!ok || stat.Nlink != 1 || info.Size() <= 0 || info.Size() > maximum {
 		return "", 0, ErrPlanConflict
+	}
+	// The checks above apply to the file this identity names: no need to reopen it.
+	if digest, hit := cache.lookup(info); hit {
+		return digest, info.Size(), nil
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -379,12 +388,11 @@ func digestRegularFile(path string, maximum int64) (string, int64, error) {
 	if err != nil || !openedOK || openedStat.Dev != stat.Dev || openedStat.Ino != stat.Ino {
 		return "", 0, ErrPlanConflict
 	}
-	hasher := sha256.New()
-	size, err := io.Copy(hasher, io.LimitReader(file, maximum+1))
+	digest, size, err := cache.digest(file, maximum, expected)
 	if err != nil || size != info.Size() {
 		return "", 0, ErrPlanConflict
 	}
-	return fmt.Sprintf("%x", hasher.Sum(nil)), size, nil
+	return digest, size, nil
 }
 
 func validSystemdURL(value string, allowHTTP bool) bool {

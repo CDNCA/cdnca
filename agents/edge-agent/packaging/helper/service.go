@@ -228,6 +228,9 @@ func (service *Service) ensureCurrentLocked(blockUnresolved bool) (protocol.Rece
 	}
 	stored, manifestDigest, loadErr := service.current.Load()
 	storedUsable := loadErr == nil && service.persistedReceiptUsable(stored)
+	if hasV3 && installedAboveJournals(records, facts) {
+		return service.adoptOutOfBandV3Locked(facts, highWater, stored, manifestDigest, loadErr)
+	}
 	var restored *JournalRecord
 	for index := range records {
 		record := &records[index]
@@ -259,16 +262,8 @@ func (service *Service) ensureCurrentLocked(blockUnresolved bool) (protocol.Rece
 		}
 		return current, ""
 	}
-	if storedUsable && stored.Status == "active" && stored.ArtifactSHA256 == facts.OuterArtifactSHA256 &&
-		manifestDigest == facts.ManifestSHA256 && stored.CurrentVersion == facts.Version && receiptSequence(stored) >= highWater {
-		if service.receiptSignedByCurrentKey(stored) {
-			return stored, ""
-		}
-		rotated := stored
-		if SignReceipt(&rotated, service.config.ReceiptKey) != nil || service.current.Save(rotated, facts.ManifestSHA256) != nil {
-			return protocol.Receipt{}, protocol.ErrorStateUncertain
-		}
-		return rotated, ""
+	if storedUsable && storedCurrentMatches(stored, manifestDigest, facts, highWater) {
+		return service.storedCurrentLocked(stored, facts)
 	}
 	if loadErr == nil && !storedUsable {
 		loadErr = ErrCurrentFacts
@@ -290,6 +285,92 @@ func (service *Service) ensureCurrentLocked(blockUnresolved bool) (protocol.Rece
 		SchemaVersion: 1, InstallerTransactionID: currentTransactionID(facts, highWater),
 		ReleaseSequence: highWater, ArtifactSHA256: artifactDigest, CurrentVersion: facts.Version,
 		PreviousVersion: previousVersion, Status: "active", IssuedAt: service.config.Now().UTC(),
+	}
+	if SignReceipt(&receipt, service.config.ReceiptKey) != nil || service.current.Save(receipt, facts.ManifestSHA256) != nil {
+		return protocol.Receipt{}, protocol.ErrorStateUncertain
+	}
+	return receipt, ""
+}
+
+func storedCurrentMatches(stored protocol.Receipt, manifestDigest string, facts InstalledFacts, highWater uint64) bool {
+	return stored.Status == "active" && stored.ArtifactSHA256 == facts.OuterArtifactSHA256 &&
+		manifestDigest == facts.ManifestSHA256 && stored.CurrentVersion == facts.Version && receiptSequence(stored) >= highWater
+}
+
+// storedCurrentLocked returns the persisted current receipt, re-signed with the
+// current receipt key when an older trusted key signed it.
+func (service *Service) storedCurrentLocked(stored protocol.Receipt, facts InstalledFacts) (protocol.Receipt, protocol.ErrorCode) {
+	if service.receiptSignedByCurrentKey(stored) {
+		return stored, ""
+	}
+	rotated := stored
+	if SignReceipt(&rotated, service.config.ReceiptKey) != nil || service.current.Save(rotated, facts.ManifestSHA256) != nil {
+		return protocol.Receipt{}, protocol.ErrorStateUncertain
+	}
+	return rotated, ""
+}
+
+// installedAboveJournals reports an installed release no journal knows: packaging's
+// accepted manifest is not ahead of it, and its release_sequence is strictly above
+// every release an active or rolled_back journal (any schema) installed, replaced,
+// restored or signed a receipt for. Prepared and aborted journals never touched the
+// installation and do not count; an installing or rollbacking journal may still own
+// the installation, so nothing is adopted while one exists.
+func installedAboveJournals(records []JournalRecord, facts InstalledFacts) bool {
+	if facts.AcceptedSequence != facts.ReleaseSequence {
+		return false
+	}
+	for _, record := range records {
+		switch record.Phase {
+		case JournalPrepared, JournalAborted:
+			continue
+		case JournalActive, JournalRolledBack:
+		default:
+			return false
+		}
+		known := []uint64{record.ReleaseSequence, record.PreviousPhysicalReleaseSequence}
+		for _, receipt := range []*protocol.Receipt{record.PreviousReceipt, record.ActiveReceipt, record.RollbackReceipt} {
+			if receipt != nil {
+				known = append(known, receipt.ReleaseSequence)
+			}
+		}
+		for _, sequence := range known {
+			if sequence >= facts.ReleaseSequence {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// adoptOutOfBandV3Locked answers Current for a verified release installed without the
+// helper (toolset refresh, install-node.sh, upgrade.sh --native) on a node with v3
+// journals. Without it the rolled_back recovery and the active journals no longer
+// matched the installed facts and every Current answered STATE_UNCERTAIN, so every
+// console upgrade failed. installedAboveJournals has ruled out a
+// downgrade or a replay of a known release. The receipt is schema 2 at the v3
+// execution high water: execution sequences never move back, and the next console
+// plan, numbered above it, prepares against this receipt. A persisted current that is
+// unreadable, or not strictly below the installed release, is not replaced.
+func (service *Service) adoptOutOfBandV3Locked(facts InstalledFacts, highWater uint64, stored protocol.Receipt, manifestDigest string, loadErr error) (protocol.Receipt, protocol.ErrorCode) {
+	previousVersion := ""
+	switch {
+	case highWater == 0:
+		return protocol.Receipt{}, protocol.ErrorStateUncertain
+	case errors.Is(loadErr, os.ErrNotExist):
+	case loadErr != nil || !service.persistedReceiptUsable(stored):
+		return protocol.Receipt{}, protocol.ErrorStateUncertain
+	case storedCurrentMatches(stored, manifestDigest, facts, highWater):
+		return service.storedCurrentLocked(stored, facts)
+	case stored.ReleaseSequence >= facts.ReleaseSequence:
+		return protocol.Receipt{}, protocol.ErrorStateUncertain
+	default:
+		previousVersion = stored.CurrentVersion
+	}
+	receipt := protocol.Receipt{
+		SchemaVersion: 2, InstallerTransactionID: currentTransactionID(facts, facts.ReleaseSequence),
+		ExecutionSequence: highWater, ReleaseSequence: facts.ReleaseSequence, ArtifactSHA256: facts.OuterArtifactSHA256,
+		CurrentVersion: facts.Version, PreviousVersion: previousVersion, Status: "active", IssuedAt: service.config.Now().UTC(),
 	}
 	if SignReceipt(&receipt, service.config.ReceiptKey) != nil || service.current.Save(receipt, facts.ManifestSHA256) != nil {
 		return protocol.Receipt{}, protocol.ErrorStateUncertain
