@@ -42,7 +42,7 @@
 
 本版本只允许修改中英文名称和发布者名称，并以 `expected_revision` 做 compare-and-swap。`catalog_id`、origin 和公钥不能原地修改；后续换钥必须通过单独的、追加 key version 的协议交付。禁用是单向操作：它阻止新的平台策略发布继续信任该 ID，但不篡改已有签名策略，也不中断边缘流量。禁用审计记录所有引用策略修订数量和当前引用作用域数量。
 
-平台策略预检会为不存在或已禁用的 `trusted_catalog_ids` 返回 `trusted_catalog_unavailable`；正式发布在同一事务中锁定并复查目录状态，失败返回 HTTP 409。该锁定防止目录禁用与策略发布并发时绕过信任检查。运营处置见 [`plugin-catalog-registry.md`](../runbooks/plugin-catalog-registry.md)。
+平台策略预检会为不存在或已禁用的 `trusted_catalog_ids` 返回 `trusted_catalog_unavailable`；正式发布在同一事务中锁定并复查目录状态，失败返回 HTTP 409。该锁定防止目录禁用与策略发布并发时绕过信任检查。
 
 ## 3. 远程签名快照
 
@@ -82,7 +82,7 @@ canonical envelope bytes 使用相同编码规则，字段顺序固定为 `domai
 
 `sequence` 必须为正数并对每个目录单调增加。相同 sequence 和相同 payload 摘要视为内容幂等，复用已有不可变快照；相同 sequence 对应不同内容返回 `catalog_snapshot_conflict`；低于最后可用快照的 sequence 返回 `catalog_snapshot_replay`。`issued_at` 最多允许领先服务端时间 5 分钟，`expires_at` 必须晚于 `issued_at` 且同步时尚未过期，签名窗口最长 7 天。
 
-远程请求在数据库事务外完成。成功时，快照、成功同步记录、审计和 Idempotency-Key 结果在一个事务内提交；并发同步由目录行锁串行判定 sequence。远程失败或签名失败只追加脱敏失败记录，不修改最后可用快照，也不占用成功幂等结果；网络结果未知时必须使用原 Idempotency-Key 精确重试。响应正文、签名、解析地址和密钥不得写入错误响应或日志。处置流程见 [`plugin-catalog-sync.md`](../runbooks/plugin-catalog-sync.md)。
+远程请求在数据库事务外完成。成功时，快照、成功同步记录、审计和 Idempotency-Key 结果在一个事务内提交；并发同步由目录行锁串行判定 sequence。远程失败或签名失败只追加脱敏失败记录，不修改最后可用快照，也不占用成功幂等结果；网络结果未知时必须使用原 Idempotency-Key 精确重试。响应正文、签名、解析地址和密钥不得写入错误响应或日志。
 
 同步只保存和展示签名 payload。它不请求 `manifest_path`、不安装或执行插件，也不向客户主控或边缘请求路径下发代码。
 

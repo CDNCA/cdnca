@@ -1109,8 +1109,10 @@ async function listBlockHistory(
 export interface CCBan {
   site_id: string
   host: string
+  site_domain?: string
   client_ip: string
   rule_id: string
+  rule_name?: string
   ban_count: number
   first_banned_at: string
   last_banned_at: string
@@ -1130,8 +1132,9 @@ export interface CCBanPage {
 }
 
 function isCCBan(value: unknown): value is CCBan {
-  return isRecord(value) && hasExactKeys(value, ['site_id', 'host', 'client_ip', 'rule_id', 'ban_count', 'first_banned_at', 'last_banned_at']) &&
+  return isRecord(value) && hasExactKeys(value, ['site_id', 'host', 'client_ip', 'rule_id', 'ban_count', 'first_banned_at', 'last_banned_at'], ['site_domain', 'rule_name']) &&
     isUUID(value.site_id) && isText(value.host, 253) && isIPAddress(value.client_ip) && isText(value.rule_id, 128) &&
+    (value.site_domain === undefined || isText(value.site_domain, 253)) && (value.rule_name === undefined || isText(value.rule_name, 128)) &&
     isCount(value.ban_count) && value.ban_count > 0 && isDateTime(value.first_banned_at) && isDateTime(value.last_banned_at) &&
     Date.parse(value.first_banned_at) <= Date.parse(value.last_banned_at)
 }

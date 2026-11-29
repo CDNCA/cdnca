@@ -258,7 +258,7 @@ describe('SiteBlockLogPage', () => {
     vi.spyOn(analyticsLogsApi, 'listCurrentBlocks').mockResolvedValue({ data: [], total_count: 0, snapshot_at: '2026-08-07T08:03:00Z' })
     const banSpy = vi.spyOn(analyticsLogsApi, 'listCCBans').mockResolvedValue({
       data: [{
-        site_id: siteId, host: 'a.example.test', client_ip: '192.0.2.9', rule_id: '018f1000-0000-7000-8000-000000000026',
+        site_id: siteId, host: 'a.example.test', site_domain: 'a.example.test', client_ip: '192.0.2.9', rule_id: '018f1000-0000-7000-8000-000000000026',
         ban_count: 3, first_banned_at: '2026-08-07T07:00:00Z', last_banned_at: '2026-08-07T08:00:00Z',
       }],
       truncated: false,
@@ -297,7 +297,7 @@ describe('SiteBlockLogPage', () => {
     })
     const banSpy = vi.spyOn(analyticsLogsApi, 'listCCBans').mockResolvedValue({
       data: [{
-        site_id: siteId, host: 'a.example.test', client_ip: '192.0.2.9', rule_id: '018f1000-0000-7000-8000-000000000026',
+        site_id: siteId, host: 'a.example.test', site_domain: 'a.example.test', client_ip: '192.0.2.9', rule_id: '018f1000-0000-7000-8000-000000000026',
         ban_count: 2, first_banned_at: '2026-08-07T07:00:00Z', last_banned_at: '2026-08-07T08:00:00Z',
       }],
       truncated: false,

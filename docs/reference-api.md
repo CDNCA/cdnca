@@ -4,7 +4,7 @@
 
 These notes record only black-box behavior observed from the public demo. They are compatibility evidence, not an instruction to reproduce the reference system's internals or its response envelope verbatim.
 
-The public help site was also opened page by page in a real browser. Its 68 API pages are indexed in [the help-document inventory](help-doc-inventory.md). They add legacy method, field and workflow evidence, but do not upgrade an item to `Observed`; demo traffic or an isolated compatibility test is still required.
+The public help site was also opened page by page in a real browser. Its 68 API pages were reviewed one by one. They add legacy method, field and workflow evidence, but do not upgrade an item to `Observed`; demo traffic or an isolated compatibility test is still required.
 
 ## Evidence rules
 

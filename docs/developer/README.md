@@ -20,7 +20,6 @@
 | 最小调用示例 | [开发者快速开始](quickstart.md) | Bearer、API key、幂等写入和 Webhook 验签顺序 |
 | 系统与 API 文档 | [系统文档](../system/README.md)、[API 文档](../api/README.md) | 架构、部署、运行、OpenAPI 与 gRPC 索引 |
 | 发布边界 | [文档对应的实现状态](release-status.md) | 区分已实现、仅内核、仅契约和未交付能力 |
-| 基线完成度 | [`docs/parity-matrix.md`](../parity-matrix.md) | 唯一功能完成度登记表；契约检查不替代运行验收 |
 
 ## 集成边界
 

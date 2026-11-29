@@ -115,9 +115,15 @@ type accessResponse struct {
 }
 
 type ccBanResponse struct {
-	Data      []CCBan       `json:"data"`
-	Truncated bool          `json:"truncated"`
-	Meta      queryMetadata `json:"meta"`
+	Data      []ccBanResponseItem `json:"data"`
+	Truncated bool                `json:"truncated"`
+	Meta      queryMetadata       `json:"meta"`
+}
+
+type ccBanResponseItem struct {
+	CCBan
+	SiteDomain string `json:"site_domain"`
+	RuleName   string `json:"rule_name"`
 }
 
 type blockEventResponse struct {
@@ -270,7 +276,21 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 			handler.writeServiceError(writer, request, err)
 			return
 		}
-		handler.writeResult(writer, request, ccBanResponse{Data: page.Items, Truncated: page.Truncated,
+		tenantID := actor.TenantID
+		if route.audience == AudiencePlatform {
+			tenantID = query.TenantID
+		}
+		events := make([]BlockEvent, len(page.Items))
+		for index, item := range page.Items {
+			events[index] = BlockEvent{SiteID: item.SiteID, RuleID: item.RuleID}
+		}
+		names := handler.lookupEventNames(ctx, strings.ToLower(tenantID), events)
+		items := make([]ccBanResponseItem, len(page.Items))
+		for index, item := range page.Items {
+			items[index] = ccBanResponseItem{CCBan: item, SiteDomain: names.Sites[strings.ToLower(item.SiteID)],
+				RuleName: names.rule("", item.RuleID)}
+		}
+		handler.writeResult(writer, request, ccBanResponse{Data: items, Truncated: page.Truncated,
 			Meta: responseMeta(query.Filter, page.SnapshotAt, "")})
 	}
 }

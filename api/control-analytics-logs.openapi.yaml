@@ -1672,8 +1672,10 @@ components:
                   properties:
                     site_id: {type: string, format: uuid}
                     host: {type: string, maxLength: 253}
+                    site_domain: {type: string, maxLength: 253, description: "Authoritative site domain resolved by site_id; empty when unavailable. host remains the original request Host."}
                     client_ip: {type: string, format: ip}
                     rule_id: {type: string, maxLength: 128}
+                    rule_name: {type: string, maxLength: 128, description: "Rule display name resolved from stored policy versions; empty when unavailable."}
                     ban_count: {type: integer, format: uint64, minimum: 1}
                     first_banned_at: {type: string, format: date-time}
                     last_banned_at: {type: string, format: date-time}

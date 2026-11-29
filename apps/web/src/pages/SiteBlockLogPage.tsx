@@ -23,10 +23,13 @@ import {
 } from '../api/analyticsLogs'
 import { ApiError, type Principal } from '../api/auth'
 import { securityPoliciesApi } from '../api/securityPolicies'
+import { securityBansApi } from '../api/securityBans'
 import { usersApi } from '../api/users'
 import { useSessionStore } from '../auth/session'
 import { formatDateTime, formatNumber } from '../i18n/formatters'
 import '../i18n/blockLogCCBans'
+import '../i18n/securityBans'
+import { writeOutcomeUnknown } from './site-edit/writeOutcome'
 import './SiteBlockLogPage.css'
 import { FeedbackWhen, TimeRangeFilter, useLiveApply, Table } from '@cdnca/ui'
 import { useNamedRowSelection } from '../components/namedRowSelection'
@@ -763,6 +766,66 @@ function BlockStatePanel({ view, owner, ownerKey, principal, filters }: {
 
 const ccBanWindowDays = 7
 
+function CCBanReleaseDialog({ row, audience, ownerKey, onClose, onReleased }: {
+  row: CCBan; audience: AnalyticsAudience; ownerKey: string; onClose: () => void; onReleased: () => void
+}) {
+  const { t, i18n } = useTranslation('analyticsLogs')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [closing, setClosing] = useState<'cancelled' | 'released' | null>(null)
+  const current = useQuery({
+    queryKey: ['cc-active-ban', ownerKey, row.site_id, row.client_ip],
+    queryFn: async () => {
+      const token = currentBlockAccess(ownerKey)
+      if (!token) throw staleBlockRead
+      const result = await securityBansApi.list(token, audience, {
+        page: 1, limit: 20, site_id: row.site_id, client_ip: row.client_ip, state: 'active',
+      })
+      if (!currentBlockAccess(ownerKey)) throw staleBlockRead
+      if (result.total !== result.items.length || result.total > 1 || result.items.some((item) => item.site_id !== row.site_id || item.client_ip !== row.client_ip || item.state !== 'active')) {
+        throw new ApiError('Invalid active ban response', 502, 'invalid_response')
+      }
+      return result.items[0] ?? null
+    },
+    retry: false, refetchOnWindowFocus: false, staleTime: 0, gcTime: 0,
+  })
+  const active = current.data
+  const release = async () => {
+    const token = currentBlockAccess(ownerKey)
+    if (!token || !active || busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await securityBansApi.release(token, audience, active.id)
+      if (currentBlockAccess(ownerKey)) setClosing('released')
+    } catch (failure) {
+      if (!currentBlockAccess(ownerKey)) return
+      setError(writeOutcomeUnknown(failure) ? 'blockState.ccBans.releaseUnknown'
+        : failure instanceof ApiError && failure.code === 'security_ban_not_active' ? 'blockState.ccBans.notActive' : blockErrorKey(failure))
+      void current.refetch()
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <Modal open={closing === null} title={t('blockState.ccBans.release')}
+    onCancel={() => { if (!busy) setClosing('cancelled') }} onOk={() => void release()}
+    afterClose={() => { if (closing === 'released') onReleased(); else onClose() }}
+    okText={t('blockState.ccBans.confirmRelease')} cancelText={t('actions.cancel', { ns: 'securityBans' })}
+    confirmLoading={busy} okButtonProps={{ disabled: current.isFetching || Boolean(current.error) || !active }}
+    cancelButtonProps={{ disabled: busy }}
+    closable={!busy} maskClosable={!busy} keyboard={!busy}>
+    <p>{t('blockState.ccBans.releaseTarget', { domain: active?.site_domain || row.site_domain || t('blockState.ccBans.unknownSite'), ip: row.client_ip })}</p>
+    {current.isFetching ? <p role="status">{t('blockState.ccBans.checking')}</p> : current.error ?
+      <Alert type="error" showIcon message={t(blockErrorKey(current.error))}
+        action={<Button size="small" onClick={() => void current.refetch()}>{t('actions.retry')}</Button>} />
+      : active ? <p>{t('blockState.ccBans.activeUntil', {
+        source: t(`source.${active.source}`, { ns: 'securityBans' }),
+        until: formatDateTime(active.banned_until, i18n.resolvedLanguage ?? 'zh-CN'),
+      })}</p> : <Alert type="info" showIcon message={t('blockState.ccBans.notActive')} />}
+    {error ? <Alert type="error" showIcon message={t(error)} /> : null}
+  </Modal>
+}
+
 // The admin CC-ban endpoint is scoped to one tenant (tenants.id). Operators who can
 // list users pick a tenant owner; others enter the tenant ID directly.
 function canLookupTenants(principal: Principal): boolean {
@@ -775,6 +838,10 @@ function CCBanPanel({ owner, ownerKey, principal }: { owner: BlockOwner; ownerKe
   const { t, i18n } = useTranslation('analyticsLogs')
   const locale = i18n.resolvedLanguage ?? 'zh-CN'
   const audience: AnalyticsAudience = owner[0] === 'platform' ? 'admin' : 'tenant'
+  const canManage = principal.permissions.includes('security_policies.manage') || principal.permissions.includes('platform.admin')
+  const [releaseTarget, setReleaseTarget] = useState<CCBan | null>(null)
+  const [released, setReleased] = useState(false)
+  const queryClient = useQueryClient()
   const tenantLookup = audience === 'admin' && canLookupTenants(principal)
   const [draftIp, setDraftIp] = useState('')
   const [clientIp, setClientIp] = useState('')
@@ -841,9 +908,11 @@ function CCBanPanel({ owner, ownerKey, principal }: { owner: BlockOwner; ownerKe
     ...logListQueryOptions,
   })
   const columns: TableColumnsType<CCBan> = [
-    { title: t('blockState.table.domain'), dataIndex: 'host', key: 'host', width: 200, ellipsis: true },
+    { title: t('blockState.table.domain'), dataIndex: 'site_domain', key: 'site_domain', width: 200, ellipsis: true,
+      render: (value: string | undefined) => value || t('blockState.ccBans.unknownSite') },
     { title: t('blockState.table.cidr'), dataIndex: 'client_ip', key: 'client_ip', width: 180 },
-    { title: t('blockState.ccBans.rule'), dataIndex: 'rule_id', key: 'rule_id', width: 300, ellipsis: true },
+    { title: t('blockState.ccBans.rule'), dataIndex: 'rule_name', key: 'rule_name', width: 240, ellipsis: true,
+      render: (value: string | undefined) => value || t('blockState.ccBans.unknownRule') },
     {
       title: t('blockState.ccBans.count'), dataIndex: 'ban_count', key: 'ban_count', width: 100, align: 'center',
       render: (value: number) => formatNumber(value, locale),
@@ -856,6 +925,10 @@ function CCBanPanel({ owner, ownerKey, principal }: { owner: BlockOwner; ownerKe
       title: t('blockState.ccBans.lastBannedAt'), dataIndex: 'last_banned_at', key: 'last_banned_at', width: 180,
       render: (value: string) => formatDateTime(value, locale),
     },
+    ...(canManage ? [{ title: t('blockState.table.actions'), key: 'actions', width: 130,
+      render: (_: unknown, row: CCBan) => <Button size="small" icon={<Unlock size={14} aria-hidden />}
+        onClick={() => { setReleased(false); setReleaseTarget(row) }}>{t('blockState.ccBans.release')}</Button>,
+    }] : []),
   ]
   return (
     <div className="block-log-view">
@@ -904,6 +977,7 @@ function CCBanPanel({ owner, ownerKey, principal }: { owner: BlockOwner; ownerKe
         <FeedbackWhen title={t(blockErrorKey(query.error))} action={<Button size="small" onClick={() => void query.refetch()}>{t('actions.retry')}</Button>} />
       ) : null}
       {query.data?.truncated ? <Alert type="info" showIcon message={t('blockState.ccBans.truncated')} /> : null}
+      {released ? <Alert type="success" showIcon closable onClose={() => setReleased(false)} message={t('blockState.ccBans.releaseAccepted')} /> : null}
       <Table<CCBan>
         data-testid="block-state-cc-bans"
         rowKey={(row) => `${row.site_id}:${row.client_ip}:${row.rule_id}`}
@@ -913,7 +987,14 @@ function CCBanPanel({ owner, ownerKey, principal }: { owner: BlockOwner; ownerKe
         loading={query.isFetching && (!query.data || query.isPlaceholderData)}
         pagination={{ pageSize: 10, showSizeChanger: true, pageSizeOptions: pageSizeOptions.map(String) }}
         locale={{ emptyText: query.error ? ' ' : t('blockState.ccBans.empty') }}
+        scroll={{ x: canManage ? 1210 : 1080 }}
       />
+      {releaseTarget ? <CCBanReleaseDialog key={`${releaseTarget.site_id}:${releaseTarget.client_ip}`} row={releaseTarget}
+        audience={audience} ownerKey={ownerKey} onClose={() => setReleaseTarget(null)} onReleased={() => {
+          setReleaseTarget(null)
+          setReleased(true)
+          void queryClient.invalidateQueries({ queryKey: ['security-bans'] })
+        }} /> : null}
     </div>
   )
 }
