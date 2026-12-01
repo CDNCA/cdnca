@@ -24,6 +24,9 @@ const (
 	StatusDispositionTerm = "term"
 
 	statusNakMaximumDelay = 30 * time.Second
+	// statusLicenseRefusalMaxDeliveries bounds redeliveries of a status whose next command
+	// License refuses (about 10 minutes at the maximum NAK delay).
+	statusLicenseRefusalMaxDeliveries = 20
 )
 
 type OutboxDispatcherConfig struct {
@@ -222,6 +225,12 @@ func (processor *StatusProcessor) ProcessOnce(ctx context.Context) (string, erro
 		if reason := permanentStatusReason(err); reason != "" {
 			return processor.rejectAndTerm(ctx, delivery, receipt, reason, err)
 		}
+		if licenseCommandRefused(err) && delivery.NumDelivered() >= statusLicenseRefusalMaxDeliveries {
+			// License keeps refusing the next command of this plan (its release was superseded:
+			// a node's PLAN_EXPIRED status was redelivered every 30 s for hours). A short
+			// License outage clears within these redeliveries; past them the status ends here.
+			return processor.rejectAndTerm(ctx, delivery, receipt, "license_refused", err)
+		}
 		return processor.nak(ctx, delivery, receipt, err)
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, processor.config.OperationTimeout)
@@ -286,6 +295,12 @@ func statusLogFields(delivery statusDelivery, receipt RolloutStatusReceipt, caus
 		"delivered", delivery.NumDelivered(), "command_id", receipt.CommandID, "status_id", receipt.StatusID,
 		"status_revision", receipt.StatusRevision, "state", receipt.State, "error_code", code, "error", cause},
 		extra...)
+}
+
+// licenseCommandRefused: License answered a command grant with a business refusal.
+func licenseCommandRefused(err error) bool {
+	var refusal *LicenseRefusalError
+	return errors.As(err, &refusal) && refusal.Code == "upgrade_command_unavailable"
 }
 
 // permanentStatusReason names why a status can never be recorded, or returns "" when it may succeed on

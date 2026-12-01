@@ -290,10 +290,13 @@ func TestControlUpgradeLicenseReceiptWorkerCompositionContract(t *testing.T) {
 	}
 	for _, required := range []string{
 		"controlupgrade.NewLicenseReceiptDispatcher(store, license,",
-		"results := make(chan error, 5)",
+		"results := make(chan error, 6)",
 		"runtime.runReceiptDispatcher(runCtx)",
 		// create preparations run beside the dispatchers.
 		"runtime.runPreparations(runCtx)",
+		// Plans whose node never reports are paused (node_unreported).
+		"runtime.runUnreported(runCtx)",
+		"runtime.preparations.PauseUnreportedRolloutsOnce(ctx)",
 		"preparations: service, workerID: runtimeConfig.WorkerID,",
 		"func (runtime *controlUpgradeProductionRuntime) runReceiptDispatcher",
 		"runtime.receiptDispatcher.HasFailed(ctx)",

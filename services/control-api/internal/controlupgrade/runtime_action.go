@@ -226,10 +226,17 @@ func pausedPlanNodesStartedTx(ctx context.Context, tx pgx.Tx, planID string) (bo
 		JOIN LATERAL (SELECT status.state FROM control_upgrade_status_receipts status
 			WHERE status.command_id=command.command_id ORDER BY status.status_revision DESC LIMIT 1) latest ON true
 		WHERE command.plan_id=$1 AND latest.state NOT IN ('healthy','failed','rolled_back') AND
-			coalesce(command.command_grant_expires_at+CASE WHEN latest.state='accepted' THEN interval '0 seconds'
-				ELSE interval '15 minutes' END>transaction_timestamp(), true))`, planID).Scan(&started)
+			`+rolloutCommandWithinGraceSQL+`)`, planID).Scan(&started)
 	return started, err
 }
+
+// rolloutCommandWithinGraceSQL is true while the node may still run the command whose last status is
+// latest.state: accepted until its grant expires, any other state (or none) until the grant expired
+// entitlement.MaxUpgradeGrantLifetime (15 minutes) ago; an unknown expiry counts as within. Shared by
+// pausedPlanNodesStartedTx (and migration 687) and the unreported-node pause, so a plan that pause
+// moved to paused passes the cancel check.
+const rolloutCommandWithinGraceSQL = `coalesce(command.command_grant_expires_at+CASE WHEN latest.state='accepted'
+	THEN interval '0 seconds' ELSE interval '15 minutes' END>transaction_timestamp(), true)`
 
 func (s *Store) FinalizeRolloutAction(ctx context.Context, prepared PreparedRolloutAction,
 	commands []RolloutNodeCommand, outbox []RolloutOutboxMessage) (RolloutWriteResult, error) {

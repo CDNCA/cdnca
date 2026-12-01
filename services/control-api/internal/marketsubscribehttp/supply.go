@@ -236,7 +236,7 @@ func supplyFail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &unmapped):
 		// Which nodes, and which of region/carrier, to fix.
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "node_location_unmapped", "nodes": unmapped.Nodes})
+		writeErrorDetails(w, http.StatusUnprocessableEntity, "node_location_unmapped", map[string]any{"nodes": unmapped.Nodes})
 	case errors.Is(err, marketsupply.ErrSupplyNodeUnusable):
 		writeError(w, http.StatusUnprocessableEntity, "node_unusable")
 	case errors.Is(err, marketsupply.ErrSupplyL2Unusable):
@@ -265,6 +265,6 @@ func writeSupplyInUse(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "supply_in_use")
 		return
 	}
-	writeJSON(w, http.StatusConflict, map[string]any{"error": "supply_in_use",
-		"online_available": inUse.OnlineAvailable, "normal_subscriptions": inUse.NormalSubscriptions})
+	writeErrorDetails(w, http.StatusConflict, "supply_in_use",
+		map[string]any{"online_available": inUse.OnlineAvailable, "normal_subscriptions": inUse.NormalSubscriptions})
 }

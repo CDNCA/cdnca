@@ -12,7 +12,7 @@ describe('market call error bodies', () => {
   })
 
   it('keeps the market error code when the body is JSON', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"error":"market_unavailable"}', { status: 502 }))
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"error":{"code":"market_unavailable","request_id":"req-1"}}', { status: 502 }))
     await expect(marketApi.member('token')).rejects.toMatchObject({ status: 502, code: 'market_unavailable' })
   })
 

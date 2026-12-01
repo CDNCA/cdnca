@@ -9,9 +9,10 @@ import { renderWithProviders } from '../../test/render'
 import { defaultRows } from './limitsModel'
 import { filterNodes, fromTemplate, mergeResults, repriced, retryNodes, runLimited, templateBody, defaultValues, trialDaysOf, unpublished } from './listingModel'
 import NodeMarketPage from './NodeMarketPage'
+import { controlErrorBody } from '../../test/controlError'
 
 function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+  return new Response(JSON.stringify(controlErrorBody(body, status)), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
 const admin = principal({ scope_kind: 'platform', tenant_id: null, roles: ['platform_owner'], permissions: ['sites.manage'] })

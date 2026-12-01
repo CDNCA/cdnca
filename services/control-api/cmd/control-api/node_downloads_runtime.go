@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/cdnca/cdnca/services/control-api/internal/config"
 	"github.com/cdnca/cdnca/services/control-api/internal/nativebackup"
 	"github.com/cdnca/cdnca/services/control-api/internal/nodedownloads"
 )
@@ -15,6 +16,21 @@ const (
 	nodeDownloadsIntervalEnv = "CONTROL_NODE_DOWNLOADS_SYNC_INTERVAL"
 	nodeDownloadsSourceEnv   = "CONTROL_NODE_DOWNLOADS_SOURCE"
 )
+
+// nodeDownloadsControlVersion is the version whose node package /downloads
+// mirrors: the running build on a native console (native upgrades keep
+// CONTROL_VERSION at the installed version), else CONTROL_VERSION, else the
+// compiled version.
+func nodeDownloadsControlVersion(cfg config.Config) (string, error) {
+	effective, err := controlPlaneUpgradeEffectiveConfig(cfg)
+	if err != nil {
+		return "", err
+	}
+	if effective.ControlVersion == "" {
+		return controlVersion, nil
+	}
+	return effective.ControlVersion, nil
+}
 
 // nodeDownloadsRuntime keeps /downloads/edge-agent/latest current.
 // On by default on a native console whose release server is

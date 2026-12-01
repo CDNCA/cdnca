@@ -777,6 +777,7 @@ type upgradeManager interface {
 	beginInstall(context.Context, string) (bool, error)
 	processPrepared(context.Context, Plan, string) (Result, error)
 	pendingTransaction(context.Context) (Plan, string, bool, error)
+	closeReplacedAtTarget(context.Context, Plan) (Result, bool, error)
 }
 
 func NewUpgradeRuntime(config UpgradeRuntimeConfig) (*UpgradeRuntime, error) {
@@ -958,6 +959,14 @@ func (r *UpgradeRuntime) processCommand(ctx context.Context, command AcceptedUpg
 			}
 			if pending && plan.PlanID == command.Command.PlanID && plan.Revision == command.Command.PlanRevision {
 				if errors.Is(err, ErrUpgradeExecutionExpired) {
+					// The agent already runs the plan's target version: close it.
+					result, closed, closeErr := r.manager.closeReplacedAtTarget(ctx, plan)
+					if closeErr != nil {
+						return closeErr
+					}
+					if closed {
+						return r.emitStatus(ctx, command, EdgeUpgradeStateFailed, result, result.ErrorCode)
+					}
 					// The signed envelope of a claimed command expired mid-upgrade. Finish it from
 					// the plan the manager journalled at claim time; re-verifying the envelope can
 					// never succeed again and ended every gateway session of the node.
@@ -980,7 +989,28 @@ func (r *UpgradeRuntime) processCommand(ctx context.Context, command AcceptedUpg
 		last.State = EdgeUpgradeStateClaimed
 	}
 	prepared, prepareErr := r.manager.prepare(ctx, claimed.Plan)
-	if code := refusedPlanCode(prepareErr); code != "" {
+	code := refusedPlanCode(prepareErr)
+	if code == "" && errors.Is(prepareErr, ErrIncompatible) {
+		// The agent no longer matches the plan (replaced out of band: a cancelled
+		// 1.0.35 -> 1.0.37 plan retried forever on 1.0.37). Without a manager transaction for
+		// this plan nothing ran, so close it; otherwise keep the transaction's own outcome.
+		plan, _, pending, pendingErr := r.manager.pendingTransaction(ctx)
+		if pendingErr != nil {
+			return pendingErr
+		}
+		if !pending || plan.PlanID != claimed.Plan.PlanID || plan.Revision != claimed.Plan.Revision {
+			code = planIncompatibleCode
+		} else {
+			result, closed, closeErr := r.manager.closeReplacedAtTarget(ctx, claimed.Plan)
+			if closeErr != nil {
+				return closeErr
+			}
+			if closed {
+				return r.emitStatus(ctx, command, EdgeUpgradeStateFailed, result, result.ErrorCode)
+			}
+		}
+	}
+	if code != "" {
 		return r.closeUnstarted(ctx, command, last, true, code)
 	}
 	if prepareErr != nil {
@@ -1032,17 +1062,35 @@ func (r *UpgradeRuntime) processCommand(ctx context.Context, command AcceptedUpg
 func (r *UpgradeRuntime) finishClaimed(ctx context.Context, command AcceptedUpgradeCommand, last EdgeUpgradeStatus,
 	plan Plan, installerTransactionID string) error {
 	result, processErr := r.manager.processPrepared(ctx, plan, installerTransactionID)
-	if last.State == EdgeUpgradeStateClaimed && result.State == StateFailed && result.InstallerTransactionID != "" {
+	// Claimed only moves to installing (validUpgradeStateTransition): report installing first
+	// whatever follows. A claimed command left by an older agent whose prepared transaction
+	// cannot finish (expired envelope) otherwise looped on "invalid transition".
+	ensureInstalling := func(transactionID string) error {
+		if last.State != EdgeUpgradeStateClaimed || transactionID == "" {
+			return nil
+		}
 		if err := r.emitStatus(ctx, command, EdgeUpgradeStateInstalling,
-			Result{InstallerTransactionID: result.InstallerTransactionID}, ""); err != nil {
+			Result{InstallerTransactionID: transactionID}, ""); err != nil {
 			return err
 		}
 		last.State = EdgeUpgradeStateInstalling
+		return nil
+	}
+	if result.State == StateFailed && result.InstallerTransactionID != "" {
+		if err := ensureInstalling(result.InstallerTransactionID); err != nil {
+			return err
+		}
 	}
 	if processErr != nil && result.State == "" {
 		_, transactionID, _, pendingErr := r.manager.pendingTransaction(ctx)
 		if pendingErr != nil {
 			return pendingErr
+		}
+		if transactionID == "" {
+			transactionID = installerTransactionID
+		}
+		if err := ensureInstalling(transactionID); err != nil {
+			return err
 		}
 		result.InstallerTransactionID = transactionID
 		result.AlertRequired = true
@@ -1052,6 +1100,16 @@ func (r *UpgradeRuntime) finishClaimed(ctx context.Context, command AcceptedUpgr
 		return processErr
 	}
 	result = normalizeUpgradeResult(command.Command.Action, result)
+	if states := upgradeResultStates(command.Command.Action, result,
+		last.State == EdgeUpgradeStateUncertain || last.State == EdgeUpgradeStateRollingBack); len(states) > 0 {
+		transactionID := result.InstallerTransactionID
+		if transactionID == "" {
+			transactionID = installerTransactionID
+		}
+		if err := ensureInstalling(transactionID); err != nil {
+			return err
+		}
+	}
 	for _, state := range upgradeResultStates(command.Command.Action, result,
 		last.State == EdgeUpgradeStateUncertain || last.State == EdgeUpgradeStateRollingBack) {
 		if err := r.emitStatus(ctx, command, state, result, result.ErrorCode); err != nil {
@@ -1210,6 +1268,8 @@ const (
 	executionRejectedCode = "EXECUTION_REJECTED"
 	upgradeInProgressCode = "UPGRADE_IN_PROGRESS"
 	planInvalidCode       = "PLAN_INVALID"
+	planIncompatibleCode  = "PLAN_INCOMPATIBLE"
+	agentReplacedCode     = "AGENT_REPLACED"
 )
 
 // refusedExecutionCode names a claim or resume refusal that retrying cannot change.

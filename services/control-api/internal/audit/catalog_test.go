@@ -124,11 +124,13 @@ var dynamicActionSites = map[string][]string{
 	// operationFor(Kind matcher|filter, create|update|delete).
 	"internal/ccreference/store.go:appendAudit": {"cc_reference.matcher.create", "cc_reference.matcher.update",
 		"cc_reference.matcher.delete", "cc_reference.filter.create", "cc_reference.filter.update", "cc_reference.filter.delete"},
-	// validateRolloutActionRequest: Operation ∈ PlanStart/PlanPauseAction/PlanResume/PlanRollback.
+	// validateRolloutActionRequest: Operation ∈ PlanStart/PlanPauseAction/PlanResume/PlanRollback/PlanCancel.
 	"internal/controlupgrade/runtime_action.go:FinalizeRolloutAction": {"control_upgrade_rollout.start",
-		"control_upgrade_rollout.pause", "control_upgrade_rollout.resume", "control_upgrade_rollout.rollback"},
+		"control_upgrade_rollout.pause", "control_upgrade_rollout.resume", "control_upgrade_rollout.rollback",
+		"control_upgrade_rollout.cancel"},
 	"internal/controlupgrade/runtime_action.go:appendRolloutDeniedAuditOnce": {"control_upgrade_rollout.start",
-		"control_upgrade_rollout.pause", "control_upgrade_rollout.resume", "control_upgrade_rollout.rollback"},
+		"control_upgrade_rollout.pause", "control_upgrade_rollout.resume", "control_upgrade_rollout.rollback",
+		"control_upgrade_rollout.cancel"},
 	// dnsCommandAuditEvent rejects anything but ActionApply/ActionCommit/ActionCancel.
 	"internal/dnsreconcile/postgres_store.go:dnsCommandAuditEvent": {"dns.reconcile.apply", "dns.reconcile.commit",
 		"dns.reconcile.cancel"},
@@ -182,7 +184,7 @@ var dynamicActionSites = map[string][]string{
 func communityCatalogOnly(action string) bool {
 	for _, prefix := range []string{"security.autodefense.", "security.waf.auto_exclusion_", "security.waf.grey_",
 		"aggregated_edge.", "fallback_chain.", "migrate_import.", "system.migrate_import.",
-		"billing.", "billing_bridge.", "finance.", "reseller.", "tcp_billing.", "traffic_package.", "promotion.",
+		"billing.", "billing_bridge.", "auth.session.bridge_sso", "finance.", "reseller.", "tcp_billing.", "traffic_package.", "promotion.",
 		"package.auto_renew.", "package.commerce.", "package.period_reset.", "package.product.", "package.group.",
 		"package.addon.assignment.purchase", "site.package.sync", "site.package.delete",
 		"package.sold.", "package.traffic.", "package_cycle.", "package_monitor.",

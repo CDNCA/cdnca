@@ -105,7 +105,7 @@ paths:
       description: >-
         A live licence this installation holds is returned; a free plan issues the installation's free licence
         (repeat calls return the same one); otherwise the market answers 402 purchase_required. Naturally
-        idempotent, so no Idempotency-Key is required. Market errors other than 401 and 5xx are passed through.
+        idempotent, so no Idempotency-Key is required. Market errors other than 401 and 5xx are relayed with their code.
       x-required-permissions: [marketplace.purchase]
       requestBody:
         required: true
@@ -205,8 +205,18 @@ components:
       type: object
       additionalProperties: false
       required: [error]
+      description: >-
+        The platform ErrorEnvelope. A relayed market refusal keeps the market's code and request_id; the market's
+        other fields (field/reason, floor, plugins, forbidden_by, ...) are details.
       properties:
-        error: {type: string, description: Stable error code}
+        error:
+          type: object
+          required: [code, request_id]
+          properties:
+            code: {type: string, pattern: '^[a-z][a-z0-9_]{0,63}$', description: Stable error code}
+            message: {type: string}
+            request_id: {type: string, minLength: 1, description: The response X-Request-ID, or the market's request_id for a relayed refusal}
+            details: {type: object, description: Fields of the market refusal other than its code}
   responses:
     BadRequest:
       description: 'Invalid query or body (invalid_query, invalid_body)'
@@ -233,11 +243,11 @@ components:
       description: 'The market catalogue does not give this plugin that feature code, or does not list it (feature_code_mismatch)'
       content: {application/json: {schema: {$ref: '#/components/schemas/ControlError'}}}
     MarketError:
-      description: 'Market error passed through (e.g. purchase_required, not_found)'
-      content: {application/json: {schema: {type: object}}}
+      description: 'Market refusal relayed with its code (e.g. purchase_required, not_found)'
+      content: {application/json: {schema: {$ref: '#/components/schemas/ControlError'}}}
     MarketFeatureUnavailable:
       description: 'The market has not mounted this entry (market_feature_unavailable)'
       content: {application/json: {schema: {$ref: '#/components/schemas/ControlError'}}}
     MarketUnavailable:
-      description: 'Market unreachable, 401 or 5xx (market_unavailable, market_response_invalid)'
-      content: {application/json: {schema: {type: object}}}
+      description: 'Market unreachable, 401 or 5xx (market_unavailable, market_response_invalid, or the market''s own code)'
+      content: {application/json: {schema: {$ref: '#/components/schemas/ControlError'}}}

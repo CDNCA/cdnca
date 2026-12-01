@@ -96,11 +96,15 @@ func TestSupplyGroupLocationRefusal(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	var body struct {
-		Error string                      `json:"error"`
-		Nodes []marketsupply.UnmappedNode `json:"nodes"`
+		Error struct {
+			Code    string `json:"code"`
+			Details struct {
+				Nodes []marketsupply.UnmappedNode `json:"nodes"`
+			} `json:"details"`
+		} `json:"error"`
 	}
-	if w.Code != 422 || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Error != "node_location_unmapped" ||
-		len(body.Nodes) != 1 || body.Nodes[0].NodeID != node || body.Nodes[0].Fields[0] != "carrier" {
+	if w.Code != 422 || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Error.Code != "node_location_unmapped" ||
+		len(body.Error.Details.Nodes) != 1 || body.Error.Details.Nodes[0].NodeID != node || body.Error.Details.Nodes[0].Fields[0] != "carrier" {
 		t.Fatalf("refusal: %d %s", w.Code, w.Body)
 	}
 	if supplyCode(supply.err) != "node_location_unmapped" || !strings.Contains(string(supplyDetail(supply.err)), node.String()) {
@@ -187,8 +191,8 @@ func TestSupplyGroupRoutes(t *testing.T) {
 	// ML-18: a refusal for leaving normal subscribers without an online node carries the counts.
 	supply.err = fmt.Errorf("%w: %w", marketsupply.ErrSupplyConflict, fmt.Errorf("%w: %w", nodescheduler.ErrMarketSupplyInUse,
 		&marketsupplyguard.InUseError{GroupID: uuid.New(), OnlineAvailable: 0, NormalSubscriptions: 2}))
-	if w := send("GET", "/v1/admin/market/supply-groups/"+id, "", ""); w.Code != 409 ||
-		strings.TrimSpace(w.Body.String()) != `{"error":"supply_in_use","normal_subscriptions":2,"online_available":0}` {
+	if w := send("GET", "/v1/admin/market/supply-groups/"+id, "", ""); w.Code != 409 || errorCode(w.Body.Bytes()) != "supply_in_use" ||
+		!strings.Contains(w.Body.String(), `"details":{"normal_subscriptions":2,"online_available":0}`) {
 		t.Fatalf("supply in use counts: %d %s", w.Code, w.Body)
 	}
 

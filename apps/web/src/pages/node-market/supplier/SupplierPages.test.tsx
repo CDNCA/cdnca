@@ -8,12 +8,13 @@ import { renderWithProviders } from '../../../test/render'
 import NodeMarketPage from '../NodeMarketPage'
 import { commissionDaysLeft, remaining } from './model'
 import { SupplyStateTag } from './shared'
+import { controlErrorBody } from '../../../test/controlError'
 
 // ADR 0012 ML-28: supplier and subscriber pages. Response shapes follow the
 // market APIs (ML-16/17/19/23/27/31).
 
 function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+  return new Response(JSON.stringify(controlErrorBody(body, status)), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
 const seller = principal({ scope_kind: 'platform', tenant_id: null, roles: [], permissions: ['marketplace.browse', 'marketplace.sell', 'marketplace.purchase'] })

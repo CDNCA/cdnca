@@ -70,6 +70,8 @@ const (
 	controlUpgradePreparationPoll    = 2 * time.Second
 	controlUpgradeTransientBackoff   = 500 * time.Millisecond
 	controlUpgradeRetractInterval    = 2 * time.Second
+	// A plan whose node never reports is paused (node_unreported) about a minute after its grace.
+	controlUpgradeUnreportedInterval = time.Minute
 	controlUpgradeOutboxClaimLease   = 30 * time.Second
 	controlUpgradeOutboxClaimBatch   = 32
 	controlUpgradeReceiptClaimBatch  = 1
@@ -752,11 +754,12 @@ func (runtime *controlUpgradeProductionRuntime) Run(ctx context.Context) error {
 	defer runtime.running.Store(false)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	results := make(chan error, 5)
+	results := make(chan error, 6)
 	go func() { results <- runtime.runDispatcher(runCtx) }()
 	go func() { results <- runtime.runReceiptDispatcher(runCtx) }()
 	go func() { results <- runtime.runStatus(runCtx) }()
 	go func() { results <- runtime.runPreparations(runCtx) }()
+	go func() { results <- runtime.runUnreported(runCtx) }()
 	go func() {
 		select {
 		case <-runCtx.Done():
@@ -767,7 +770,7 @@ func (runtime *controlUpgradeProductionRuntime) Run(ctx context.Context) error {
 	}()
 	first := <-results
 	cancel()
-	for remaining := 4; remaining > 0; remaining-- {
+	for remaining := 5; remaining > 0; remaining-- {
 		<-results
 	}
 	if ctx.Err() != nil {
@@ -818,6 +821,26 @@ func (runtime *controlUpgradeProductionRuntime) runPreparations(ctx context.Cont
 			continue
 		}
 		if !controlUpgradeWait(ctx, delay) {
+			return ctx.Err()
+		}
+	}
+}
+
+// runUnreported pauses, once a minute, canary/running plans whose node never reported its upgrade
+// outcome past the grant and grace (node_unreported), so they can be cancelled or resumed. Failures
+// are logged and retried; readiness is unaffected.
+func (runtime *controlUpgradeProductionRuntime) runUnreported(ctx context.Context) error {
+	for {
+		paused, err := runtime.preparations.PauseUnreportedRolloutsOnce(ctx)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			slog.Warn("control upgrade unreported node check failed", "error", err)
+		} else if paused > 0 {
+			slog.Info("control upgrade plans paused for unreported nodes", "plans", paused)
+		}
+		if !controlUpgradeWait(ctx, controlUpgradeUnreportedInterval) {
 			return ctx.Err()
 		}
 	}

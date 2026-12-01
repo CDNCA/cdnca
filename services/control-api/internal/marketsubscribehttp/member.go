@@ -276,11 +276,58 @@ func (h *Handler) forward(forwarder Forwarder, route memberRoute, version string
 			writeError(w, http.StatusBadGateway, "market_response_invalid")
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
+		if status >= 400 {
+			writeMarketError(w, status, raw)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_, _ = w.Write(raw)
 	}
+}
+
+// marketErrorCode is a stable error code as the console reads it.
+var marketErrorCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// writeMarketError relays a market refusal as the ErrorEnvelope. A body that
+// already is one (error.code and error.request_id) passes unchanged. The
+// market's {"error":"<code>",...} keeps its code and its request_id (what the
+// market logged, for support); its other fields (field/reason, floor,
+// plugins, forbidden_by, ...) become details. Anything else is request_failed.
+func writeMarketError(w http.ResponseWriter, status int, raw []byte) {
+	var body map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &body)
+	var nested struct {
+		Code      string `json:"code"`
+		RequestID string `json:"request_id"`
+	}
+	var flat, marketID string
+	code := "request_failed"
+	switch {
+	case json.Unmarshal(body["error"], &nested) == nil && marketErrorCode.MatchString(nested.Code):
+		if keyValue.MatchString(nested.RequestID) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = w.Write(raw)
+			return
+		}
+		code = nested.Code
+		body = nil
+	case json.Unmarshal(body["error"], &flat) == nil && marketErrorCode.MatchString(flat):
+		code = flat
+	}
+	id := responseRequestID(w)
+	if json.Unmarshal(body["request_id"], &marketID) == nil && keyValue.MatchString(marketID) {
+		id = marketID
+	}
+	delete(body, "error")
+	delete(body, "request_id")
+	var details any
+	if len(body) > 0 {
+		details = body
+	}
+	writeEnvelope(w, status, code, id, details)
 }
 
 // MemberPatterns are the member and buyer routes, for mounting on a shared mux.

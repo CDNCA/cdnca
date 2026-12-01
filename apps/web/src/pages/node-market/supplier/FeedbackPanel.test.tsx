@@ -5,12 +5,13 @@ import { useSessionStore } from '../../../auth/session'
 import { authResponse, principal } from '../../../test/fixtures'
 import { renderWithProviders } from '../../../test/render'
 import NodeMarketPage from '../NodeMarketPage'
+import { controlErrorBody } from '../../../test/controlError'
 
 // u4d (C22): subscription fault reports — the buyer files from the
 // subscription drawer, the seller answers from the supplier tab.
 
 function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+  return new Response(JSON.stringify(controlErrorBody(body, status)), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
 const user = principal({ scope_kind: 'platform', tenant_id: null, roles: [], permissions: ['marketplace.browse', 'marketplace.sell', 'marketplace.purchase', 'sites.manage'] })

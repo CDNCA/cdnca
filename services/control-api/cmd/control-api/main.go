@@ -2855,9 +2855,9 @@ func runServer() error {
 		OfflineAfter: cfg.NodePresenceOfflineAfter,
 	}
 	configureMaintenanceUpgradeRuntime(&maintenanceUpgradeRuntime, controlPlaneUpgradeHandler)
-	nodeDownloadsVersion := cfg.ControlVersion
-	if nodeDownloadsVersion == "" {
-		nodeDownloadsVersion = controlVersion
+	nodeDownloadsVersion, err := nodeDownloadsControlVersion(cfg)
+	if err != nil {
+		return runtimeStageError{stage: "initialize node downloads", err: err}
 	}
 	nodeDownloads, nodeDownloadsOff, err := nodeDownloadsRuntime(cfg.LicenseServiceURL, nodeDownloadsVersion)
 	if err != nil {

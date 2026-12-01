@@ -137,6 +137,7 @@ const messages = {
     node_UPGRADE_IN_PROGRESS: '节点上另一次升级尚未结束（UPGRADE_IN_PROGRESS），本次未执行，请等其结束后重新发起升级',
     node_PLAN_INVALID: '升级指令内容无效（PLAN_INVALID），节点未执行，请重新发起升级',
     nodeErrorUnknown: '错误码 {{code}}',
+    planReason_node_unreported: '节点未回报升级结果',
   },
   'en-US': {
     tabScript: 'Script log', tabProgram: 'Program log', copy: 'Copy', copied: 'Copied', copyFailed: 'Copy failed. Select the text and copy it manually.',
@@ -274,6 +275,7 @@ const messages = {
     node_UPGRADE_IN_PROGRESS: 'another upgrade is still running on the node (UPGRADE_IN_PROGRESS); this one was not run. Start it again once the other ends',
     node_PLAN_INVALID: 'the upgrade command is invalid (PLAN_INVALID); it was not run. Start the upgrade again',
     nodeErrorUnknown: 'error code {{code}}',
+    planReason_node_unreported: 'The node did not report its upgrade result',
   },
 } as const
 

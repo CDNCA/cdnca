@@ -263,6 +263,11 @@ func TestStatusProcessorRejectsDatabaseRefusalAndBacksOffRetries(t *testing.T) {
 		{"other trigger stays retryable", fmt.Errorf("record control upgrade status: %w", planTrigger), 1, StatusDispositionNak, "", time.Second},
 		{"connection error second delivery", errors.New("connection reset"), 2, StatusDispositionNak, "", 2 * time.Second},
 		{"unavailable fifth delivery", ErrResourceUnavailable, 5, StatusDispositionNak, "", 16 * time.Second},
+		// the next command of a plan whose release was superseded is refused for good.
+		{"license refusal retried", &LicenseRefusalError{Status: 409, Code: "upgrade_command_unavailable"},
+			statusLicenseRefusalMaxDeliveries - 1, StatusDispositionNak, "", 30 * time.Second},
+		{"license refusal ends", &LicenseRefusalError{Status: 409, Code: "upgrade_command_unavailable"},
+			statusLicenseRefusalMaxDeliveries, StatusDispositionTerm, "license_refused", 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			delivery := exactStatusDelivery()

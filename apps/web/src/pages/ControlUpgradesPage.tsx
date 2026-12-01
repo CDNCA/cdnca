@@ -42,7 +42,7 @@ import ControlDBPoolPanel from './ControlDBPoolPanel'
 import NodeGatewayAddressPanel from './NodeGatewayAddressPanel'
 import { nativeControlUpgradesApi } from '../api/controlUpgrades.native'
 import UpgradeLogModal, { type UpgradeLogStatus } from './UpgradeLogModal'
-import { masterProgramLogLines, masterRunLogLines, masterUpgradeLogLines, nodePreparationLogLines, nodeUpgradeLogLines, rolloutVersionText } from './controlUpgradeLogs'
+import { masterProgramLogLines, masterRunLogLines, masterUpgradeLogLines, nodePreparationLogLines, nodeUpgradeLogLines, planReasonText, rolloutVersionText } from './controlUpgradeLogs'
 import { runLogMessage } from '../i18n/controlUpgradeRunLog'
 import { maintenanceUpgradeCandidateHint, maintenanceUpgradeFormat, maintenanceUpgradeMessage, maintenanceUpgradeReasonMessage, maintenanceUpgradeRuntimeHint, autoStartFailureMessage, preparationFailureMessage } from '../i18n/maintenanceUpgrade'
 import './ControlUpgradesPage.css'
@@ -610,6 +610,9 @@ function MaintenanceOverview({
         const queued = queuedPlan(item.id)
         const unstarted = queued && listedPreparations.find((preparation) => preparation.plan_id === queued.id && preparation.start_failure_code)
         if (unstarted) return <>{tag}<span className="maintenance-candidate-hint">{autoStartFailureMessage(language, unstarted.start_failure_code!, unstarted.failure_reason)}</span></>
+        // A plan control paused because its node never reported says so (node_unreported).
+        const pausedReason = rollout === 'paused' ? nodeRollouts.get(item.id)!.plan.events.filter((event) => event.to === 'paused').at(-1)?.reason : undefined
+        if (pausedReason && planReasonText(pausedReason, language) !== pausedReason) return <>{tag}<span className="maintenance-candidate-hint">{planReasonText(pausedReason, language)}</span></>
         // Nodes that cannot take a same-version re-release yet get a one-line note.
         return current && node?.current_release_sequence === undefined
           ? <>{tag}<span className="maintenance-candidate-hint">{mt('rereleaseManualOnce')}</span></> : tag

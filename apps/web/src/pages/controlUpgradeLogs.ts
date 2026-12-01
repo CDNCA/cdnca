@@ -69,6 +69,11 @@ export function nodeErrorText(code: string, language: string): string {
   return runLogMessage(language, `node_${code}`) ?? runLogMessage(language, 'nodeErrorUnknown', { code })!
 }
 
+// A plan event reason control explains (node_unreported) reads as text; any other stays its code.
+export function planReasonText(reason: string, language: string): string {
+  return runLogMessage(language, `planReason_${reason}`) ?? reason
+}
+
 // A same-version re-release reads "1.0.35（序号 a→b）" instead of "1.0.35 → 1.0.35".
 export function rolloutVersionText(plan: ControlUpgradeRolloutSummary, mt: Translate): string {
   if (plan.current_release_sequence === undefined || plan.release_sequence === undefined) {
@@ -83,7 +88,7 @@ export function nodeUpgradeLogLines(plan: ControlUpgradeRolloutDetail, nodeID: s
   plan.events.forEach((event, index) => {
     if (event.node_id !== '' && event.node_id !== nodeID) return
     const at = event.occurred_at ? Date.parse(event.occurred_at) : Date.parse(plan.created_at)
-    const reason = event.reason ? ` (${event.reason})` : ''
+    const reason = event.reason ? ` (${planReasonText(event.reason, language)})` : ''
     entries.push({ at, order: index, kind: event.action, text: `${mt(eventKeys[event.action])}${reason}` })
   })
   plan.status_receipts.forEach((receipt, index) => {

@@ -7,10 +7,11 @@ import NodeMarketPage from './NodeMarketPage'
 import { authResponse, principal } from '../../test/fixtures'
 import { renderWithProviders } from '../../test/render'
 import listingContract from '../../test/contracts/offer_listing_contract.json'
+import { controlErrorBody } from '../../test/controlError'
 
 function json(body: unknown, status = 200): Response {
-  return { ok: status >= 200 && status < 300, status, text: vi.fn().mockResolvedValue(JSON.stringify(body)),
-    json: vi.fn().mockResolvedValue(body) } as unknown as Response
+  return { ok: status >= 200 && status < 300, status, text: vi.fn().mockResolvedValue(JSON.stringify(controlErrorBody(body, status))),
+    json: vi.fn().mockResolvedValue(controlErrorBody(body, status)) } as unknown as Response
 }
 
 // antd test modals all carry a test-id aria-labelledby: find a dialog by its title text.

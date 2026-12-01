@@ -82,6 +82,10 @@ func (manager *recordingUpgradeManager) pendingTransaction(context.Context) (Pla
 	return Plan{}, manager.pendingID, manager.pending, nil
 }
 
+func (manager *recordingUpgradeManager) closeReplacedAtTarget(context.Context, Plan) (Result, bool, error) {
+	return Result{}, false, nil
+}
+
 func TestUpgradeStatusIDIsDeterministicAndRevisionBound(t *testing.T) {
 	commandID := "00000000-0000-4000-8000-000000000011"
 	first, err := upgradeStatusID(commandID, 1)

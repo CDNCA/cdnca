@@ -261,6 +261,28 @@ func TestRolloutPlanRestartPreservesUnknownOutcomeForReconciliation(t *testing.T
 	}
 }
 
+// Control records node_unreported for a node that never reported. Like unknown_outcome it pauses the canary plan with the node still dispatched, and the
+// paused plan can be cancelled.
+func TestRolloutPlanNodeUnreportedPausesLikeUnknownOutcome(t *testing.T) {
+	plan := mustRolloutPlan(t)
+	plan = mustPlanCommand(t, plan, planCommand(PlanStart, plan.Revision, "start_requested")).Plan
+	unreported := currentPlanHealth(plan, nodeID(1), false)
+	unreported.Code = PlanReasonNodeUnreported
+	result := mustPlanHealth(t, plan, unreported)
+	if result.Plan.State != PlanPaused || result.Plan.ResumeState != PlanCanary ||
+		result.Plan.NodeStates[nodeID(1)] != NodeDispatched || result.Event.Action != "outcome_uncertain" ||
+		result.Event.Reason != PlanReasonNodeUnreported || result.Event.NodeID != nodeID(1) {
+		t.Fatalf("node unreported result = %#v", result)
+	}
+	if !validRolloutPlan(result.Plan) {
+		t.Fatal("paused plan does not replay")
+	}
+	cancelled := mustPlanCommand(t, result.Plan, planCommand(PlanCancel, result.Plan.Revision, "operator_requested")).Plan
+	if cancelled.State != PlanCancelled {
+		t.Fatalf("cancelled = %#v", cancelled)
+	}
+}
+
 func TestRolloutPlanCommandsAreIdempotentAndRevisionGuarded(t *testing.T) {
 	plan := mustRolloutPlan(t)
 	command := planCommand(PlanStart, plan.Revision, "start_requested")

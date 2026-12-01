@@ -9,9 +9,10 @@ import { authResponse, principal } from '../../test/fixtures'
 import { renderWithProviders } from '../../test/render'
 import PluginStorePage from './PluginStorePage'
 import { highRiskPermission, safeLink } from './pluginStoreModel'
+import { controlErrorBody } from '../../test/controlError'
 
 function json(body: unknown, status = 200): Response {
-  return { ok: status >= 200 && status < 300, status, text: vi.fn().mockResolvedValue(JSON.stringify(body)) } as unknown as Response
+  return { ok: status >= 200 && status < 300, status, text: vi.fn().mockResolvedValue(JSON.stringify(controlErrorBody(body, status))) } as unknown as Response
 }
 
 const plugin = { id: '11111111-1111-4111-8111-111111111111', plugin_id: 'acme.waf', namespace: 'acme', kind: 'rule_pack',

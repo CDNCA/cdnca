@@ -35,6 +35,10 @@ var (
 
 var planReasonPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,95}$`)
 
+// PlanReasonNodeUnreported pauses a canary/running plan one of whose nodes has not reported its
+// upgrade outcome within the command grant and the grace after it (PauseUnreportedRollouts).
+const PlanReasonNodeUnreported = "node_unreported"
+
 const (
 	RolloutPlanSchemaVersionV2 uint16 = 2
 	RolloutPlanSchemaVersion   uint16 = 3
@@ -584,7 +588,9 @@ func applyPlanHealthTransition(plan *RolloutPlan, health PlanHealthEvent) (PlanE
 	event := PlanEvent{From: from, NodeID: health.NodeID, BatchID: batch.ID}
 	if !health.Success {
 		event.Reason = health.Code
-		if health.Code == "unknown_outcome" {
+		// The node's outcome is unknown: it said so (unknown_outcome), or control stopped waiting for a
+		// node that never reported (node_unreported, PauseUnreportedRollouts). The node stays dispatched.
+		if health.Code == "unknown_outcome" || health.Code == PlanReasonNodeUnreported {
 			event.Action = "outcome_uncertain"
 			if from != PlanRollingBack {
 				if from != PlanPaused {

@@ -9,7 +9,7 @@ import migrationApplied from './testdata/control-upgrade-runlog/migration-applie
 import migrationRolledBack from './testdata/control-upgrade-runlog/migration-rolled-back.json'
 import migrationRestoreFailed from './testdata/control-upgrade-runlog/migration-restore-failed.json'
 import migrationRejected from './testdata/control-upgrade-runlog/migration-rejected.json'
-import { masterProgramLogLines, masterRunLogLines, runLogEntryText } from './controlUpgradeLogs'
+import { masterProgramLogLines, masterRunLogLines, planReasonText, runLogEntryText } from './controlUpgradeLogs'
 
 // The fixtures are produced by the Go runner tests (CDNCA_RUNLOG_GOLDEN=1), so
 // this suite proves the console accepts and explains what the runner writes.
@@ -170,5 +170,14 @@ describe('master upgrade run log', () => {
     const pseudo = await script(lineageRejected, 'qps-ploc')
     expect(pseudo).toContain('［')
     expect(pseudo).not.toMatch(/undefined|event_|\{\{/)
+  })
+})
+
+// The reason control writes when it pauses a plan whose node never reported.
+describe('plan event reasons', () => {
+  it('explains node_unreported and keeps other codes', () => {
+    expect(planReasonText('node_unreported', 'zh-CN')).toBe('节点未回报升级结果')
+    expect(planReasonText('node_unreported', 'en-US')).toBe('The node did not report its upgrade result')
+    expect(planReasonText('operator_requested', 'zh-CN')).toBe('operator_requested')
   })
 })

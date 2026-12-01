@@ -717,15 +717,21 @@ export async function call<T>(accessToken: string, path: string, init: RequestIn
     throw new ApiError('Market request failed', response.status, gateway ? 'market_unavailable' : 'request_failed')
   }
   if (!response.ok) {
-    // control-api writes {"error": code}; the market writes {"error": reason}.
+    // control-api answers with the ErrorEnvelope {"error":{"code","request_id","details"}}; a relayed
+    // market refusal keeps its code and request_id (so the buyer can quote it to support).
     const raw = (body as { error?: unknown } | undefined)?.error
-    const code = typeof raw === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(raw) ? raw : 'request_failed'
-    const error = new ApiError('Market request failed', response.status, code)
-    // Refusal details the pages show (supply_in_use counts, resale_forbidden ref): see marketRefusal.
-    if (body && typeof body === 'object' && !Array.isArray(body)) (error as ApiError & { refusal?: unknown }).refusal = body
-    // fix-fielderr-be5: the market's field refusal {"error":"invalid","field","reason"} marks the form field.
-    if (code === 'invalid' && body && typeof body === 'object') {
-      const { field, reason } = body as { field?: unknown; reason?: unknown }
+    const envelope = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as { code?: unknown; request_id?: unknown; details?: unknown }
+    const code = typeof envelope.code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(envelope.code) ? envelope.code : 'request_failed'
+    const id = envelope.request_id
+    const error = new ApiError('Market request failed', response.status, code,
+      typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id) ? id : undefined)
+    // Refusal details the pages show (supply_in_use counts, resale_forbidden ref, site_changed plan): see marketRefusal.
+    // error.details flattened with the code as error, the shape the pages read.
+    const details = (envelope.details && typeof envelope.details === 'object' && !Array.isArray(envelope.details) ? envelope.details : {}) as Record<string, unknown>;
+    (error as ApiError & { refusal?: unknown }).refusal = { ...details, error: code }
+    // The market's field refusal (invalid with details field, reason) marks the form field.
+    if (code === 'invalid') {
+      const { field, reason } = details
       if (typeof field === 'string' && field.length <= 256 && /^[a-z][a-z0-9_]{0,63}(?:\.[a-z0-9_]{1,64}|\[\d{1,4}\])*$/.test(field)) {
         error.field = field
         if (typeof reason === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(reason)) { error.reason = reason; error.fieldReason = reason }

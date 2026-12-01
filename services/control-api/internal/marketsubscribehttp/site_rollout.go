@@ -99,7 +99,7 @@ func (c Caller) siteActor() site.Actor {
 // the preview is a 409 carrying the fresh plan, so the page can re-check it.
 func (h *Handler) siteResult(w http.ResponseWriter, out marketsubscribe.SiteRolloutResult, err error) {
 	if errors.Is(err, marketsubscribe.ErrSiteChanged) {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "site_changed", "plan": out.Plan})
+		writeErrorDetails(w, http.StatusConflict, "site_changed", map[string]any{"plan": out.Plan})
 		return
 	}
 	if err != nil {

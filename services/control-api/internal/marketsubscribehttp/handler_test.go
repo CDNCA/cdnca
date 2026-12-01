@@ -2,6 +2,7 @@ package marketsubscribehttp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -158,4 +159,76 @@ func TestMemberRoutesForwardAllowlistOnly(t *testing.T) {
 	if strings.Join(forwarder.calls, "|") != strings.Join(want, "|") {
 		t.Fatalf("forwarded:\n%v\nwant\n%v", forwarder.calls, want)
 	}
+}
+
+// errorCode is the ErrorEnvelope error.code of body ("" when it is not one
+// with a request_id).
+func errorCode(body []byte) string {
+	var envelope struct {
+		Error struct {
+			Code      string `json:"code"`
+			RequestID string `json:"request_id"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &envelope) != nil || envelope.Error.RequestID == "" {
+		return ""
+	}
+	return envelope.Error.Code
+}
+
+func TestErrorsUseEnvelope(t *testing.T) {
+	h := New(&fake{}, func(*http.Request) (Caller, error) { return Caller{}, errors.New("no") })
+	w := httptest.NewRecorder()
+	w.Header().Set("X-Request-ID", "req-1")
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/admin/market/supplies", nil))
+	if w.Code != 403 || strings.TrimSpace(w.Body.String()) != `{"error":{"code":"forbidden","message":"Forbidden","request_id":"req-1"}}` {
+		t.Fatalf("own error: %d %s", w.Code, w.Body)
+	}
+	// Served without control-api's request ID, the error still carries one.
+	if w := do(h, "GET", "/v1/admin/market/supplies", ""); errorCode(w.Body.Bytes()) != "forbidden" || w.Header().Get("X-Request-ID") == "" {
+		t.Fatalf("own error without request id: %s", w.Body)
+	}
+}
+
+func TestMarketRefusalRelayedAsEnvelope(t *testing.T) {
+	envelope := `{"error":{"code":"conflict","message":"x","request_id":"m-1"}}`
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		want       string
+	}{
+		{"flat code with fields", `{"error":"invalid","field":"price","reason":"too_low","request_id":"m-2"}`, 400,
+			`{"error":{"code":"invalid","message":"Bad Request","request_id":"m-2","details":{"field":"price","reason":"too_low"}}}`},
+		{"flat code", `{"error":"insufficient_balance"}`, 402,
+			`{"error":{"code":"insufficient_balance","message":"Payment Required","request_id":"ctl-1"}}`},
+		{"already an envelope", envelope, 409, envelope},
+		{"no code", `{"message":"nope"}`, 409,
+			`{"error":{"code":"request_failed","message":"Conflict","request_id":"ctl-1","details":{"message":"nope"}}}`},
+		{"empty body", ``, 422, `{"error":{"code":"request_failed","message":"Unprocessable Entity","request_id":"ctl-1"}}`},
+		{"market 5xx", `{"error":"dependency_unavailable"}`, 502,
+			`{"error":{"code":"dependency_unavailable","message":"Bad Gateway","request_id":"ctl-1"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := tc.status
+			if status == 502 {
+				status = 503
+			}
+			f := forwardFunc(func(context.Context, string, string, string, []byte) (int, []byte, error) {
+				return status, []byte(tc.body), nil
+			})
+			h := New(&fake{}, func(*http.Request) (Caller, error) { return admin, nil }).WithMember(f, "1.0.35")
+			w := httptest.NewRecorder()
+			w.Header().Set("X-Request-ID", "ctl-1")
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/admin/market/offers", nil))
+			if w.Code != tc.status || strings.TrimSpace(w.Body.String()) != tc.want || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+type forwardFunc func(context.Context, string, string, string, []byte) (int, []byte, error)
+
+func (f forwardFunc) Forward(ctx context.Context, method, path, key string, body []byte) (int, []byte, error) {
+	return f(ctx, method, path, key, body)
 }

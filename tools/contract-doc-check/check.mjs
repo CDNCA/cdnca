@@ -27,26 +27,6 @@ const SEMVER = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z
 export const EXEMPTION_RULES = ["error-body", "idempotency-conflict", "idempotency-required", "idempotency-schema"];
 export const CONTRACT_EXEMPTIONS = [
   {
-    rule: "error-body", file: "api/openapi/v1/control.yaml", method: "get", path: "/v1/admin/market/plugin-library",
-    statuses: ["400", "401", "403", "500"],
-    reason: "marketsubscribehttp writes {\"error\":\"<code>\"} (a string, no request_id); apps/web/src/api/market.ts call() reads error as a string, so changing the shape would break existing clients."
-  },
-  {
-    rule: "error-body", file: "api/openapi/v1/control.yaml", method: "post", path: "/v1/admin/market/plugin-downloads",
-    statuses: ["400", "401", "402", "403", "404", "501", "502"],
-    reason: "marketsubscribehttp writes {\"error\":\"<code>\"} and passes market errors through in the same shape; changing it would break existing clients."
-  },
-  {
-    rule: "error-body", file: "api/openapi/v1/control.yaml", method: "post", path: "/v1/admin/market/plugin-library/{plugin_id}/disable",
-    statuses: ["400", "401", "403", "409", "422", "500", "502"],
-    reason: "marketsubscribehttp writes {\"error\":\"<code>\"} for every route (401/403 from the shared Handler.handle gate); apps/web/src/api/market.ts call() reads error as a string, as for the other market routes; 422/502 come from the market catalogue check of the plugin feature code."
-  },
-  {
-    rule: "error-body", file: "api/openapi/v1/control.yaml", method: "post", path: "/v1/admin/market/plugin-library/{plugin_id}/enable",
-    statuses: ["400", "401", "403", "409", "500"],
-    reason: "marketsubscribehttp writes {\"error\":\"<code>\"} for every route (401/403 from the shared Handler.handle gate); apps/web/src/api/market.ts call() reads error as a string, as for the other market routes."
-  },
-  {
     rule: "error-body", file: "api/openapi/v1/control.yaml", method: "post", path: "/v1/streams/batch",
     statuses: ["422"],
     reason: "Atomic batch rejection returns the per-line result (BatchCreateStreamsRejected, committed=false) so the caller sees which line failed; it is a result document, not an error envelope."

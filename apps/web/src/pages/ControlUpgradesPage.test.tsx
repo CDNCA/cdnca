@@ -746,6 +746,56 @@ describe('ControlUpgradesPage', () => {
     expect(JSON.parse(String(posts[1][1]!.body))).toEqual({ expected_revision: '4', reason: 'operator_requested' })
   })
 
+  // Control pauses a plan whose node never reported (node_unreported); the row
+  // says why and offers Cancel. Once cancelled, a node already on the target is current again and one still on
+  // the old version can be upgraded.
+  it.each([
+    ['upgraded', { current_version: '2.1.0', reason: 'same_version', eligible: false,
+      candidate: { state: 'up_to_date' as const, reason: 'same_version', version: '2.1.0', expires_at: new Date(Date.now() + 60000).toISOString() } }],
+    ['not upgraded', {}],
+  ])('cancels a plan paused for an unreported node and restores the row (%s)', async (outcome, after) => {
+    authenticate(['control.upgrades.read', 'control.upgrades.manage', 'nodes.read'])
+    const nodes = [inventoryNode(1)]
+    const dispatched = [{ node_id: nodes[0].id, agent_version: '2.0.0', protocol_version: 1, state: 'dispatched' as const, dispatch_revision: '2' }]
+    const paused = rolloutDetail([nodes[0].id], { revision: '3', state: 'paused', nodes: dispatched, events: [
+      { id: ids.status, revision: '2', from: 'queued', to: 'canary', action: 'start', reason: 'operator_upgrade', batch_id: ids.batch, node_id: '' },
+      { id: ids.command, revision: '3', from: 'canary', to: 'paused', action: 'outcome_uncertain', reason: 'node_unreported', batch_id: ids.batch, node_id: nodes[0].id },
+    ] })
+    let plan = paused
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = new URL(String(input), 'https://test.invalid')
+      if (url.pathname === '/v1/nodes') return Promise.resolve(json({ items: nodes }))
+      if (url.pathname.endsWith('/maintenance-upgrade-status')) return Promise.resolve(json({ data: maintenanceStatus({ nodes: url.searchParams.getAll('node_id').map((id) => nodeUpgrade(id, plan === paused ? {} : after)) }) }))
+      if (url.pathname.endsWith('/cancel') && init?.method === 'POST') {
+        plan = { ...paused, revision: '4', state: 'cancelled' }
+        return Promise.resolve(json({ data: plan, replayed: false }))
+      }
+      if (url.pathname === `/v1/admin/control-upgrade-rollouts/${ids.plan}`) return Promise.resolve(json({ data: plan }))
+      return Promise.resolve(json(listResponse(plan)))
+    })
+    const user = userEvent.setup()
+    renderWithProviders(<ControlUpgradesPage />, ['/sys/op'])
+    const row = (await screen.findByText('Node 1')).closest('tr')!
+    expect(await within(row).findByText('升级已暂停')).toBeInTheDocument()
+    expect(within(row).getByText('节点未回报升级结果')).toBeInTheDocument()
+    const cancel = within(row).getByRole('button', { name: '取消' })
+    await waitFor(() => expect(cancel).toBeEnabled())
+    await user.click(cancel)
+    await user.click(within(await findDialog('取消升级计划')).getByRole('button', { name: '取消计划' }))
+    expect(await screen.findByText('升级计划已取消')).toBeInTheDocument()
+    await waitFor(() => expect(within(row).queryByRole('button', { name: '取消' })).not.toBeInTheDocument())
+    expect(within(row).queryByText('升级已暂停')).not.toBeInTheDocument()
+    expect(within(row).queryByText('节点未回报升级结果')).not.toBeInTheDocument()
+    const upgrade = within(row).getByRole('button', { name: '升级' })
+    if (outcome === 'upgraded') {
+      await waitFor(() => expect(within(row).getByText('不需要升级')).toBeInTheDocument())
+      expect(upgrade).toBeDisabled()
+    } else {
+      await waitFor(() => expect(upgrade).toBeEnabled())
+      expect(within(row).getByText('可升级')).toBeInTheDocument()
+    }
+  })
+
   it('does not offer Start upgrade on a queued plan without control.upgrades.manage', async () => {
     authenticate(['control.upgrades.read', 'nodes.read'])
     const nodes = [inventoryNode(1)]

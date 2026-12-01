@@ -8,12 +8,13 @@ import { renderWithProviders } from '../../test/render'
 import type { MarketOfferListing } from '../../api/market'
 import NodeMarketPage from './NodeMarketPage'
 import { pricingOf, rowsOf } from './offerLifecycleModel'
+import { controlErrorBody } from '../../test/controlError'
 
 // 我的上架 rows show 已上架 / 下架中（预计 X 完成，N 个买方）/ 已下架（无买方）and
 // carry 修改报价 / 下架 / 删除, enabled by state with the reason when not.
 
 function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+  return new Response(JSON.stringify(controlErrorBody(body, status)), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
 const admin = principal({ scope_kind: 'platform', tenant_id: null, roles: ['platform_owner'], permissions: ['sites.manage'] })

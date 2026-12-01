@@ -306,6 +306,21 @@ func (m *Manager) processPrepared(ctx context.Context, plan Plan, installerTrans
 		value.Plan.Revision != plan.Revision || value.Digest != digest {
 		return Result{}, ErrReplay
 	}
+	result, err := m.processPreparedLocked(ctx, plan, value)
+	if err != nil && result.State == "" && ctx.Err() == nil && installNeverStarted(value) &&
+		!m.clock.Now().UTC().Before(value.Plan.ExpiresAt) {
+		// The plan expired and this transaction never asked the helper to install, activate
+		// or roll back, so the node is unchanged: close it as failed. Reporting it uncertain
+		// kept the plan paused and retried forever (claimed by the 1.0.35 agent,
+		// then neither the old nor the replaced helper could vouch for the prepare).
+		slog.Warn("expired upgrade closed before install started",
+			"event", "upgrade_expired_unstarted_closed", "plan_id", value.Plan.PlanID, "reason", err.Error())
+		return m.fail(value, "PLAN_EXPIRED", nil)
+	}
+	return result, err
+}
+
+func (m *Manager) processPreparedLocked(ctx context.Context, plan Plan, value *transaction) (Result, error) {
 	if err := validatePlan(plan, m.config, m.clock.Now().UTC(), true); err != nil {
 		return Result{}, err
 	}
@@ -321,6 +336,15 @@ func (m *Manager) processPrepared(ctx context.Context, plan Plan, installerTrans
 		return Result{}, err
 	}
 	return m.run(ctx, value)
+}
+
+// installNeverStarted: install and activate are persisted before the helper is asked
+// (InstallStarted for legacy Install, ActivationAttempts for v2 Activate), and a helper
+// that reported installing set InstallStarted. A v2 mark_installing only writes the
+// helper journal.
+func installNeverStarted(value *transaction) bool {
+	return (value.Phase == phaseDownload || value.Phase == phaseInstall) && !value.InstallStarted &&
+		value.ActivationAttempts == 0 && !value.RollbackStarted
 }
 
 func (m *Manager) beginInstall(ctx context.Context, installerTransactionID string) (bool, error) {
@@ -483,6 +507,44 @@ func (m *Manager) pendingTransaction(ctx context.Context) (Plan, string, bool, e
 		return Plan{}, "", false, err
 	}
 	return value.Plan, value.InstallerTransactionID, true, nil
+}
+
+// closeReplacedAtTarget ends an unfinished upgrade transaction for plan when the running
+// agent already is the plan's target version: the node was moved there out of band (the
+// 1.0.35 agent lost the helper mid-activation, node-rerelease-upgrade installed
+// 1.0.37, and the plan's 1.0.35 range then refused every recovery). Nothing proves this
+// transaction's activation made it healthy, so it closes as failed in the form the control
+// plane accepts for a failed upgrade (plan current version, no previous version); the node's
+// running version reaches the control plane through its own reports.
+func (m *Manager) closeReplacedAtTarget(ctx context.Context, plan Plan) (Result, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	unlock, err := m.fs.lock(ctx)
+	if err != nil {
+		return Result{}, false, err
+	}
+	defer unlock()
+	value, err := m.fs.loadTransaction()
+	if err != nil || value == nil || value.Phase == phaseDone || value.Plan.PlanID != plan.PlanID ||
+		value.Plan.Revision != plan.Revision || value.Plan.Action != ActionUpgrade || value.RollbackStarted ||
+		value.InstallerTransactionID == "" || m.config.AgentVersion != value.Plan.TargetVersion {
+		return Result{}, false, err
+	}
+	slog.Warn("upgrade closed: agent already runs the target version",
+		"event", "upgrade_replaced_at_target_closed", "plan_id", value.Plan.PlanID, "version", m.config.AgentVersion)
+	result := Result{
+		PlanID: value.Plan.PlanID, Revision: value.Plan.Revision, ExecutionSequence: value.Plan.ExecutionSequence,
+		ReleaseSequence: value.Plan.ReleaseSequence,
+		State:           StateFailed, CurrentVersion: value.Plan.CurrentVersion,
+		InstallerTransactionID: value.InstallerTransactionID, ErrorCode: agentReplacedCode, AlertRequired: true,
+	}
+	value.Result = result
+	value.ErrorCode = agentReplacedCode
+	value.Phase = phaseDone
+	if err := m.fs.saveTransaction(value); err != nil {
+		return Result{}, false, err
+	}
+	return result, true, nil
 }
 
 func (m *Manager) run(ctx context.Context, value *transaction) (Result, error) {

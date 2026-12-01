@@ -184,6 +184,8 @@ func init() {
 		e("control_upgrade_rollout.pause", CategorySystem, "暂停主控升级计划 {resource}", "paused control upgrade rollout {resource}"),
 		e("control_upgrade_rollout.resume", CategorySystem, "继续主控升级计划 {resource}", "resumed control upgrade rollout {resource}"),
 		e("control_upgrade_rollout.rollback", CategorySystem, "回滚主控升级计划 {resource}", "rolled back control upgrade rollout {resource}"),
+		e("control_upgrade_rollout.cancel", CategorySystem, "取消主控升级计划 {resource}", "cancelled control upgrade rollout {resource}"),
+		e("control_upgrade_rollout.node_unreported", CategorySystem, "节点 {node_id} 未回报升级结果，暂停主控升级计划 {resource}", "paused control upgrade rollout {resource}: node {node_id} did not report its upgrade outcome").f("node_id", "revision", "state"),
 		e("job.replay", CategorySystem, "重放后台任务 {resource}", "replayed background job {resource}"),
 		e("frontend.route_error", CategorySystem, "页面 {resource} 路由出错", "route error on page {resource}"),
 		e("frontend.api_error", CategorySystem, "页面 {resource} 接口请求出错", "API error on page {resource}"),

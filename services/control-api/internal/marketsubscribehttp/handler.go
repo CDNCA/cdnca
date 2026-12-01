@@ -288,6 +288,35 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// apiError is error in the platform ErrorEnvelope ({"error":{"code","message","request_id"}},
+// e.g. api/control-market-node-renewal.openapi.yaml); details carry what a
+// refusal adds (supply_in_use counts, site_changed plan, a market field).
+type apiError struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	RequestID string `json:"request_id"`
+	Details   any    `json:"details,omitempty"`
+}
+
 func writeError(w http.ResponseWriter, status int, code string) {
-	writeJSON(w, status, map[string]string{"error": code})
+	writeErrorDetails(w, status, code, nil)
+}
+
+func writeErrorDetails(w http.ResponseWriter, status int, code string, details any) {
+	writeEnvelope(w, status, code, responseRequestID(w), details)
+}
+
+func writeEnvelope(w http.ResponseWriter, status int, code, requestID string, details any) {
+	writeJSON(w, status, map[string]apiError{"error": {Code: code, Message: http.StatusText(status), RequestID: requestID, Details: details}})
+}
+
+// responseRequestID is the X-Request-ID control-api's withRequestID set on the
+// response; served without it (tests), a new one, echoed in the header too.
+func responseRequestID(w http.ResponseWriter) string {
+	id := w.Header().Get("X-Request-ID")
+	if id == "" {
+		id = uuid.NewString()
+		w.Header().Set("X-Request-ID", id)
+	}
+	return id
 }

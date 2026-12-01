@@ -9574,8 +9574,14 @@ components:
         to: { $ref: '#/components/schemas/ControlUpgradeRolloutState' }
         action:
           type: string
-          enum: [start, pause, resume, rollback, health_failed, health_succeeded, outcome_uncertain]
-        reason: { type: string, pattern: '^[a-z][a-z0-9_]{0,95}$' }
+          enum: [start, pause, resume, rollback, cancel, health_failed, health_succeeded, outcome_uncertain]
+        reason:
+          type: string
+          pattern: '^[a-z][a-z0-9_]{0,95}$'
+          description: >-
+            Stable reason code. An outcome_uncertain event with reason node_unreported is control pausing a
+            canary/running plan whose node did not report its upgrade outcome past the command grant and the
+            cancel grace; the paused plan can then be cancelled or resumed.
         batch_id: { type: string, format: uuid }
         node_id:
           oneOf:

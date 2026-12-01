@@ -8,9 +8,10 @@ import { renderWithProviders } from '../../test/render'
 import MarketStorePage from './MarketStorePage'
 import { configPath, enablePath, headlinePlan, ownedRows, publisherOf, storeState } from './marketModel'
 import { marketStoreMessages } from './messages'
+import { controlErrorBody } from '../../test/controlError'
 
 function json(body: unknown, status = 200): Response {
-  return { ok: status >= 200 && status < 300, status, text: vi.fn().mockResolvedValue(JSON.stringify(body)) } as unknown as Response
+  return { ok: status >= 200 && status < 300, status, text: vi.fn().mockResolvedValue(JSON.stringify(controlErrorBody(body, status))) } as unknown as Response
 }
 
 const paidPlan = { id: 'p-paid', plugin_id: 'r1', revision: 1, kind: 'one_time', price_minor: 9900, currency: 'CNY', trial_days: 0,
