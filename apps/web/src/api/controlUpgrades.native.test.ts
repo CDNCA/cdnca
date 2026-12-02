@@ -1,6 +1,7 @@
 import { webcrypto } from 'node:crypto'
 
-import { nativeControlUpgradesApi, previewNativeUpgradeBundle } from './controlUpgrades.native'
+import { ApiError } from './auth'
+import { nativeControlUpgradesApi, nativeUpgradeInProgress, previewNativeUpgradeBundle, restartFailure } from './controlUpgrades.native'
 import { nativeBundleFixture, nativePublicationFixture, nativeStatusFixture } from './controlUpgrades.native.fixtures'
 
 const metadata = { requestId: 'request-1', idempotencyKey: 'upgrade-1' }
@@ -23,6 +24,42 @@ describe('native control upgrade contract', () => {
   it.each([Number.MAX_SAFE_INTEGER + 1, -1, 0.5, '0'])('rejects unsafe publication revision %s', async (publication_revision) => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ ...nativeStatusFixture(), publication_revision }))
     await expect(nativeControlUpgradesApi.status('token')).rejects.toMatchObject({ code: 'invalid_response' })
+  })
+
+  // upgrade-ui #3：最近一次版本变化与没有当前计划时的最近服务日志。
+  it('accepts the current release change and last service logs, rejecting malformed ones', async () => {
+    const release = { version: '1.0.38', method: 'outside_console', changed_at: '2026-12-02T19:45:00.123456789Z', previous_version: '1.0.37' }
+    const programs = [{ unit: 'cdnca-control-api.service', captured_at: 1780000000, trigger: 'run_completed', lines: ['ready'] }]
+    const runLog = (extra: object) => ({ schema: 'cdnca.native-control-upgrade-runlog/v1', observed_at: new Date().toISOString(), state: 'unavailable', run_log: null, ...extra })
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ ...nativeStatusFixture(), current_release: release }))
+      .mockResolvedValueOnce(json({ ...nativeStatusFixture(), current_release: { ...release, method: 'guessed' } }))
+      .mockResolvedValueOnce(json({ ...nativeStatusFixture(), current_release: { ...release, path: '/data' } }))
+      .mockResolvedValueOnce(json(runLog({ programs })))
+      .mockResolvedValueOnce(json(runLog({ programs: [{ ...programs[0], pid: 1 }] })))
+    expect((await nativeControlUpgradesApi.status('token')).current_release).toEqual(release)
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(nativeControlUpgradesApi.status('token')).rejects.toMatchObject({ code: 'invalid_response' })
+    }
+    expect((await nativeControlUpgradesApi.runLog('token')).programs).toEqual(programs)
+    await expect(nativeControlUpgradesApi.runLog('token')).rejects.toMatchObject({ code: 'invalid_response' })
+  })
+
+  it('tells a running upgrade and its restart failures apart', () => {
+    const publication = { ...nativePublicationFixture(), published_at: 1_800_000_000 }
+    const now = 1_800_000_060_000
+    const status = (execution: object, current = '1.0.0') => ({ ...nativeStatusFixture(), publication_revision: 1, publication,
+      execution: { state: 'unavailable' as const, phase: null, receipt: null, ...execution }, current_release: { version: current } })
+    expect(nativeUpgradeInProgress(status({ state: 'running', phase: 'activated' }) as never, now)).toBe(true)
+    expect(nativeUpgradeInProgress(status({}) as never, now)).toBe(true)
+    expect(nativeUpgradeInProgress(status({}, '1.1.0') as never, now)).toBe(false)
+    expect(nativeUpgradeInProgress(status({}) as never, now + 3 * 60 * 60 * 1000)).toBe(false)
+    expect(nativeUpgradeInProgress(nativeStatusFixture(), now)).toBe(false)
+    expect(restartFailure(new ApiError('down', 0, 'network_error'))).toBe(true)
+    expect(restartFailure(new ApiError('bad gateway', 502, 'http_502'))).toBe(true)
+    expect(restartFailure(new ApiError('draining', 503, 'control_upgrade_draining'))).toBe(true)
+    expect(restartFailure(new ApiError('contract', 502, 'invalid_response'))).toBe(false)
+    expect(restartFailure(new ApiError('denied', 403, 'permission_denied'))).toBe(false)
+    expect(restartFailure(new ApiError('internal', 500, 'internal_error'))).toBe(false)
   })
 
   it('accepts the runner history journal and rejects malformed entries', async () => {

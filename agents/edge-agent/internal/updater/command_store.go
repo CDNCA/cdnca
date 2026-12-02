@@ -961,11 +961,11 @@ func (r *UpgradeRuntime) processCommand(ctx context.Context, command AcceptedUpg
 				if errors.Is(err, ErrUpgradeExecutionExpired) {
 					// The agent already runs the plan's target version: close it.
 					result, closed, closeErr := r.manager.closeReplacedAtTarget(ctx, plan)
+					if closed {
+						return r.emitProcessed(ctx, command, last, transactionID, result, closeErr)
+					}
 					if closeErr != nil {
 						return closeErr
-					}
-					if closed {
-						return r.emitStatus(ctx, command, EdgeUpgradeStateFailed, result, result.ErrorCode)
 					}
 					// The signed envelope of a claimed command expired mid-upgrade. Finish it from
 					// the plan the manager journalled at claim time; re-verifying the envelope can
@@ -994,7 +994,7 @@ func (r *UpgradeRuntime) processCommand(ctx context.Context, command AcceptedUpg
 		// The agent no longer matches the plan (replaced out of band: a cancelled
 		// 1.0.35 -> 1.0.37 plan retried forever on 1.0.37). Without a manager transaction for
 		// this plan nothing ran, so close it; otherwise keep the transaction's own outcome.
-		plan, _, pending, pendingErr := r.manager.pendingTransaction(ctx)
+		plan, transactionID, pending, pendingErr := r.manager.pendingTransaction(ctx)
 		if pendingErr != nil {
 			return pendingErr
 		}
@@ -1002,11 +1002,11 @@ func (r *UpgradeRuntime) processCommand(ctx context.Context, command AcceptedUpg
 			code = planIncompatibleCode
 		} else {
 			result, closed, closeErr := r.manager.closeReplacedAtTarget(ctx, claimed.Plan)
+			if closed {
+				return r.emitProcessed(ctx, command, last, transactionID, result, closeErr)
+			}
 			if closeErr != nil {
 				return closeErr
-			}
-			if closed {
-				return r.emitStatus(ctx, command, EdgeUpgradeStateFailed, result, result.ErrorCode)
 			}
 		}
 	}
@@ -1062,6 +1062,13 @@ func (r *UpgradeRuntime) processCommand(ctx context.Context, command AcceptedUpg
 func (r *UpgradeRuntime) finishClaimed(ctx context.Context, command AcceptedUpgradeCommand, last EdgeUpgradeStatus,
 	plan Plan, installerTransactionID string) error {
 	result, processErr := r.manager.processPrepared(ctx, plan, installerTransactionID)
+	return r.emitProcessed(ctx, command, last, installerTransactionID, result, processErr)
+}
+
+// emitProcessed emits the statuses for a manager transaction's result (or its uncertain
+// error) and returns processErr.
+func (r *UpgradeRuntime) emitProcessed(ctx context.Context, command AcceptedUpgradeCommand, last EdgeUpgradeStatus,
+	installerTransactionID string, result Result, processErr error) error {
 	// Claimed only moves to installing (validUpgradeStateTransition): report installing first
 	// whatever follows. A claimed command left by an older agent whose prepared transaction
 	// cannot finish (expired envelope) otherwise looped on "invalid transition".

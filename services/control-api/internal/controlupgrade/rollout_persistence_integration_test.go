@@ -215,8 +215,8 @@ func TestRolloutStatusTupleSemanticsMatchAgentContract(t *testing.T) {
 		{name: "installing requires transaction", action: "rollback", state: "installing", want: false},
 		{name: "upgrade healthy", action: "upgrade", state: "healthy", current: plan.TargetVersion,
 			previous: plan.CurrentVersion, transaction: "txn-status", want: true},
-		{name: "rollback cannot report healthy", action: "rollback", state: "healthy", current: plan.TargetVersion,
-			previous: plan.CurrentVersion, transaction: "txn-status", want: false},
+		{name: "rollback cannot report healthy", action: "rollback", state: "healthy", current: plan.CurrentVersion,
+			previous: plan.TargetVersion, transaction: "txn-status", want: false},
 		{name: "automatic rollback started", action: "upgrade", previousState: "installing", state: "rolling_back",
 			current: plan.CurrentVersion, previous: plan.TargetVersion, transaction: "txn-status",
 			errorCode: "HEALTH_FAILED", previousTx: "txn-status", want: true},
@@ -246,31 +246,38 @@ func TestRolloutStatusTupleSemanticsMatchAgentContract(t *testing.T) {
 			errorCode: "HEALTH_FAILED", alert: true, previousTx: "txn-status", previousError: "HEALTH_FAILED",
 			triggerError: "HEALTH_FAILED", want: false},
 		{name: "explicit rollback completed", action: "rollback", previousState: "installing", state: "rolled_back",
-			current: plan.TargetVersion, previous: plan.CurrentVersion, transaction: "txn-status", previousTx: "txn-status", want: true},
+			current: plan.CurrentVersion, previous: plan.TargetVersion, transaction: "txn-status", previousTx: "txn-status", want: true},
 		{name: "explicit rollback success rejects error", action: "rollback", previousState: "installing", state: "rolled_back",
-			current: plan.TargetVersion, previous: plan.CurrentVersion, transaction: "txn-status",
+			current: plan.CurrentVersion, previous: plan.TargetVersion, transaction: "txn-status",
 			errorCode: "ROLLBACK_FAILED", previousTx: "txn-status", want: false},
 		{name: "preactivation failed unchanged", action: "upgrade", previousState: "installing", state: "failed",
 			current: plan.CurrentVersion, transaction: "txn-status", errorCode: "DOWNLOAD_FAILED", alert: true,
 			previousTx: "txn-status", want: true},
 		{name: "explicit rollback preactivation failed", action: "rollback", previousState: "installing", state: "failed",
-			current: plan.CurrentVersion, transaction: "txn-status", errorCode: "DOWNLOAD_FAILED", alert: true,
+			current: plan.TargetVersion, transaction: "txn-status", errorCode: "DOWNLOAD_FAILED", alert: true,
 			previousTx: "txn-status", want: true},
 		{name: "explicit rollback restored after target failure", action: "rollback", previousState: "installing", state: "failed",
-			current: plan.CurrentVersion, previous: plan.TargetVersion, transaction: "txn-status",
+			current: plan.TargetVersion, previous: plan.CurrentVersion, transaction: "txn-status",
 			errorCode: "HEALTH_FAILED", alert: true, previousTx: "txn-status", want: true},
 		{name: "explicit rollback failed cannot leave candidate active", action: "rollback", previousState: "installing", state: "failed",
-			current: plan.TargetVersion, previous: plan.CurrentVersion, transaction: "txn-status",
+			current: plan.CurrentVersion, previous: plan.TargetVersion, transaction: "txn-status",
 			errorCode: "HEALTH_FAILED", alert: true, previousTx: "txn-status", want: false},
 		{name: "rollback failure is uncertain not failed", action: "rollback", previousState: "installing", state: "failed",
-			current: plan.CurrentVersion, transaction: "txn-status", errorCode: "ROLLBACK_FAILED", alert: true,
+			current: plan.TargetVersion, transaction: "txn-status", errorCode: "ROLLBACK_FAILED", alert: true,
 			previousTx: "txn-status", want: false},
 		{name: "reconciled explicit rollback preactivation failed", action: "rollback", previousState: "uncertain", state: "failed",
-			current: plan.CurrentVersion, transaction: "txn-status", errorCode: "DOWNLOAD_FAILED", alert: true,
+			current: plan.TargetVersion, transaction: "txn-status", errorCode: "DOWNLOAD_FAILED", alert: true,
 			previousTx: "txn-status", want: true},
 		{name: "reconciled explicit rollback restored after target failure", action: "rollback", previousState: "uncertain", state: "failed",
-			current: plan.CurrentVersion, previous: plan.TargetVersion, transaction: "txn-status",
+			current: plan.TargetVersion, previous: plan.CurrentVersion, transaction: "txn-status",
 			errorCode: "HEALTH_FAILED", alert: true, previousTx: "txn-status", want: true},
+		// The helper restored 1.0.38 after the explicit rollback to 1.0.37 failed.
+		{name: "explicit rollback restored by helper reconciles failed", action: "rollback", previousState: "uncertain", state: "failed",
+			current: plan.TargetVersion, previous: plan.CurrentVersion, transaction: "txn-status",
+			errorCode: "INSTALLER_ROLLED_BACK", alert: true, previousTx: "txn-status", want: true},
+		{name: "explicit rollback restored by helper rejects forward tuple", action: "rollback", previousState: "uncertain", state: "failed",
+			current: plan.CurrentVersion, previous: plan.TargetVersion, transaction: "txn-status",
+			errorCode: "INSTALLER_ROLLED_BACK", alert: true, previousTx: "txn-status", want: false},
 		{name: "failed requires alert", action: "upgrade", previousState: "installing", state: "failed",
 			current: plan.CurrentVersion, transaction: "txn-status", errorCode: "DOWNLOAD_FAILED", previousTx: "txn-status", want: false},
 		{name: "uncertain unproven upgrade", action: "upgrade", previousState: "installing", state: "uncertain",
@@ -292,19 +299,19 @@ func TestRolloutStatusTupleSemanticsMatchAgentContract(t *testing.T) {
 			current: plan.CurrentVersion, previous: plan.TargetVersion, transaction: "txn-changed",
 			errorCode: "HEALTH_FAILED", previousTx: "txn-status", want: false},
 		{name: "failed rejects changed transaction", action: "rollback", previousState: "installing", state: "failed",
-			current: plan.CurrentVersion, transaction: "txn-changed", errorCode: "DOWNLOAD_FAILED", alert: true,
+			current: plan.TargetVersion, transaction: "txn-changed", errorCode: "DOWNLOAD_FAILED", alert: true,
 			previousTx: "txn-status", want: false},
 		{name: "uncertain rejects changed transaction", action: "upgrade", previousState: "installing", state: "uncertain",
 			transaction: "txn-changed", errorCode: "INSTALLER_OUTCOME_UNKNOWN", alert: true,
 			previousTx: "txn-status", want: false},
 		{name: "rolled back rejects changed transaction", action: "rollback", previousState: "installing", state: "rolled_back",
-			current: plan.TargetVersion, previous: plan.CurrentVersion, transaction: "txn-changed",
+			current: plan.CurrentVersion, previous: plan.TargetVersion, transaction: "txn-changed",
 			previousTx: "txn-status", want: false},
 		{name: "uncertain reconciliation rejects changed transaction", action: "upgrade", previousState: "uncertain", state: "healthy",
 			current: plan.TargetVersion, previous: plan.CurrentVersion, transaction: "txn-changed",
 			previousTx: "txn-status", want: false},
 		{name: "rollback failed reconciliation rejects changed transaction", action: "rollback", previousState: "uncertain", state: "failed",
-			current: plan.CurrentVersion, transaction: "txn-changed", errorCode: "DOWNLOAD_FAILED", alert: true,
+			current: plan.TargetVersion, transaction: "txn-changed", errorCode: "DOWNLOAD_FAILED", alert: true,
 			previousTx: "txn-status", want: false},
 	}
 	for _, test := range tests {
@@ -1609,12 +1616,15 @@ func agentRolloutStatus(t *testing.T, command RolloutNodeCommand, revision uint6
 		currentVersion, previousVersion, errorCode = "1.0.0", "2.0.0", "HEALTH_FAILED"
 	case "rolled_back":
 		if command.Action == "rollback" {
-			currentVersion, previousVersion = "2.0.0", "1.0.0"
+			currentVersion, previousVersion = "1.0.0", "2.0.0"
 		} else {
 			currentVersion, previousVersion, errorCode = "1.0.0", "2.0.0", "HEALTH_FAILED"
 		}
 	case "failed":
 		currentVersion, errorCode, alertRequired = "1.0.0", "UPGRADE_FAILED", true
+		if command.Action == "rollback" {
+			currentVersion = "2.0.0"
+		}
 	case "uncertain":
 		errorCode, alertRequired = "INSTALLER_OUTCOME_UNKNOWN", true
 	}

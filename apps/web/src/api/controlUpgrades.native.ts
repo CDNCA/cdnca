@@ -80,6 +80,16 @@ export interface NativeUpgradeStatus {
     history?: NativeUpgradeHistoryEntry[]
   }
   runtime: { ready: boolean; reason: string }
+  /** The running version's latest change (absent from older control planes). */
+  current_release?: NativeCurrentRelease
+}
+
+/** How the running version was put in place; the method and time are omitted when unknown. */
+export interface NativeCurrentRelease {
+  version: string
+  method?: 'console_upgrade' | 'installed' | 'outside_console'
+  changed_at?: string
+  previous_version?: string
 }
 
 /** One runner step event; codes are rendered per locale by the console. */
@@ -127,6 +137,8 @@ export interface NativeUpgradeRunLogStatus {
   observed_at: string
   state: 'available' | 'unavailable'
   run_log: NativeUpgradeRunLog | null
+  /** Service logs the runner captured last, sent while no run log belongs to the current publication. */
+  programs?: NativeUpgradeRunLogProgram[]
 }
 
 export interface NativeUpgradePreview {
@@ -196,8 +208,16 @@ function validMigration(value: unknown): boolean {
     (value.backup_sha256 === undefined || matches(value.backup_sha256, hexPattern))
 }
 
+function validCurrentRelease(value: unknown): boolean {
+  return exact(value, ['version'], ['method', 'changed_at', 'previous_version']) && version(value.version) &&
+    (value.method === undefined || ['console_upgrade', 'installed', 'outside_console'].includes(String(value.method))) &&
+    (value.changed_at === undefined || (typeof value.changed_at === 'string' && Number.isFinite(Date.parse(value.changed_at)))) &&
+    (value.previous_version === undefined || version(value.previous_version))
+}
+
 function parseStatus(value: unknown): NativeUpgradeStatus {
-  if (!exact(value, ['schema', 'observed_at', 'mode', 'publication_revision', 'publication', 'execution', 'runtime']) ||
+  if (!exact(value, ['schema', 'observed_at', 'mode', 'publication_revision', 'publication', 'execution', 'runtime'], ['current_release']) ||
+    (value.current_release !== undefined && !validCurrentRelease(value.current_release)) ||
     value.schema !== 'cdnca.native-control-upgrade-status/v1' || value.mode !== 'native-standalone' ||
     !safeInteger(value.publication_revision) || typeof value.observed_at !== 'string' ||
     !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(value.observed_at) || !Number.isFinite(Date.parse(value.observed_at)) ||
@@ -255,8 +275,13 @@ function parseRunLog(value: unknown): NativeUpgradeRunLog {
       !runLogEntryNumbers.every((key) => entry[key] === undefined || safeInteger(entry[key])) ||
       !Object.entries(runLogEntryStrings).every(([key, pattern]) => entry[key] === undefined || matches(entry[key], pattern))) throw invalid()
   }
+  parsePrograms(value.programs)
+  return value as unknown as NativeUpgradeRunLog
+}
+
+function parsePrograms(programs: unknown[]) {
   const units = new Set<string>()
-  for (const program of value.programs) {
+  for (const program of programs) {
     if (!exact(program, ['unit', 'captured_at', 'trigger', 'lines'], ['unavailable']) ||
       !matches(program.unit, runLogEntryStrings.unit) || units.has(program.unit) || !unixTime(program.captured_at) ||
       !matches(program.trigger, runLogCode) || (program.unavailable !== undefined && typeof program.unavailable !== 'boolean') ||
@@ -264,15 +289,34 @@ function parseRunLog(value: unknown): NativeUpgradeRunLog {
       !program.lines.every((line) => typeof line === 'string' && line.length <= 512)) throw invalid()
     units.add(program.unit)
   }
-  return value as unknown as NativeUpgradeRunLog
+}
+
+// A master upgrade is in progress from its publication until the runner's
+// receipt; a publication the runner never took stops counting after the
+// two-hour command issuance window.
+export function nativeUpgradeInProgress(status?: NativeUpgradeStatus, now = Date.now()): boolean {
+  if (!status) return false
+  if (status.execution.state === 'running') return true
+  const publication = status.publication
+  return Boolean(publication && status.execution.state !== 'completed' &&
+    publication.target_version !== status.current_release?.version && now - publication.published_at * 1000 < 2 * 60 * 60 * 1000)
+}
+
+// A failed read while the upgrade restarts control-api and nginx: no answer or
+// a gateway/unavailable status. Business errors and contract violations are not restarts.
+export function restartFailure(error: unknown): boolean {
+  return error instanceof ApiError && error.code !== 'invalid_response' &&
+    (error.code === 'network_error' || [502, 503, 504].includes(error.status))
 }
 
 function parseRunLogStatus(value: unknown): NativeUpgradeRunLogStatus {
-  if (!exact(value, ['schema', 'observed_at', 'state', 'run_log']) || value.schema !== 'cdnca.native-control-upgrade-runlog/v1' ||
+  if (!exact(value, ['schema', 'observed_at', 'state', 'run_log'], ['programs']) || value.schema !== 'cdnca.native-control-upgrade-runlog/v1' ||
+    (value.programs !== undefined && (!Array.isArray(value.programs) || value.programs.length > 3)) ||
     typeof value.observed_at !== 'string' || !Number.isFinite(Date.parse(value.observed_at)) ||
     (value.state !== 'available' && value.state !== 'unavailable') ||
     (value.state === 'unavailable') !== (value.run_log === null)) throw invalid()
   if (value.run_log !== null) parseRunLog(value.run_log)
+  if (Array.isArray(value.programs)) parsePrograms(value.programs)
   return value as unknown as NativeUpgradeRunLogStatus
 }
 

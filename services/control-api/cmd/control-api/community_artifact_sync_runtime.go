@@ -88,11 +88,16 @@ func newCommunityArtifactSyncer(ctx context.Context, cfg config.Config, pool *pg
 	if err != nil {
 		return nil, err
 	}
+	// The running build, not control.env CONTROL_VERSION (kept at the installed version by install-control.sh upgrade).
+	running, err := controlPlaneUpgradeEffectiveConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
 	store := artifactsync.NewStore(pool, time.Now).WithFeatures(entitlementguard.NewGuard(pool, time.Now, nil)).
 		WithCRSRepublisher(edgeautopublish.RuleCatalogPublisher{})
 	return artifactsync.NewSyncer(artifactsync.SyncerConfig{
 		Client: client, Store: store, Trust: trust, Keysets: keysets,
-		InstallationID: installationID, PrivateKey: privateKey, EncryptionKey: encryptionKey, ControlVersion: cfg.ControlVersion,
+		InstallationID: installationID, PrivateKey: privateKey, EncryptionKey: encryptionKey, ControlVersion: running.ControlVersion,
 		Interval: cfg.PlatformPolicySyncInterval, Logger: slog.Default().With("component", "community_artifact_sync"),
 		OnChanged: func(context.Context) {
 			if nodeArtifactSets != nil {

@@ -40,7 +40,7 @@ import NodeInstallCommand from './NodeInstallCommand'
 import ControlBackupPanel from './ControlBackupPanel'
 import ControlDBPoolPanel from './ControlDBPoolPanel'
 import NodeGatewayAddressPanel from './NodeGatewayAddressPanel'
-import { nativeControlUpgradesApi } from '../api/controlUpgrades.native'
+import { nativeControlUpgradesApi, nativeUpgradeInProgress, restartFailure, type NativeCurrentRelease } from '../api/controlUpgrades.native'
 import UpgradeLogModal, { type UpgradeLogStatus } from './UpgradeLogModal'
 import { masterProgramLogLines, masterRunLogLines, masterUpgradeLogLines, nodePreparationLogLines, nodeUpgradeLogLines, planReasonText, rolloutVersionText } from './controlUpgradeLogs'
 import { runLogMessage } from '../i18n/controlUpgradeRunLog'
@@ -226,10 +226,23 @@ function MaintenanceOverview({
   // The node log dialog stays on the plan it opened with (planID, adopted once the
   // node has one), so a plan finishing or a newer one does not clear the log.
   const [nodeLog, setNodeLog] = useState<{ nodeID: string; planID?: string } | null>(null)
+  // The master upgrade's native status (the runner's checkpoint journal) is
+  // read all along, so a running upgrade is known while its restart of
+  // control-api and nginx fails the other reads; often while it runs or its
+  // log dialog is open.
+  const masterLogQuery = useQuery({
+    queryKey: ['maintenance-master-upgrade-log', ownerKey],
+    queryFn: () => nativeControlUpgradesApi.status(accessToken),
+    enabled: canManage,
+    refetchInterval: (query) => masterLogOpen || nativeUpgradeInProgress(query.state.data) ? 5000
+      : query.state.error instanceof ApiError && query.state.error.status === 404 ? false : 30000,
+    retry: false, gcTime: 0,
+  })
+  const upgradeActive = nativeUpgradeInProgress(masterLogQuery.data)
   const controlQuery = useQuery({
     queryKey: ['maintenance-upgrade-status', ownerKey],
     queryFn: () => controlUpgradesApi.maintenanceStatus(accessToken),
-    refetchInterval: 30000,
+    refetchInterval: upgradeActive ? 5000 : 30000,
     retry: false,
   })
   const nodeQuery = useInfiniteQuery({
@@ -239,6 +252,8 @@ function MaintenanceOverview({
     getNextPageParam: (last, _pages, _lastParam, pageParams) =>
       last.next_cursor && !pageParams.includes(last.next_cursor) ? last.next_cursor : undefined,
     enabled: canNodeRead,
+    // A read failed by the upgrade's restart is read again once services are back.
+    refetchInterval: (query) => upgradeActive && query.state.status === 'error' ? 5000 : false,
     retry: false,
   })
   const nodeStatusQueries = useQueries({
@@ -249,7 +264,7 @@ function MaintenanceOverview({
       queryKey: ['maintenance-node-upgrade-status', ownerKey, ids],
       queryFn: () => controlUpgradesApi.maintenanceStatus(accessToken, ids),
       enabled: canNodeRead,
-      refetchInterval: 30000,
+      refetchInterval: upgradeActive ? 5000 : 30000,
       retry: false,
     })),
   })
@@ -283,15 +298,6 @@ function MaintenanceOverview({
     refetchInterval: (query) => query.state.data && !activeRolloutStates.has(query.state.data.state) ? false : nodeLogPollInterval,
     retry: false, gcTime: 0,
   })
-  // The master upgrade log is the native runner's checkpoint journal; it is
-  // read only while its dialog is open.
-  const masterLogQuery = useQuery({
-    queryKey: ['maintenance-master-upgrade-log', ownerKey],
-    queryFn: () => nativeControlUpgradesApi.status(accessToken),
-    enabled: canManage && masterLogOpen,
-    refetchInterval: masterLogOpen ? 5000 : false,
-    retry: false, gcTime: 0,
-  })
   // The runner's step-by-step log. While this run has none yet ("unavailable")
   // the checkpoint timeline above is shown; a failed read is a read failure.
   const masterRunLogQuery = useQuery({
@@ -301,23 +307,39 @@ function MaintenanceOverview({
     refetchInterval: masterLogOpen ? 5000 : false,
     retry: false, gcTime: 0,
   })
-  const masterLogError = (error: Error | null) => error
+  // While an upgrade runs, a read failed by its restart of control-api and
+  // nginx is the restart: shown as such and retried by the polls, never as an error.
+  const restartQuiet = (query: { isError: boolean; error: unknown }) => upgradeActive && query.isError && restartFailure(query.error)
+  const masterLogError = (error: Error | null) => error && !(upgradeActive && restartFailure(error))
     ? mt(error instanceof ApiError && error.status === 403 ? 'logPermissionDenied' : 'logLoadFailed') : undefined
   const language = i18n.resolvedLanguage ?? 'zh-CN'
-  const rl = (key: string) => runLogMessage(language, key) ?? key
+  const rl = (key: string, values?: Record<string, string | number>) => runLogMessage(language, key, values) ?? key
+  // The running version's latest change, for a log without a console upgrade run.
+  const releaseChangeText = (release?: NativeCurrentRelease) => {
+    if (!release) return undefined
+    const parts = [rl('releaseVersion', { version: release.version })]
+    if (release.changed_at) parts.push(rl('releaseChangedAt', { time: formatDateTime(release.changed_at, language) }))
+    if (release.method) parts.push(rl(`releaseMethod_${release.method}`))
+    if (release.previous_version) parts.push(rl('releasePrevious', { version: release.previous_version }))
+    return rl('releaseChange', { details: parts.join(rl('releaseJoin')) })
+  }
   const masterLogSections = () => {
     const status = masterLogQuery.data && !masterLogQuery.isError ? masterLogQuery.data : undefined
     const runLog = masterRunLogQuery.data?.state === 'available' ? masterRunLogQuery.data.run_log : null
     // The phase records stand in only for a run log the API reports as not
     // (yet) available, never for a failed read (shown as the dialog error).
-    const history = status && masterRunLogQuery.data?.state === 'unavailable' && !masterRunLogQuery.isError
-      ? masterUpgradeLogLines(status, mt) : []
+    const unavailable = masterRunLogQuery.data?.state === 'unavailable' && !masterRunLogQuery.isError
+    const history = status && unavailable ? masterUpgradeLogLines(status, mt) : []
+    // Without a run of this publication: the latest version change and the service logs captured last.
+    const noRun = Boolean(status && unavailable && history.length === 0)
+    const programs = !runLog && unavailable ? masterRunLogQuery.data?.programs ?? [] : []
     return [
-      { key: 'script' as const, label: rl('tabScript'), emptyText: rl('scriptEmpty'),
+      { key: 'script' as const, label: rl('tabScript'), emptyText: rl(noRun && !upgradeActive ? 'scriptNoPlan' : 'scriptEmpty'),
         lines: runLog ? masterRunLogLines(runLog, language) : history,
-        notice: !runLog && history.length > 0 ? rl('fallbackNotice') : undefined },
+        notice: !runLog && history.length > 0 ? rl('fallbackNotice') : noRun ? releaseChangeText(status?.current_release) : undefined },
       { key: 'program' as const, label: rl('tabProgram'), emptyText: rl('programEmpty'),
-        lines: runLog ? masterProgramLogLines(runLog, language) : [] },
+        lines: runLog ? masterProgramLogLines(runLog, language) : masterProgramLogLines({ programs }, language),
+        notice: !runLog && programs.length > 0 ? rl('programsLastCaptured') : undefined },
     ]
   }
   const rolloutPlans = canNodeRead && !rolloutQuery.isError ? rolloutQuery.data?.plans : undefined
@@ -392,9 +414,10 @@ function MaintenanceOverview({
   const canUpgradeText = (node: MaintenanceUpgradeNode) => rerelease(node.candidate)
     ? mt('canRerelease').replace('{from}', String(node.current_release_sequence)).replace('{to}', String(node.candidate.release_sequence))
     : mt('canUpgrade')
+  // Running the fresh candidate's version is up to date; runner and
+  // configuration facts stay in the hint and the version details.
   const controlUpToDate = Boolean(control && freshCandidate(control.candidate) && control.candidate.state === 'up_to_date' &&
-    control.current_version && control.current_version === control.candidate.version && control.configured_version_matches === true &&
-    control.authorization.state === 'valid' && control.authorization.reason === 'eligible' && control.runtime.ready && control.runtime.reason === 'ready')
+    control.current_version && control.current_version === control.candidate.version)
   // The signed master upgrade is offered only when a fresh newer candidate exists.
   const controlUpgradeAvailable = Boolean(control && !controlQuery.isError && freshCandidate(control.candidate) &&
     control.candidate.state === 'available')
@@ -402,14 +425,15 @@ function MaintenanceOverview({
   // operator hint); otherwise unconfirmed, which keeps the compact generic text.
   const controlRuntimeHint = control && !(control.runtime.ready && control.runtime.reason === 'ready')
     ? maintenanceUpgradeRuntimeHint(language, control.runtime.reason) : undefined
-  // The tag (up to date) or the inline upgrade action already names the reason.
-  const controlRuntimeReasonShown = Boolean(control && freshCandidate(control.candidate) &&
-    (control.candidate.state === 'up_to_date' || control.candidate.state === 'available'))
+  // The inline upgrade action already names the reason.
+  const controlRuntimeReasonShown = Boolean(control && freshCandidate(control.candidate) && control.candidate.state === 'available')
   // The master log dialog's status area, shared by both tabs, uses the summary
   // card's runner state: unconfirmed, execution unavailable (reason and next
   // step), or ready.
-  const masterLogStatus: UpgradeLogStatus = !control
-    ? { label: mt('status'), type: 'warning', message: mt('statusUnavailable') }
+  const restarting = [controlQuery, masterLogQuery, masterRunLogQuery, nodeQuery, rolloutQuery, ...nodeStatusQueries].some(restartQuiet)
+  const masterLogStatus: UpgradeLogStatus = restarting
+    ? { label: mt('status'), type: 'info', message: mt('upgradeRestarting') }
+    : !control ? { label: mt('status'), type: 'warning', message: mt('statusUnavailable') }
     : control.runtime.ready && control.runtime.reason === 'ready'
       ? { label: mt('status'), type: 'success', message: reasonText('ready') }
       : { label: mt('status'), type: 'warning', message: reasonText(control.runtime.reason), description: controlRuntimeHint }
@@ -647,13 +671,13 @@ function MaintenanceOverview({
       {maintenanceOpened ? <MaintenanceActionsPanel accessToken={accessToken} canManage={canManage} canNodeRead={canNodeRead} canNodeManage={canNodeManage} /> : null}</div>
     <div role="tabpanel" id={panelID('system')} aria-labelledby={tabID('system')} hidden={activeTab === 'maintenance'}>{activeTab === 'maintenance' ? null : <>
       <section className="maintenance-card control-upgrade-summary" aria-labelledby="maintenance-overview-title">
-        <div className="maintenance-section-heading"><div><h2 id="maintenance-overview-title">{mt('controlTitle')}</h2></div><Button disabled={!canManage} title={canManage ? undefined : mt('logPermissionDenied')} className="maintenance-view-logs" icon={<FileText size={14} />} onClick={() => setMasterLogOpen(true)}>{mt('viewLogs')}</Button></div>
+        <div className="maintenance-section-heading"><div><h2 id="maintenance-overview-title">{mt('controlTitle')}</h2></div><Button disabled={!canManage} title={canManage ? undefined : mt('logPermissionDenied')} className="maintenance-view-logs" icon={<FileText size={14} />} onClick={() => { setMasterLogOpen(true); void masterLogQuery.refetch() }}>{mt('viewLogs')}</Button></div>
         <div className="maintenance-stat-grid">
           <div><span>{mt('currentVersion')}</span><button type="button" className="maintenance-version-value" aria-label={mt('versionDetails')} disabled={!control} onClick={() => setBuildDetailsOpen(true)}><strong>{control?.current_version ?? mt('versionUnconfirmed')}</strong></button></div>
           <div><span>{mt('latestVersion')}</span><strong>{freshCandidate(control?.candidate) ? control?.candidate.version : mt('versionUnconfirmed')}</strong></div>
           <div><span>{mt('versionUpgrade')}</span><Tag color={freshCandidate(control?.candidate) && control?.candidate.state === 'available' ? 'warning' : undefined}
             className={controlUpToDate ? 'maintenance-current-status' : undefined}
-            icon={controlUpToDate ? <CircleCheck size={12} aria-hidden="true" /> : undefined}>{controlQuery.isError
+            icon={controlUpToDate ? <CircleCheck size={12} aria-hidden="true" /> : undefined}>{restartQuiet(controlQuery) ? mt('upgradeRestarting') : controlQuery.isError
               ? mt(controlQuery.error instanceof ApiError && controlQuery.error.status === 403 ? 'statusPermissionDenied' : 'statusLoadFailed')
               : !control ? mt('pendingCheck') : !freshCandidate(control.candidate) ? candidateText(control.candidate)
                 : controlUpToDate ? mt('latest') : control.candidate.state === 'up_to_date'
@@ -661,19 +685,20 @@ function MaintenanceOverview({
             {control && !controlQuery.isError && !freshCandidate(control.candidate)
               ? <span className="maintenance-candidate-hint">{maintenanceUpgradeCandidateHint(language, control.candidate.expires_at && Date.parse(control.candidate.expires_at) <= now ? 'candidate_expired' : control.candidate.reason)}</span> : null}
             {control && controlRuntimeHint ? <span className="maintenance-candidate-hint">
-              {controlRuntimeReasonShown ? null : <>{reasonText(control.runtime.reason)}<br /></>}{controlRuntimeHint}</span> : null}
+              {controlRuntimeReasonShown ? null : <><span>{reasonText(control.runtime.reason)}</span><br /></>}{controlRuntimeHint}</span> : null}
+            {restarting && !restartQuiet(controlQuery) ? <span className="maintenance-candidate-hint">{mt('upgradeRestarting')}</span> : null}
             {controlUpgradeAvailable ? <ControlUpgradesNative variant="inline" /> : null}</div>
         </div>
       </section>
-      <ControlDBPoolPanel accessToken={accessToken} />
+      <ControlDBPoolPanel accessToken={accessToken} restartingText={upgradeActive ? mt('upgradeRestarting') : undefined} />
       <section className="maintenance-card node-upgrade-section" aria-labelledby="node-upgrade-title">
         <div className="maintenance-section-heading"><div><h2 id="node-upgrade-title">{mt('nodeTitle')}</h2></div><Space><Button type="primary" icon={<UploadCloud size={15} />} disabled={!canUpgradeSelection} onClick={() => openUpgrade(batchUpgradeNodeIDs)}>{selectedNodeIDs.length ? `${mt('upgradeNodes')}（${selectedNodeIDs.length}）` : mt('upgradeNodes')}</Button><Button icon={<RefreshCw size={15} />} loading={controlQuery.isFetching || nodeQuery.isFetching || rolloutQuery.isFetching || nodeStatusQueries.some((query) => query.isFetching)} onClick={() => void refresh()}>{mt('refresh')}</Button></Space></div>
         <div className="maintenance-pills" aria-label={mt('nodeVersionSummary')}><span>{mt('requiredVersion')} <strong>{requiredVersion}</strong></span><span>{mt(nodeQuery.hasNextPage || cursorRepeated || nodeQuery.isError ? 'loadedNodes' : 'nodeCount')} <strong>{canNodeRead && nodeQuery.data ? formatNumber(rows.length, i18n.resolvedLanguage) : mt('nodeCountUnavailable')}</strong></span></div>
         {!canNodeRead ? <Alert type="info" showIcon message={mt('noNodePermission')} /> : null}
-        {nodeQuery.error ? <FeedbackWhen title={mt('nodeLoadFailed')} /> : null}
-        {nodeStatusQueries.some((query) => query.isError) ? <FeedbackWhen title={mt('nodeStatusLoadFailed')} /> : null}
+        {nodeQuery.error && !restartQuiet(nodeQuery) ? <FeedbackWhen title={mt('nodeLoadFailed')} /> : null}
+        {nodeStatusQueries.some((query) => query.isError && !restartQuiet(query)) ? <FeedbackWhen title={mt('nodeStatusLoadFailed')} /> : null}
         {cursorRepeated ? <Alert type="error" showIcon message={mt('nodeCursorRepeated')} /> : null}
-        {canNodeRead && rolloutQuery.isError ? <FeedbackWhen title={mt('nodeRolloutLoadFailed')} /> : null}
+        {canNodeRead && rolloutQuery.isError && !restartQuiet(rolloutQuery) ? <FeedbackWhen title={mt('nodeRolloutLoadFailed')} /> : null}
         {unknownAttempt ? <OutcomeUnknown title={mt('upgradeOutcomeUnknown')} detail={upgradeError ? errorText(upgradeError, 'write', t, mt('upgradePreparingConflict')) : undefined} action={<Space wrap>
             <Button size="small" type="primary" loading={upgradeMutation.isPending} onClick={() => upgradeMutation.mutate(unknownAttempt)}>{t('actions.retrySameRequest')}</Button>
             <Button size="small" onClick={() => { setUnknownAttempt(null); setUpgradeError(null); void refresh() }}>{t('actions.closeAndRefresh')}</Button>

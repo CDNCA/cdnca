@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 
 import { ApiError } from '../api/auth'
 import { controlDBPoolApi, type DBPoolSample, type DBPoolStatus } from '../api/controlDBPool'
+import { restartFailure } from '../api/controlUpgrades.native'
 import { formatDateTime } from '../i18n/formatters'
 import '../i18n/controlDBPool'
 
@@ -93,7 +94,9 @@ function Diagnostics({ data }: { data: DBPoolStatus }) {
   </> }]} />
 }
 
-export default function ControlDBPoolPanel({ accessToken }: { accessToken: string }) {
+// restartingText: set while a master upgrade runs; a read failed by its
+// restart of the services shows it instead of an error.
+export default function ControlDBPoolPanel({ accessToken, restartingText }: { accessToken: string; restartingText?: string }) {
   const { t } = useTranslation('controlDBPool')
   const pool = useQuery({ queryKey: ['system', 'db-pool'], queryFn: () => controlDBPoolApi.get(accessToken), refetchInterval: POLL_MS, retry: false })
   const data = pool.data
@@ -103,6 +106,7 @@ export default function ControlDBPoolPanel({ accessToken }: { accessToken: strin
       <h2 id="control-db-pool-title">{t('title')}{data && <Tag style={{ marginLeft: 8 }}>{t('instance', { name: data.instance })}</Tag>}</h2>
     </div></div>
     {pool.isPending ? null
+      : restartingText && restartFailure(pool.error) ? <Typography.Text type="secondary">{restartingText}</Typography.Text>
       : status === 404 ? <Typography.Text type="secondary">{t('missing')}</Typography.Text>
         : status === 403 ? <Alert type="info" showIcon message={t('forbidden')} />
           : pool.error || !data ? <Alert type="error" showIcon message={t('failed')}

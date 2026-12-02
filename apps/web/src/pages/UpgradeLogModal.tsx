@@ -16,7 +16,7 @@ export interface UpgradeLogSection {
 // run upgrades, why and where to look.
 export interface UpgradeLogStatus {
   label: string
-  type: 'success' | 'warning'
+  type: 'success' | 'info' | 'warning'
   message: string
   description?: string
 }

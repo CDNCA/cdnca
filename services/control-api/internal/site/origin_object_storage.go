@@ -43,6 +43,36 @@ var (
 	ErrObjectStorageEndpointNotAllowed = errors.New("site object storage endpoint is not allowed")
 )
 
+// ObjectStorageFieldError is an ErrObjectStorageInvalid that names the
+// bucket field (object_storage.bucket, ...) and why: required, invalid,
+// region_mismatch (a provider's endpoint other than the region's) or
+// not_private (an access key on a public bucket). The API returns them as
+// error.details {field, reason}.
+type ObjectStorageFieldError struct {
+	Field, Reason string
+}
+
+func (e *ObjectStorageFieldError) Error() string {
+	return "site object storage origin field " + e.Field + " is " + e.Reason
+}
+func (e *ObjectStorageFieldError) Unwrap() error { return ErrObjectStorageInvalid }
+
+func storageFieldError(field, reason string) error {
+	return &ObjectStorageFieldError{Field: "object_storage." + field, Reason: reason}
+}
+
+// storageFieldCheck is required for an empty value, invalid for one the
+// pattern refuses, nil otherwise.
+func storageFieldCheck(field, value string, pattern *regexp.Regexp) error {
+	if value == "" {
+		return storageFieldError(field, "required")
+	}
+	if !pattern.MatchString(value) {
+		return storageFieldError(field, "invalid")
+	}
+	return nil
+}
+
 // OriginObjectStorage is the bucket of an object storage origin. AccessKeyID
 // and SecretAccessKey are write only (empty on reads; empty in a write keeps
 // the stored key); CredentialSet reports a stored key.
@@ -89,8 +119,18 @@ var (
 // objectStorageHost is the bucket's virtual-hosted domain and the stored
 // endpoint (the provider's regional domain).
 func objectStorageHost(storage OriginObjectStorage) (host, endpoint string, err error) {
-	if !storageBucketPattern.MatchString(storage.Bucket) || !storageRegionPattern.MatchString(storage.Region) {
-		return "", "", ErrObjectStorageInvalid
+	switch storage.Provider {
+	case StorageAliyunOSS, StorageTencentCOS, StorageAWSS3, StorageS3Compatible:
+	case "":
+		return "", "", storageFieldError("provider", "required")
+	default:
+		return "", "", storageFieldError("provider", "invalid")
+	}
+	if err := storageFieldCheck("region", storage.Region, storageRegionPattern); err != nil {
+		return "", "", err
+	}
+	if err := storageFieldCheck("bucket", storage.Bucket, storageBucketPattern); err != nil {
+		return "", "", err
 	}
 	switch storage.Provider {
 	case StorageAliyunOSS:
@@ -101,17 +141,18 @@ func objectStorageHost(storage OriginObjectStorage) (host, endpoint string, err 
 		endpoint = "s3." + storage.Region + ".amazonaws.com"
 	case StorageS3Compatible:
 		endpoint = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(storage.Endpoint)), ".")
+		if endpoint == "" {
+			return "", "", storageFieldError("endpoint", "required")
+		}
 		if normalized, err := normalizeDomain(endpoint, false); err != nil || normalized != endpoint ||
 			!strings.Contains(endpoint, ".") {
-			return "", "", ErrObjectStorageInvalid
+			return "", "", storageFieldError("endpoint", "invalid")
 		}
 		return storage.Bucket + "." + endpoint, endpoint, nil
-	default:
-		return "", "", ErrObjectStorageInvalid
 	}
 	// the providers' own domains: a given endpoint must be the region's
 	if given := strings.ToLower(strings.TrimSpace(storage.Endpoint)); given != "" && given != endpoint {
-		return "", "", ErrObjectStorageInvalid
+		return "", "", storageFieldError("endpoint", "region_mismatch")
 	}
 	return storage.Bucket + "." + endpoint, endpoint, nil
 }
@@ -133,7 +174,7 @@ func applyObjectStorage(pool *OriginPool) (keys *ObjectStorageKeys, err error) {
 	}
 	storage := pool.ObjectStorage
 	if storage == nil {
-		return nil, ErrObjectStorageInvalid
+		return nil, &ObjectStorageFieldError{Field: "object_storage", Reason: "required"}
 	}
 	storage.Provider, storage.Region = strings.TrimSpace(storage.Provider), strings.ToLower(strings.TrimSpace(storage.Region))
 	storage.Bucket = strings.ToLower(strings.TrimSpace(storage.Bucket))
@@ -143,9 +184,14 @@ func applyObjectStorage(pool *OriginPool) (keys *ObjectStorageKeys, err error) {
 	}
 	storage.Endpoint, storage.CredentialSet = endpoint, false
 	if storage.AccessKeyID != "" || storage.SecretAccessKey != "" {
-		if !storage.Private || !storageSecretPattern.MatchString(storage.AccessKeyID) ||
-			!storageSecretPattern.MatchString(storage.SecretAccessKey) {
-			return nil, ErrObjectStorageInvalid
+		if !storage.Private {
+			return nil, storageFieldError("access_key_id", "not_private")
+		}
+		if err := storageFieldCheck("access_key_id", storage.AccessKeyID, storageSecretPattern); err != nil {
+			return nil, err
+		}
+		if err := storageFieldCheck("secret_access_key", storage.SecretAccessKey, storageSecretPattern); err != nil {
+			return nil, err
 		}
 		keys = &ObjectStorageKeys{AccessKeyID: storage.AccessKeyID, SecretAccessKey: storage.SecretAccessKey}
 	}

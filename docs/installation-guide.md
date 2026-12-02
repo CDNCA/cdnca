@@ -7,7 +7,7 @@
 - 社区授权内置在 control-api 里，基础功能和配额不限，商业模块不提供。
 - 安装器只在本机写入安装记录（`control-api install-community --installation-id`）。
 - 主控在安装后向官方匿名上报一次安装信息（安装 ID、版本、节点数、站点数），之后每 7 天一次；在 `/etc/cdnca-control/control.env` 里设 `COMMUNITY_REPORT_URL=off` 可关闭。
-- 社区版没有在线升级，升级时换用新版本的程序包。
+- 升级主控：下载新版本的程序包，在主控上执行 `install-control.sh upgrade --package <整包>`，数据保留，见 [1.6 升级主控](#16-升级主控)。
 
 忘记主控管理员密码见 [platform-admin-recovery.md](runbooks/platform-admin-recovery.md)。
 
@@ -91,6 +91,29 @@ docker exec cdnca-control journalctl -fu cdnca-docker-firstboot      # 安装进
 ```
 
 安装器的其他参数（如 `--gateway-ports`、`--public-cert-file`）放进 `CDNCA_INSTALL_ARGS`。程序与数据都在卷 `cdnca-control` 里，删除容器后用同一个卷重新启动即恢复；升级照常在控制台「维护升级」执行。
+
+### 1.6 升级主控
+
+在主控上以 root 执行，先下载新版本的安装器和主控整包，再原地升级：
+
+```bash
+curl -fsSLO https://www.cdnca.com/downloads/ce/install-control.sh
+curl -fsSLO https://www.cdnca.com/downloads/ce/control-native/latest/cdnca-control-native.tar
+curl -fsSLO https://www.cdnca.com/downloads/ce/control-native/latest/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+bash install-control.sh upgrade --package "$PWD/cdnca-control-native.tar"
+```
+
+升级器依次执行：
+
+1. 用本机安装时信任的发布公钥校验整包签名，校验不过不做任何改动
+2. 备份数据库（`/var/lib/cdnca-upgrade/database-backups/`）
+3. 停服务、切换到新的发布目录、执行数据库迁移
+4. 启动 control-api、agent-gateway、Web 并自检（健康检查与控制台首页）
+
+任一步失败自动回滚：恢复数据库备份、切回原发布目录并重启。版本号相同的新构建（例如 1.0.39 的新一次发布）也按提交号与构建时间升级；已是同一提交时直接提示无需升级。
+
+每一步都会打印在终端；完整记录用 `journalctl -u cdnca-control-local-upgrade` 查看。升级在 systemd 临时单元里运行，SSH 断开不会打断；中途被打断时用同一个整包再执行一次，从中断处继续。升级后用 `bash install-control.sh check` 核对安装状态。节点不需要重装，主控重启后自动重连。
 
 ## 2. 节点端安装
 

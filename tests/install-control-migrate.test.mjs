@@ -11,8 +11,8 @@ function block(name) {
 
 test('migrate-from is dispatched before the fresh-install argument parser', () => {
   const main = block('main')
-  // origin-auth（c3 F4）、enable-gateway-access（918327477）、--cleanup-failed（AUDIT-1029 ①-12）与 --mode gateway (ADR 0013 GW-10) are the only other dispatches before parse_args.
-  assert.match(main, /^main\(\) \{\n  install_lang_init "\$@"\n  set -- \$\{INSTALL_ARGS\[@\]\+"\$\{INSTALL_ARGS\[@\]\}"\}\n  \[ "\$\{1:-\}" != origin-auth \] \|\| \{ shift; origin_auth_main "\$@"; return; \}\n  \[ "\$\{1:-\}" != migrate-from \] \|\| \{ shift; migrate_main "\$@"; return; \}\n  \[ "\$\{1:-\}" != enable-gateway-access \] \|\| \{ shift; gateway_access_main "\$@"; return; \}\n  \[ "\$\{1:-\}" != --cleanup-failed \] \|\| \{ shift; cleanup_failed_main "\$@"; return; \}\n  ! gateway_mode_requested "\$@" \|\| \{ INSTALL_MODE=gateway; gateway_main "\$@"; return; \}\n  parse_args "\$@"/)
+  // origin-auth（c3 F4）、upgrade（本机升级）、enable-gateway-access（918327477）、--cleanup-failed（AUDIT-1029 ①-12）与 --mode gateway (ADR 0013 GW-10) are the only other dispatches before parse_args.
+  assert.match(main, /^main\(\) \{\n  install_lang_init "\$@"\n  set -- \$\{INSTALL_ARGS\[@\]\+"\$\{INSTALL_ARGS\[@\]\}"\}\n  \[ "\$\{1:-\}" != origin-auth \] \|\| \{ shift; origin_auth_main "\$@"; return; \}\n  \[ "\$\{1:-\}" != migrate-from \] \|\| \{ shift; migrate_main "\$@"; return; \}\n  \[ "\$\{1:-\}" != upgrade \] \|\| \{ shift; upgrade_main "\$@"; return; \}\n  \[ "\$\{1:-\}" != enable-gateway-access \] \|\| \{ shift; gateway_access_main "\$@"; return; \}\n  \[ "\$\{1:-\}" != --cleanup-failed \] \|\| \{ shift; cleanup_failed_main "\$@"; return; \}\n  ! gateway_mode_requested "\$@" \|\| \{ INSTALL_MODE=gateway; gateway_main "\$@"; return; \}\n  parse_args "\$@"/)
 })
 
 test('fresh installs keep the dependency installer and enable the backup agent', () => {

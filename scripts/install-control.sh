@@ -334,6 +334,8 @@ Clean up a fresh installation that failed half-way: install-control.sh --cleanup
   everything and asks you to type CLEANUP; only available while /var/lib/cdnca-control-install/state exists and is not
   finished. Services, packages, data directories, certificates and logs that existed before are kept.
 Move a control plane to this (fresh) host: install-control.sh migrate-from root@old-control [--ssh-port 22] [--wait-nodes 10m]
+Upgrade the installed control plane with a newer signed package, keeping its data (backup, migrations, automatic
+  rollback on failure): install-control.sh upgrade --package /path/cdnca-control-native.tar
 Enable CDN origin authentication on an installed control plane: install-control.sh origin-auth [--secret-file FILE] [--real-ip-header H]
 Verify an installed control plane (units, readiness, node install contract, permissions): install-control.sh check
 Open standalone Gateway access on an installed control plane (run on it; repeatable; restores on failure):
@@ -418,6 +420,8 @@ CDNCA 管理端整包安装器（x86_64；Ubuntu 24.04 正式支持，Ubuntu 22.
   输入 CLEANUP 确认，只在安装记录 /var/lib/cdnca-control-install/state 存在且未完成时可用；安装前已有的软件包、服务与路径、
   证书与日志保留。清理后用原命令重装。
 迁移主控到本机（全新系统）：install-control.sh migrate-from root@旧主控 [--ssh-port 22] [--wait-nodes 10m]
+用新版本签名整包升级本机主控，保留数据（先备份、跑迁移，任一步失败自动回滚）：
+  install-control.sh upgrade --package /路径/cdnca-control-native.tar [--release-server https://发布站]
 已安装的主控启用 CDN 回源鉴权：install-control.sh origin-auth [--secret-file FILE] [--real-ip-header H]
 核对已安装的主控（单元、就绪、节点安装合同、权限）：install-control.sh check
 已安装的主控开启独立网关接入（在主控机上执行，可重复执行，失败自动恢复）：install-control.sh enable-gateway-access [--domain 主控域名]
@@ -6497,11 +6501,145 @@ migrate_main() {
   log "$(msg "确认无误前旧主控保持冻结；回切：在旧主控管理端“回退到本机”（或执行 $old_binary native-backup unfreeze），再在本机执行 $MIGRATE_STAGE/control-api native-backup clean-target --bundle /var/lib/cdnca-control-backup/bundles/$backup_id --signer <旧主控签名指纹>" "the old control plane stays frozen until you confirm; to switch back use \"Fall back to this host\" in the old console (or run $old_binary native-backup unfreeze), then run here $MIGRATE_STAGE/control-api native-backup clean-target --bundle /var/lib/cdnca-control-backup/bundles/$backup_id --signer <old control signing fingerprint>")"
 }
 
+upgrade_usage() {
+  msg '用法: install-control.sh upgrade --package <新版本 cdnca-control-native.tar>
+  在已安装的主控上以 root 执行：用本机已信任的发布公钥校验整包签名 → 备份数据库 → 停服务 → 换发布目录 →
+  跑数据库迁移 → 起服务并自检；任一步失败自动回滚到原版本。同版本号的新构建也可以升级。
+  中途中断后用同一个整包重新执行，从中断处继续。
+  --release-server URL  主控节点包的同步来源（HTTPS 发布站）；本机还没有同步来源时写入，已有值不改' 'Usage: install-control.sh upgrade --package <newer cdnca-control-native.tar>
+  Run as root on the installed control plane: verify the package with the release keys this host already trusts ->
+  back up the database -> stop services -> switch the release -> run migrations -> start and self-check; any failed
+  step rolls back to the previous release automatically. A newer build of the same version upgrades too.
+  After an interruption, run it again with the same package to continue.
+  --release-server URL  HTTPS release server the console syncs its node package from; written only when the
+                        installation has no source yet, an existing value is kept'
+}
+
+readonly LOCAL_UPGRADE_ENV=/etc/cdnca-upgrade/native-control-upgrade-runner.env
+readonly LOCAL_UPGRADE_TRUST=/var/lib/cdnca-upgrade/artifact-trust.json
+readonly LOCAL_UPGRADE_RUNNER_UNIT=cdnca-native-control-upgrade-runner.service
+readonly LOCAL_UPGRADE_UNIT=cdnca-control-local-upgrade.service
+readonly LOCAL_UPGRADE_WORK=/var/lib/cdnca-control-upgrade
+readonly LOCAL_UPGRADE_CONTROL_ENV=/etc/cdnca-control/control.env
+# Release server for the console's node package when the installation has none
+# (no CONTROL_NODE_DOWNLOADS_SOURCE and no LICENSE_SERVICE_URL). Commercial
+# installations always have LICENSE_SERVICE_URL.
+readonly LOCAL_UPGRADE_DEFAULT_RELEASE_SERVER="https://www.cdnca.com/downloads/ce"
+
+# upgrade_node_downloads_source <control.env> <release server>: community
+# installers of earlier releases left the node package source unset, so the
+# console kept serving the node package of its installation day. Adds the
+# source when both it and LICENSE_SERVICE_URL are empty; an existing value is
+# kept. Prints added, kept or unknown (no usable https release server).
+upgrade_node_downloads_source() {
+  local env=$1 server=${2%/}
+  if [ -n "$(check_env_value "$env" CONTROL_NODE_DOWNLOADS_SOURCE)" ] || [ -n "$(check_env_value "$env" LICENSE_SERVICE_URL)" ]; then
+    echo kept
+    return 0
+  fi
+  [[ "$server" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]] || { echo unknown; return 0; }
+  if grep -q '^CONTROL_NODE_DOWNLOADS_SOURCE=' "$env"; then
+    # Rewrite in place (same inode, mode and owner).
+    local updated
+    updated=$(awk -v value="$server" '/^CONTROL_NODE_DOWNLOADS_SOURCE=/ { $0 = "CONTROL_NODE_DOWNLOADS_SOURCE=" value } { print }' "$env") &&
+      printf '%s\n' "$updated" >"$env"
+  else
+    printf 'CONTROL_NODE_DOWNLOADS_SOURCE=%s\n' "$server" >>"$env"
+  fi
+  echo added
+}
+
+upgrade_main() {
+  local package='' run runner_was_active=false current_version current_commit version commit status follow=''
+  local release_server=$LOCAL_UPGRADE_DEFAULT_RELEASE_SERVER node_source control_pid
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --package) need_value "$@"; package=$2; shift 2 ;;
+      --release-server) need_value "$@"; release_server=$2; shift 2 ;;
+      -h|--help) upgrade_usage; return 0 ;;
+      *) fail "$(msg "未知参数：$1" "unknown option: $1")" ;;
+    esac
+  done
+  [ "$EUID" -eq 0 ] || fail 'run this installer as root'
+  [ -n "$package" ] || { upgrade_usage >&2; exit 2; }
+  [ -f "$package" ] && [ ! -L "$package" ] || fail "$(msg '--package 必须是签名整包 cdnca-control-native.tar 的路径' '--package must name the signed cdnca-control-native.tar')"
+  [ -f "$LOCAL_UPGRADE_ENV" ] && [ -L "$NATIVE_ROOT/current" ] && [ -f "$NATIVE_ROOT/current/release.manifest.json" ] ||
+    fail "$(msg '本机没有已安装的主控（找不到发布目录或升级配置）' 'no installed control plane on this host (release or upgrade configuration missing)')"
+  [ -f "$LOCAL_UPGRADE_TRUST" ] ||
+    fail "$(msg "本机没有已信任的发布公钥 $LOCAL_UPGRADE_TRUST" "no trusted release keys on this host ($LOCAL_UPGRADE_TRUST)")"
+  local tool
+  for tool in jq python3 systemd-run systemctl journalctl flock; do
+    command -v "$tool" >/dev/null 2>&1 || fail "missing command: $tool"
+  done
+  acquire_control_install_lock
+  current_version=$(jq -er .version "$NATIVE_ROOT/current/release.manifest.json")
+  current_commit=$(jq -er .source.commit "$NATIVE_ROOT/current/release.manifest.json")
+
+  # The verified package must outlive this shell (an SSH drop must not delete
+  # it under the running upgrade): keep it in a root-private directory.
+  install -d -m 0700 "$LOCAL_UPGRADE_WORK"
+  find "$LOCAL_UPGRADE_WORK" -mindepth 1 -maxdepth 1 -name 'run-*' -exec rm -rf -- {} +
+  run=$(mktemp -d "$LOCAL_UPGRADE_WORK/run-XXXXXX")
+  chmod 0700 "$run"
+  log "$(msg '校验整包签名（本机已信任的发布公钥）' 'verifying the package signature with the release keys this host trusts')"
+  install -m 0600 "$package" "$run/cdnca-control-native.tar"
+  verify_native_install_package "$run/cdnca-control-native.tar" "$LOCAL_UPGRADE_TRUST" "$run/native-support" '' \
+    >"$run/native-install-facts.json" ||
+    fail "$(msg '整包签名校验未通过（不是本机信任的发布公钥签发的整包，或文件已损坏）；本机未做任何改动' 'the package failed verification (not signed by a release key this host trusts, or damaged); nothing was changed')"
+  version=$(jq -er .version "$run/native-install-facts.json")
+  commit=$(jq -er .source.commit "$run/native-install-facts.json")
+  rm -f -- "$run/cdnca-control-native.tar"
+  node_source=$(upgrade_node_downloads_source "$LOCAL_UPGRADE_CONTROL_ENV" "$release_server")
+  if [ "$node_source" = added ]; then
+    log "$(msg "已补节点包同步来源 CONTROL_NODE_DOWNLOADS_SOURCE=${release_server%/}（主控随新版本同步节点包）" "added the node package source CONTROL_NODE_DOWNLOADS_SOURCE=${release_server%/} (the console now follows the release's node package)")"
+  fi
+  control_pid=$(systemctl show --property=MainPID --value cdnca-control-api.service)
+  if [ "$commit" = "$current_commit" ]; then
+    rm -rf -- "$run"
+    [ "$node_source" != added ] || systemctl restart cdnca-control-api.service
+    log "$(msg "本机主控已是这个版本（$version，提交 ${commit:0:12}），不需要升级" "this control plane already runs this release ($version, commit ${commit:0:12}); nothing to do")"
+    return 0
+  fi
+  log "$(msg "当前版本 $current_version（提交 ${current_commit:0:12}）→ 升级到 $version（提交 ${commit:0:12}）" "current $current_version (commit ${current_commit:0:12}) -> upgrading to $version (commit ${commit:0:12})")"
+
+  # The resident runner holds the upgrade state lock; the transient unit
+  # starts it again when it ends, whatever the result or this shell's fate.
+  if systemctl is-active --quiet "$LOCAL_UPGRADE_RUNNER_UNIT"; then
+    runner_was_active=true
+    systemctl stop "$LOCAL_UPGRADE_RUNNER_UNIT"
+  fi
+  systemctl reset-failed "$LOCAL_UPGRADE_UNIT" >/dev/null 2>&1 || true
+  local -a properties=(--property=EnvironmentFile="$LOCAL_UPGRADE_ENV" --property=UMask=0077 --property=Type=exec
+    --property=TimeoutStopSec=30min --property=KillMode=mixed)
+  if [ "$runner_was_active" = true ]; then
+    properties+=(--property=ExecStopPost="/bin/systemctl --no-block start $LOCAL_UPGRADE_RUNNER_UNIT")
+  fi
+  journalctl --follow --lines=0 --output=cat --unit="$LOCAL_UPGRADE_UNIT" &
+  follow=$!
+  status=0
+  systemd-run --quiet --wait --collect --unit="$LOCAL_UPGRADE_UNIT" "${properties[@]}" -- \
+    "$run/native-support/control-upgrade-runner" local-upgrade --archive "$run/native-support/native-management.tar" || status=$?
+  sleep 1
+  kill "$follow" 2>/dev/null || true
+  wait "$follow" 2>/dev/null || true
+  rm -rf -- "$run"
+  # The upgrade (or its rollback) restarts control-api; when it ended before
+  # that, apply the added node package source now.
+  if [ "$node_source" = added ] && [ "$(systemctl show --property=MainPID --value cdnca-control-api.service)" = "$control_pid" ]; then
+    systemctl restart cdnca-control-api.service || true
+  fi
+  if [ "$status" -ne 0 ]; then
+    fail "$(msg "升级没有完成，主控仍是 $(jq -er .version "$NATIVE_ROOT/current/release.manifest.json")（提交 $(jq -er .source.commit "$NATIVE_ROOT/current/release.manifest.json" | cut -c1-12)）；上面的步骤日志写明了失败的步骤与原因，完整记录见 journalctl -u $LOCAL_UPGRADE_UNIT" "the upgrade did not complete; the control plane runs $(jq -er .version "$NATIVE_ROOT/current/release.manifest.json") (commit $(jq -er .source.commit "$NATIVE_ROOT/current/release.manifest.json" | cut -c1-12)); the step log above names the failed step and why; full record: journalctl -u $LOCAL_UPGRADE_UNIT")"
+  fi
+  log "$(msg "主控已升级到 $version（提交 ${commit:0:12}），数据库迁移已完成，服务自检通过" "control plane upgraded to $version (commit ${commit:0:12}); database migrations applied and the self-check passed")"
+}
+
 main() {
   install_lang_init "$@"
   set -- ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"}
   [ "${1:-}" != origin-auth ] || { shift; origin_auth_main "$@"; return; }
   [ "${1:-}" != migrate-from ] || { shift; migrate_main "$@"; return; }
+  [ "${1:-}" != upgrade ] || { shift; upgrade_main "$@"; return; }
   [ "${1:-}" != enable-gateway-access ] || { shift; gateway_access_main "$@"; return; }
   [ "${1:-}" != --cleanup-failed ] || { shift; cleanup_failed_main "$@"; return; }
   ! gateway_mode_requested "$@" || { INSTALL_MODE=gateway; gateway_main "$@"; return; }

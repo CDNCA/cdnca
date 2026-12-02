@@ -44,6 +44,7 @@ import { OutcomeUnknown, FeedbackWhen } from '@cdnca/ui'
 import { rebaseDraft, useCommitRequest, useInstantFeedback } from './site-edit/instantSave'
 import { siteAccessGap } from './site-edit/cnameFailureText'
 import { siteEditErrorMessage } from './site-edit/siteErrorText'
+import { objectStorageProblems, objectStorageProblemText, objectStorageRefusal, type ObjectStorageProblem } from './site-edit/objectStorageProblems'
 import { sitePackageQuotaNotice, type SitePackageQuotaNotice } from './site-edit/SitePackageQuotaError'
 import { openTabAt } from './site-edit/siteTabSummaryJump'
 import { accessStatusLabel, firstFailing, lookup } from './site-edit/accessReadinessText'
@@ -497,6 +498,8 @@ function SiteEditPageContent({
   // Shown with its action only while errors[field] is still this text (any edit clears errors).
   const [packageQuota, setPackageQuota] = useState<SitePackageQuotaNotice>()
   const [originError, setOriginError] = useState<string>()
+  // FL1: the object storage field the server refused, marked on the field.
+  const [storageRefusal, setStorageRefusal] = useState<ObjectStorageProblem | null>(null)
   const [feedback, setFeedback] = useState<SaveFeedback>('idle')
   const [feedbackMessage, setFeedbackMessage] = useState('')
   // UX-03: a failed field check bumps this; the effect below moves focus to
@@ -848,6 +851,7 @@ function SiteEditPageContent({
     setOriginDraft(cloneOriginPool(stored.origin_pool))
     setErrors({})
     setOriginError(undefined)
+    setStorageRefusal(null)
   }
   const revertAttempt = (attempt: SaveAttempt) => {
     const stored = detailRef.current
@@ -860,6 +864,7 @@ function SiteEditPageContent({
       setOriginDraft((current) => current && JSON.stringify(current) !== JSON.stringify(attempt.changes)
         ? current : cloneOriginPool(stored.origin_pool))
       setOriginError(undefined)
+      setStorageRefusal(null)
     }
   }
   const reloadServerValues = (attempt: SaveAttempt) => {
@@ -875,6 +880,7 @@ function SiteEditPageContent({
         setOriginDraft(cloneOriginPool(latest.origin_pool))
         setErrors({})
         setOriginError(undefined)
+        setStorageRefusal(null)
         queryClient.setQueryData(detailQueryKey, latest)
       })
       .catch(() => undefined)
@@ -930,6 +936,7 @@ function SiteEditPageContent({
       }
       setErrors({})
       setOriginError(undefined)
+      setStorageRefusal(null)
       queryClient.setQueryData(detailQueryKey, saved)
       if (!clearSaveAttempt(attempt)) return
       // UX-04: a save success is the light 操作成功 toast.
@@ -973,6 +980,16 @@ function SiteEditPageContent({
         setErrors({ [quota.field]: quota.text })
         setPackageQuota(quota)
         serverFieldMessage.current = quota.text
+        setFeedback('idle')
+        setFocusErrorRequest((request) => request + 1)
+        return
+      }
+      // FL1: a refused bucket field stays as typed, its reason under it.
+      const storageField = !uncertain && attempt.section === 'origin' ? objectStorageRefusal(error) : null
+      if (storageField) {
+        setStorageRefusal(storageField)
+        setOriginError(objectStorageProblemText(storageField))
+        serverFieldMessage.current = siteEditErrorMessage(error as ApiError, t)
         setFeedback('idle')
         setFocusErrorRequest((request) => request + 1)
         return
@@ -1082,6 +1099,7 @@ function SiteEditPageContent({
     if (!canManage || uncertainWrite || batchWriteLocked) return
     setOriginDraft(cloneOriginPool(value))
     setOriginError(undefined)
+    setStorageRefusal(null)
     setFeedback('idle')
     commits.requestUnlessTyping()
   }
@@ -1146,6 +1164,9 @@ function SiteEditPageContent({
       setFocusErrorRequest((request) => request + 1)
       return
     }
+    // 对象存储 (FL1): picking the card or a half filled bucket is not sent;
+    // the form names what is left and the draft is saved once it is complete.
+    if (changes.origin_type === 'object_storage' && objectStorageProblems(changes.object_storage).length > 0) return
     const request: PatchSiteOriginRequest = {
       expected_version: detail.version,
       section: 'origin',
@@ -1196,6 +1217,7 @@ function SiteEditPageContent({
       setOriginDraft(cloneOriginPool(result.data.origin_pool))
       setErrors({})
       setOriginError(undefined)
+      setStorageRefusal(null)
       setFeedback('idle')
     }
   }
@@ -1240,6 +1262,7 @@ function SiteEditPageContent({
     setOriginDraft(cloneOriginPool(latest.origin_pool))
     setErrors({})
     setOriginError(undefined)
+    setStorageRefusal(null)
     saveAttemptRef.current = null
     setUncertainWrite(false)
     setFeedback('idle')
@@ -1629,6 +1652,7 @@ function SiteEditPageContent({
           <OriginSettingsTab
             pool={originDraft}
             originError={originError}
+            objectStorageRefusal={storageRefusal}
             readOnly={!canManage || lockedForTenant || uncertainWrite || batchWriteLocked}
             canReadOriginAuth={principal.scope_kind === 'tenant' && principal.permissions.includes('origin_auth.read')}
             certificateBound={Boolean(detail.https_certificate_bound)}

@@ -27,6 +27,15 @@ func (executor *nativeExecutor) current() (Artifact, NativeManifest, error) {
 		!digestPattern.MatchString(filepath.Base(target)) || nativeOwnedDirectory(target, executor.owner) != nil {
 		return Artifact{}, NativeManifest{}, nativeReleaseMismatch("current_link", "current")
 	}
+	return executor.installed(filepath.Base(target))
+}
+
+// installed verifies the staged release <digest> and its archive.
+func (executor *nativeExecutor) installed(digest string) (Artifact, NativeManifest, error) {
+	target := executor.release(Artifact{Digest: digest})
+	if !digestPattern.MatchString(digest) || nativeOwnedDirectory(target, executor.owner) != nil {
+		return Artifact{}, NativeManifest{}, nativeReleaseMismatch("release_missing", digest)
+	}
 	filename := filepath.Join(executor.config.ReleaseRoot, "artifacts", filepath.Base(target)+".tar")
 	info, err := os.Lstat(filename)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > nativeArchiveLimit {
@@ -293,7 +302,14 @@ func (executor *nativeExecutor) stage(plan Plan, current, candidate NativeManife
 		return err
 	}
 	// Failed staging remains for inspection; it is never referenced by current.
+	kept := make(map[string]bool, len(candidate.Files))
+	for _, file := range candidate.Files {
+		kept[file.Path] = true
+	}
 	for _, file := range current.Files {
+		if !kept[file.Path] {
+			continue // only a local package may drop files (nativeLocalCompatibleFiles)
+		}
 		encoded, err := nativeReadRegular(filepath.Join(executor.release(plan.Rollback), file.Path), executor.owner, file.Bytes)
 		if err != nil {
 			return err
@@ -375,6 +391,13 @@ func nativeStageFile(root, relative string, content []byte, mode uint32) error {
 	if err := os.MkdirAll(filepath.Dir(filename), 0o755); err != nil {
 		return err
 	}
+	// The runner's unit has UMask=0077, which turns MkdirAll's 0755 into 0700 and leaves the console web
+	// server (nginx, nobody) unable to read static/web: set every directory under root to 0755 explicitly.
+	for dir := filepath.Dir(filename); dir != root && strings.HasPrefix(dir, root+string(filepath.Separator)); dir = filepath.Dir(dir) {
+		if err := os.Chmod(dir, 0o755); err != nil {
+			return err
+		}
+	}
 	file, err := os.OpenFile(filename, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, os.FileMode(mode))
 	if err != nil {
 		return err
@@ -414,6 +437,23 @@ func nativeCompatibleFiles(current, candidate NativeManifest) bool {
 		}
 	}
 	return true
+}
+
+// nativeLocalCompatibleFiles is nativeCompatibleFiles where previous console
+// files may be absent from the candidate.
+func nativeLocalCompatibleFiles(current, candidate NativeManifest) bool {
+	present := make(map[string]bool, len(candidate.Files))
+	for _, file := range candidate.Files {
+		present[file.Path] = true
+	}
+	kept := current
+	kept.Files = nil
+	for _, file := range current.Files {
+		if present[file.Path] || !strings.HasPrefix(file.Path, "static/web/") {
+			kept.Files = append(kept.Files, file)
+		}
+	}
+	return nativeCompatibleFiles(kept, candidate)
 }
 
 // nativeRecoveryRunbook is the root recovery runbook shipped with every release

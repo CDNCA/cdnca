@@ -446,7 +446,8 @@ export async function responseApiError(response: Response): Promise<ApiError> {
   }
   attachFieldRefusal(error, body?.error?.details)
   // package publish/withdraw refusals name the spec field / state reason.
-  if (code.startsWith('package_offer_')) {
+  // FL1: an object storage refusal names the bucket field (object_storage.bucket) and why.
+  if (code.startsWith('package_offer_') || code === 'object_storage_invalid') {
     const details = body?.error?.details as { field?: unknown; reason?: unknown } | undefined
     if (details && typeof details.field === 'string' && /^[a-z][a-z0-9_.]{0,127}$/.test(details.field)) error.field = details.field
     if (details && typeof details.reason === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(details.reason)) error.reason = details.reason

@@ -15,6 +15,7 @@ import { useSessionStore } from '../../auth/session'
 import { useRuntimeFeatureOff } from '../../components/useRuntimeFeatures'
 import '../../i18n/siteOriginForwarding'
 import ObjectStorageOriginFields, { defaultObjectStorage } from './ObjectStorageOriginFields'
+import type { ObjectStorageProblem } from './objectStorageProblems'
 import { FormRow } from './SiteEditFields'
 import { SiteTabSummary } from './SiteTabSummary'
 
@@ -22,6 +23,8 @@ export interface OriginSettingsTabProps {
   pool: SiteOriginPool
   readOnly?: boolean
   originError?: string
+  // The object storage field the server refused (FL1), marked on the field.
+  objectStorageRefusal?: ObjectStorageProblem | null
   // Tenants with origin_auth.read manage per-site signing rules on their own page.
   canReadOriginAuth?: boolean
   // Our conditional origin editor (ConditionalOriginSiteTab), shown folded.
@@ -52,7 +55,7 @@ function lines(value: string): string[] {
 // own forwarding options and the folded conditional origin editor. It edits
 // the same origin pool draft the basic tab does (PATCH section=origin).
 export default function OriginSettingsTab({
-  pool, readOnly = false, originError, canReadOriginAuth = false, conditional, conditionalOpen = false,
+  pool, readOnly = false, originError, objectStorageRefusal, canReadOriginAuth = false, conditional, conditionalOpen = false,
   certificateBound = false, onOpenHttps, onRequestCertificate, onChange,
 }: OriginSettingsTabProps) {
   const { t } = useTranslation('siteOriginForwarding')
@@ -140,7 +143,7 @@ export default function OriginSettingsTab({
           </Radio.Group>
         </div>
         {objectStorage ? (
-          <ObjectStorageOriginFields value={pool.object_storage ?? defaultObjectStorage()} readOnly={readOnly}
+          <ObjectStorageOriginFields value={pool.object_storage ?? defaultObjectStorage()} readOnly={readOnly} refused={objectStorageRefusal}
             onChange={(storage) => update({ object_storage: storage })} />
         ) : null}
       </section>

@@ -133,7 +133,7 @@ The code for commercial capabilities is not in this repository. They include: in
 
 The Community Edition suits individuals, small teams and CDN providers who want to get running and self-host first. For contract support or commercial modules, see the website (terms are subject to the official documentation).
 
-The Community Edition does not connect to the license service: a community license is built into the program, with no limits on basic features or quotas. After installation the control plane sends one anonymous installation report (installation ID, version, node count, site count) and then one every 7 days; turn it off with `COMMUNITY_REPORT_URL=off`. There are no online upgrades: to upgrade, switch to the newer release package. The database schema is the same as the commercial edition, so moving to the commercial edition only takes a package change.
+The Community Edition does not connect to the license service: a community license is built into the program, with no limits on basic features or quotas. After installation the control plane sends one anonymous installation report (installation ID, version, node count, site count) and then one every 7 days; turn it off with `COMMUNITY_REPORT_URL=off`. To upgrade the control plane, download the newer release package and run `install-control.sh upgrade --package <package>` on the control plane; data is kept (see "Upgrade the control plane" in the [installation guide](docs/installation-guide.md)). The database schema is the same as the commercial edition, so moving to the commercial edition only takes a package change.
 
 ---
 
@@ -174,7 +174,7 @@ You need two x86_64 Linux servers (Ubuntu 24.04 official; Ubuntu 22.04, Debian 1
 
 ### Step 1: Install the control plane
 
-On the control plane server, download `install-control.sh` from the Community Edition release server and run it (the same files, with SHA256 sums and the release public key, are on [GitHub Releases](https://github.com/CDNCA/cdnca/releases/tag/v1.0.35-ce); for local package files, see the [installation guide](docs/installation-guide.md)):
+On the control plane server, download `install-control.sh` from the Community Edition release server and run it (the same files, with SHA256 sums and the release public key, are on [GitHub Releases](https://github.com/CDNCA/cdnca/releases/tag/v1.0.39-ce); for local package files, see the [installation guide](docs/installation-guide.md)):
 
 ```bash
 curl -fsSLO https://www.cdnca.com/downloads/ce/install-control.sh

@@ -13,9 +13,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/cdnca/cdnca/libs/entitlement"
@@ -26,6 +28,18 @@ import (
 var ErrNoVerifiedPlan = errors.New("no verified control upgrade plan is available")
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == localUpgradeCommand {
+		// Stopping the command (systemctl stop, Ctrl-C) leaves a resumable state:
+		// rerunning it with the same archive continues; rollback ignores the signal.
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err := runLocalUpgrade(ctx, os.Args[2:], os.Stdout)
+		stop()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "control upgrade failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(context.Background()); err != nil {
 		slog.Error("control upgrade runner stopped", "error", err)
 		os.Exit(1)

@@ -3,6 +3,7 @@ package updater
 import (
 	"context"
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -244,5 +245,68 @@ func TestUpgradeRuntimeClosesExpiredUncertainTransactionWhenAgentRunsTarget(t *t
 	}
 	if closed, err := manager.fs.loadTransaction(); err != nil || closed == nil || closed.Phase != phaseDone {
 		t.Fatalf("manager transaction = (%+v, %v), want done", closed, err)
+	}
+}
+
+// killedAfterActivateInstaller is the helper restarting the agent service during Activate: the
+// release is active and journalled by the helper, and the calling agent never sees the answer.
+type killedAfterActivateInstaller struct {
+	*v2SandboxInstaller
+}
+
+func (i *killedAfterActivateInstaller) Activate(ctx context.Context, prepared PreparedInstall) (ActivationReceipt, error) {
+	if _, err := i.v2SandboxInstaller.Activate(ctx, prepared); err != nil {
+		return ActivationReceipt{}, err
+	}
+	runtime.Goexit()
+	return ActivationReceipt{}, nil
+}
+
+// The 1.0.37 agent claimed a 1.0.37 -> 1.0.38 plan (agent range 1.0.37 only)
+// and asked the helper to activate; the helper switched to 1.0.38 and restarted the service.
+// The 1.0.38 agent replaying the command closed it as AGENT_REPLACED with current_version 1.0.37
+// and the control plane rolled the node back. The helper's receipt for this very transaction
+// proves the activation, so the restarted agent finishes the health gate and reports healthy.
+func TestUpgradeRuntimeFinishesOwnActivationAfterAgentRestartAtTarget(t *testing.T) {
+	fixture, environment, _ := newJournalOrderEnvironment(t)
+	fixture.execution.Compatibility.MaxAgentVersion = fixture.execution.CurrentVersion
+	resignExecutionFixture(t, &fixture)
+	installer := &killedAfterActivateInstaller{newV2SandboxInstaller(environment.installer)}
+	store, upgradeRuntime := newJournalOrderRuntime(t, environment, fixture, environment.root, installer)
+	accepted := acceptAndAcknowledgeRuntimeCommand(t, upgradeRuntime, fixture)
+	killed := make(chan struct{})
+	go func() {
+		defer close(killed)
+		_ = upgradeRuntime.Recover(context.Background())
+	}()
+	<-killed
+	if got := queuedStates(t, upgradeRuntime); !sameStates(got,
+		[]EdgeUpgradeState{EdgeUpgradeStateClaimed, EdgeUpgradeStateInstalling}) {
+		t.Fatalf("states before the restart = %v, want [claimed installing]", got)
+	}
+	manager := upgradeRuntime.manager.(*Manager)
+	manager.config.AgentVersion = fixture.execution.TargetVersion
+
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := upgradeRuntime.Recover(context.Background()); err != nil {
+			t.Fatalf("Recover() attempt %d = %v, want nil", attempt, err)
+		}
+	}
+	want := []EdgeUpgradeState{EdgeUpgradeStateClaimed, EdgeUpgradeStateInstalling, EdgeUpgradeStateHealthy}
+	if got := queuedStates(t, upgradeRuntime); !sameStates(got, want) {
+		t.Fatalf("queued states = %v, want %v", got, want)
+	}
+	last, found, err := store.LastStatus(context.Background(), accepted.Status.CommandID)
+	if err != nil || !found || last.State != EdgeUpgradeStateHealthy || last.ErrorCode != "" || last.AlertRequired ||
+		last.CurrentVersion != fixture.execution.TargetVersion || last.PreviousVersion != fixture.execution.CurrentVersion ||
+		last.ActiveEvidence == nil {
+		t.Fatalf("terminal status = (%+v, %t, %v)", last, found, err)
+	}
+	if installer.activateCalls != 1 {
+		t.Fatalf("activate calls = %d, want 1", installer.activateCalls)
+	}
+	if done, err := manager.fs.loadTransaction(); err != nil || done == nil || done.Phase != phaseDone ||
+		done.Result.State != StateSucceeded {
+		t.Fatalf("manager transaction = (%+v, %v), want done and succeeded", done, err)
 	}
 }

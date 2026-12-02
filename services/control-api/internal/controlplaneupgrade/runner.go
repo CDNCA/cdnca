@@ -188,6 +188,48 @@ func (runner *Runner) Run(ctx context.Context, encoded []byte) (Receipt, error) 
 	return runner.resume(ctx, plan, state)
 }
 
+// RunLocal executes a plan the caller assembled on this host from a package it
+// verified itself (NativeStandaloneRunner.RunLocal); there is no licensing
+// bundle to verify. Everything after verification is Run's: the durable state,
+// the facts check and every step, rollback included. An unfinished run of the
+// same plan resumes; any other unfinished, non-supersedable run blocks it.
+func (runner *Runner) RunLocal(ctx context.Context, plan Plan) (Receipt, error) {
+	if plan.ID == "" || !digestPattern.MatchString(plan.BundleSHA256) || plan.Sequence == 0 ||
+		plan.InstallationID != runner.config.InstallationID || plan.Component != runner.config.Component {
+		return Receipt{}, ErrInvalidPlan
+	}
+	state, err := runner.store.Load()
+	if err != nil && !errors.Is(err, ErrStateNotFound) {
+		return Receipt{}, err
+	}
+	exists := err == nil
+	terminal := exists && (state.Phase == PhaseCompleted || state.Phase == PhaseRolledBack || state.Phase == PhaseFailed)
+	resuming := exists && !terminal && state.PlanID == plan.ID && state.BundleSHA256 == plan.BundleSHA256
+	if exists && !terminal && !resuming && !state.Supersedable() {
+		return Receipt{}, ErrPlanInProgress
+	}
+	facts, err := runner.executor.Facts(ctx)
+	if err != nil {
+		return Receipt{}, err
+	}
+	phase := PhaseVerified
+	if resuming {
+		phase = state.Phase
+	}
+	if err := runner.matchFacts(plan, facts, phase); err != nil {
+		return Receipt{}, err
+	}
+	if !resuming {
+		state = State{Schema: StateSchema, PlanID: plan.ID, BundleSHA256: plan.BundleSHA256,
+			Sequence: plan.Sequence, Phase: PhaseVerified, PreviousDigest: facts.CurrentDigest,
+			TargetDigest: plan.Target.Digest}
+		if err := runner.save(state); err != nil {
+			return Receipt{}, err
+		}
+	}
+	return runner.resume(ctx, plan, state)
+}
+
 // migrationExecutor is implemented by executors that apply append-only
 // database migrations between Drain and Activate. The runner owns the durable
 // MigrationRecord; each method is idempotent so a restarted runner can redo it.

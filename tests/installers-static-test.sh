@@ -250,6 +250,10 @@ require_block_fixed write_environment "$CONTROL_SCRIPT" 'CONTROL_NODE_DOWNLOADS_
   'community control.env must name the release server the node package is refreshed from'
 require_block_fixed normalise_defaults "$CONTROL_SCRIPT" 'https://*) NODE_DOWNLOADS_SOURCE=$LICENSING_SERVER' \
   'only an https release server may become the node package source (control-api refuses others at start)'
+# Installations from older community installers have no node package source; the local
+# upgrade fills it with the official release directory unless --release-server names another.
+require_fixed "$CONTROL_SCRIPT" 'readonly LOCAL_UPGRADE_DEFAULT_RELEASE_SERVER="https://www.cdnca.com/downloads/ce"' \
+  'community local upgrade must default the node package source to the official release directory'
 require_block_fixed write_environment "$CONTROL_SCRIPT" 'ENTITLEMENT_TRUSTED_KEYS_FILE=${CONFIG_DIR}/entitlement-trusted-keys.json' \
   'community control.env must pin the public signing keys write_upgrade_trust writes (no lease is ever read)'
 require_fixed "$CONTROL_SCRIPT" 'write_upgrade_trust' 'community installer must write the pinned public signing keys'

@@ -8,7 +8,7 @@ import { useTranslation } from 'react-i18next'
 import { ApiError } from '../api/auth'
 import { createControlUpgradeRequestMetadata } from '../api/controlUpgrades'
 import {
-  nativeControlUpgradesApi, previewNativeUpgradeBundle, type NativeUpgradeAttempt,
+  nativeControlUpgradesApi, nativeUpgradeInProgress, previewNativeUpgradeBundle, restartFailure, type NativeUpgradeAttempt,
   type NativeUpgradeOption, type NativeUpgradeOptions, type NativeUpgradePreview, type NativeUpgradePublication,
 } from '../api/controlUpgrades.native'
 import { useSessionStore } from '../auth/session'
@@ -135,6 +135,7 @@ function NativeUpgradePanel({ owner, permitted, actionsTarget, inline }: { owner
       if (fileInput.current) fileInput.current.value = ''
       void query.refetch()
       void queryClient.invalidateQueries({ queryKey: ['maintenance-upgrade-status'] })
+      void queryClient.invalidateQueries({ queryKey: ['maintenance-master-upgrade-log'] })
     } catch (error) {
       if (!current()) return
       if (fileInput.current) fileInput.current.value = ''
@@ -166,6 +167,7 @@ function NativeUpgradePanel({ owner, permitted, actionsTarget, inline }: { owner
       setPublished(receipt); setConfirmed(false); setOpen(false); setFallback(false)
       void query.refetch()
       void queryClient.invalidateQueries({ queryKey: ['maintenance-upgrade-status'] })
+      void queryClient.invalidateQueries({ queryKey: ['maintenance-master-upgrade-log'] })
     } catch (error) {
       if (!current()) return
       if (error instanceof ApiError && error.status === 503 && error.code === 'plan_source_unavailable') {
@@ -215,7 +217,9 @@ function NativeUpgradePanel({ owner, permitted, actionsTarget, inline }: { owner
 
   return <div className={`native-upgrade-panel${idleActionsTarget ? ' native-upgrade-panel--idle' : ''}${inline ? ' native-upgrade-panel--inline' : ''}`}>
     {idleActionsTarget ? createPortal(actions, idleActionsTarget) : actions}
-    {query.isError ? <FeedbackWhen title={mt(query.error instanceof ApiError && query.error.status === 403 ? 'nativePermissionDenied' : 'nativeStatusFailed')} /> :
+    {query.isError && restartFailure(query.error) && (published || nativeUpgradeInProgress(query.data))
+      ? <Alert type="info" showIcon message={mt('upgradeRestarting')} /> :
+      query.isError ? <FeedbackWhen title={mt(query.error instanceof ApiError && query.error.status === 403 ? 'nativePermissionDenied' : 'nativeStatusFailed')} /> :
       query.data && !facts ? <FeedbackWhen type="warning" title={mt('nativeStatusStale')} /> : null}
     {facts && !facts.runtime.ready ? <p>{maintenanceUpgradeReasonMessage(locale, facts.runtime.reason === 'execution_unavailable' ? 'control_upgrade_execution_unavailable' : facts.runtime.reason)}</p> : null}
     {published ? <Alert type="info" showIcon message={mt('nativePublished')} /> : null}

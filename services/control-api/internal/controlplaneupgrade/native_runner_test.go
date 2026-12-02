@@ -668,6 +668,10 @@ func (commands *nativeCommands) Run(ctx context.Context, name string, args ...st
 		return []byte("No journal files were found.\n"), errors.New("journal unavailable")
 	}
 	if len(args) == 1 && args[0] == "--version" {
+		// <release root>/releases/<digest>/bin/control-api reports its manifest version.
+		if manifest, ok := commands.manifests[filepath.Base(filepath.Dir(filepath.Dir(name)))]; ok {
+			return []byte(manifest.Version + "\n"), nil
+		}
 		return []byte("1.5.0\n"), nil
 	}
 	if name == "python3" {

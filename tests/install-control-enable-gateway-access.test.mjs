@@ -82,7 +82,7 @@ const read = (d, path) => (existsSync(join(d, path)) ? readFileSync(join(d, path
 const restarts = (d) => (read(d, 'calls') ?? '').split('\n').filter((line) => line.startsWith('systemctl restart'))
 
 test('subcommand is dispatched before argument parsing and gated on root', () => {
-  assert.match(block('main'), /migrate_main "\$@"; return; \}\n {2}\[ "\$\{1:-\}" != enable-gateway-access \] \|\| \{ shift; gateway_access_main "\$@"; return; \}\n {2}\[ "\$\{1:-\}" != --cleanup-failed \] \|\| \{ shift; cleanup_failed_main "\$@"; return; \}\n {2}! gateway_mode_requested/)
+  assert.match(block('main'), /migrate_main "\$@"; return; \}\n {2}\[ "\$\{1:-\}" != upgrade \] \|\| \{ shift; upgrade_main "\$@"; return; \}\n {2}\[ "\$\{1:-\}" != enable-gateway-access \] \|\| \{ shift; gateway_access_main "\$@"; return; \}\n {2}\[ "\$\{1:-\}" != --cleanup-failed \] \|\| \{ shift; cleanup_failed_main "\$@"; return; \}\n {2}! gateway_mode_requested/)
   assert.match(block('gateway_access_main'), /\[ "\$EUID" -eq 0 \] \|\| fail 'run this installer as root'/)
   assert.match(block('usage'), /install-control\.sh enable-gateway-access \[--domain 主控域名\]/)
   // control.env is pinned by runtime-receipt.json: the subcommand never writes it.

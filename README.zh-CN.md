@@ -133,7 +133,7 @@ CDNCA 是独立的开源核心（open-core）CDN 平台，控制面与边缘数�
 
 社区版适合想先跑通、自托管的个人、小团队与 CDN 商。需要合同级支持或商业模块时，请通过官网了解（具体条款以正式说明为准）。
 
-社区版不连接授权服务：社区授权内置在程序里，基础功能和配额不限。主控在安装后向官方匿名上报一次安装信息（安装 ID、版本、节点数、站点数），之后每 7 天一次，可以用 `COMMUNITY_REPORT_URL=off` 关闭。社区版没有在线升级，升级时换用新版本的程序包。数据库结构与商业版相同，升级到商业版只需更换程序包。
+社区版不连接授权服务：社区授权内置在程序里，基础功能和配额不限。主控在安装后向官方匿名上报一次安装信息（安装 ID、版本、节点数、站点数），之后每 7 天一次，可以用 `COMMUNITY_REPORT_URL=off` 关闭。升级主控时下载新版本程序包，在主控上执行 `install-control.sh upgrade --package <整包>`，数据保留（见[安装指南](docs/installation-guide.md)「升级主控」）。数据库结构与商业版相同，升级到商业版只需更换程序包。
 
 ---
 
@@ -174,7 +174,7 @@ CDNCA 是独立的开源核心（open-core）CDN 平台，控制面与边缘数�
 
 ### 第 1 步：安装主控
 
-在主控服务器上从社区版发布站下载 `install-control.sh` 并执行（同一批文件也在 [GitHub Releases](https://github.com/CDNCA/cdnca/releases/tag/v1.0.35-ce)，附 SHA256 与发布公钥；本地文件安装见 [安装指南](docs/installation-guide.md)）：
+在主控服务器上从社区版发布站下载 `install-control.sh` 并执行（同一批文件也在 [GitHub Releases](https://github.com/CDNCA/cdnca/releases/tag/v1.0.39-ce)，附 SHA256 与发布公钥；本地文件安装见 [安装指南](docs/installation-guide.md)）：
 
 ```bash
 curl -fsSLO https://www.cdnca.com/downloads/ce/install-control.sh

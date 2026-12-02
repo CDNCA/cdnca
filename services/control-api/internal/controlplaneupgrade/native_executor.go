@@ -32,6 +32,9 @@ type nativeExecutor struct {
 	webClient *http.Client
 	platform  NativePlatform
 	syncDir   func(string) error
+	// local relaxes lineage for a package the operator supplied on this host
+	// (RunLocal); plans from the licensing server keep the strict rules.
+	local bool
 	// runnerUnit is the runner's own systemd unit, for its journal tail; empty
 	// falls back to the runner PID.
 	runnerUnit string
@@ -69,8 +72,8 @@ func (executor *nativeExecutor) Expand(ctx context.Context, plan Plan) error {
 	if err != nil {
 		return err
 	}
-	if err := nativeCandidateLineage(current, candidate); err != nil {
-		logRun(ctx, RunLogEntry{Level: "error", Event: "lineage_rejected", Reason: nativeLineageReason(current, candidate), Version: candidate.Version})
+	if err := executor.candidateLineage(current, candidate); err != nil {
+		logRun(ctx, RunLogEntry{Level: "error", Event: "lineage_rejected", Reason: executor.lineageReason(current, candidate), Version: candidate.Version})
 		return err
 	}
 	if err := executor.verifySource(ctx, current, candidate); err != nil {
@@ -97,7 +100,7 @@ func (executor *nativeExecutor) Preflight(ctx context.Context, plan Plan) error 
 	if err != nil {
 		return ErrTargetMismatch
 	}
-	if err := nativeCandidateLineage(current, candidate); err != nil {
+	if err := executor.candidateLineage(current, candidate); err != nil {
 		return err
 	}
 	if err := executor.verifySource(ctx, current, candidate); err != nil {
@@ -273,13 +276,20 @@ func (executor *nativeExecutor) Resume(ctx context.Context, plan Plan) error {
 	return nil
 }
 
-// nativeCandidateLineage rejects a signed candidate that can never be applied
-// over the current release; the failure is terminal for the plan.
-func nativeCandidateLineage(current, candidate NativeManifest) error {
-	if nativeLineageReason(current, candidate) != "" {
+// candidateLineage rejects a signed candidate that can never be applied over
+// the current release; the failure is terminal for the plan.
+func (executor *nativeExecutor) candidateLineage(current, candidate NativeManifest) error {
+	if executor.lineageReason(current, candidate) != "" {
 		return fmt.Errorf("%w: %w", ErrCandidateRejected, ErrTargetMismatch)
 	}
 	return nil
+}
+
+func (executor *nativeExecutor) lineageReason(current, candidate NativeManifest) string {
+	if executor.local {
+		return nativeLocalLineageReason(current, candidate)
+	}
+	return nativeLineageReason(current, candidate)
 }
 
 // nativeLineageReason names the first lineage rule a candidate breaks, or "".
@@ -305,8 +315,42 @@ func nativeLineageReason(current, candidate NativeManifest) string {
 	return ""
 }
 
+// nativeLocalLineageReason is the lineage of a package supplied on this host:
+// it must be signed and newer (a higher version, or the same version built
+// later from another commit), may skip releases, and may drop the previous
+// console assets (the old release keeps them for rollback). Migrations stay
+// append-only.
+func nativeLocalLineageReason(current, candidate NativeManifest) string {
+	_, appendOnly := nativeAppendedMigrations(current, candidate)
+	_, clickhouseAppendOnly := nativeAppendedClickHouseMigrations(current, candidate)
+	order := semver.Compare("v"+candidate.Version, "v"+current.Version)
+	switch {
+	case candidate.Schema != NativeManifestSignedSchema:
+		return "unsigned_candidate"
+	case current.Source.Commit == candidate.Source.Commit:
+		return "same_source_commit"
+	case order < 0:
+		return "version_older"
+	case order == 0 && !nativeBuiltAfter(candidate, current):
+		return "build_not_newer"
+	case !appendOnly:
+		return "migrations_not_append_only"
+	case !clickhouseAppendOnly:
+		return "clickhouse_migrations_not_append_only"
+	case !nativeLocalCompatibleFiles(current, candidate):
+		return "incompatible_files"
+	}
+	return ""
+}
+
+func nativeBuiltAfter(candidate, current NativeManifest) bool {
+	built, err := time.Parse(time.RFC3339, candidate.BuiltAt)
+	previous, previousErr := time.Parse(time.RFC3339, current.BuiltAt)
+	return err == nil && previousErr == nil && built.After(previous)
+}
+
 func (executor *nativeExecutor) verifySource(ctx context.Context, current, candidate NativeManifest) error {
-	if err := nativeCandidateLineage(current, candidate); err != nil {
+	if err := executor.candidateLineage(current, candidate); err != nil {
 		return err
 	}
 	for _, manifest := range []NativeManifest{current, candidate} {

@@ -24,6 +24,38 @@ const zhCN = {
     accessKeyID: 'AccessKey ID',
     secretAccessKey: 'AccessKey Secret',
     keyStored: '已保存，留空不修改',
+    fieldNames: {
+      provider: '存储厂商', region: '地域', bucket: '存储桶名称', endpoint: '服务地址',
+      access_key_id: 'AccessKey ID', secret_access_key: 'AccessKey Secret',
+    },
+    fieldSeparator: '、',
+    pending: '填好以下项目后自动保存：{{fields}}',
+    errors: {
+      fallback: '{{field}}填写不正确，请检查后重新填写',
+      provider: { required: '请选择存储厂商', invalid: '请从列表中选择存储厂商' },
+      region: {
+        required: '请填写地域，如 cn-hangzhou',
+        invalid: '地域只能包含小写字母、数字和连字符（如 cn-hangzhou），不能有空格',
+      },
+      bucket: {
+        required: '请填写存储桶名称',
+        invalid: '存储桶名称为 3–63 位小写字母、数字或连字符，不能以连字符开头或结尾，也不能包含点',
+      },
+      endpoint: {
+        required: '请填写服务地址，如 s3.example.com',
+        invalid: '服务地址只填域名（如 s3.example.com），不要带 https://、端口或路径',
+        region_mismatch: '服务地址与所选地域不一致；该厂商的服务地址由地域决定，留空即可',
+      },
+      access_key_id: {
+        required: '私有存储桶请填写 AccessKey ID',
+        invalid: 'AccessKey ID 只能包含字母、数字和符号，不能有空格',
+        not_private: '公开存储桶不需要填写密钥；需要签名回源请打开「私有存储桶」',
+      },
+      secret_access_key: {
+        required: '私有存储桶请填写 AccessKey Secret',
+        invalid: 'AccessKey Secret 只能包含字母、数字和符号，不能有空格',
+      },
+    },
   },
   sections: {
     originType: '源站类型',
@@ -186,6 +218,38 @@ const enUS: typeof zhCN = {
     accessKeyID: 'Access key ID',
     secretAccessKey: 'Secret access key',
     keyStored: 'Stored; leave empty to keep it',
+    fieldNames: {
+      provider: 'Provider', region: 'Region', bucket: 'Bucket', endpoint: 'Endpoint',
+      access_key_id: 'Access key ID', secret_access_key: 'Secret access key',
+    },
+    fieldSeparator: ', ',
+    pending: 'Saved automatically once these are filled in: {{fields}}',
+    errors: {
+      fallback: '{{field}} is not valid; check it and enter it again.',
+      provider: { required: 'Choose a provider.', invalid: 'Choose a provider from the list.' },
+      region: {
+        required: 'Enter the region, e.g. cn-hangzhou.',
+        invalid: 'A region has only lowercase letters, digits and hyphens (e.g. cn-hangzhou), no spaces.',
+      },
+      bucket: {
+        required: 'Enter the bucket name.',
+        invalid: 'A bucket name is 3-63 lowercase letters, digits or hyphens, does not start or end with a hyphen and has no dots.',
+      },
+      endpoint: {
+        required: 'Enter the endpoint, e.g. s3.example.com.',
+        invalid: 'Enter the endpoint as a domain only (e.g. s3.example.com), without https://, a port or a path.',
+        region_mismatch: 'The endpoint does not match the region; this provider\'s endpoint follows the region, so leave it empty.',
+      },
+      access_key_id: {
+        required: 'Enter the access key ID of the private bucket.',
+        invalid: 'An access key ID has letters, digits and symbols only, no spaces.',
+        not_private: 'A public bucket takes no key; turn on Private bucket to sign origin requests.',
+      },
+      secret_access_key: {
+        required: 'Enter the secret access key of the private bucket.',
+        invalid: 'A secret access key has letters, digits and symbols only, no spaces.',
+      },
+    },
   },
   sections: {
     originType: 'Origin type',

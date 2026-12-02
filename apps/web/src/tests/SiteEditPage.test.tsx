@@ -516,6 +516,78 @@ describe('SiteEditPage tp-b3a field moves keep the save contract', () => {
     expect(screen.getByRole('switch', { name: 'WebSocket' })).not.toBeChecked()
   })
 
+  // 126 12-02 (zhujiceshi.net): picking 对象存储 sent the empty bucket at once and
+  // the page said only 操作被拒绝 / object_storage_invalid.
+  it('对象存储 card saves nothing until the bucket is filled in and names each field to fix', async () => {
+    authenticate()
+    let saved: SiteDetail | undefined
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input instanceof Request ? input.url : input)
+      if (init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as OriginPatch
+        saved = { ...detail, version: body.expected_version + 1, origin_pool: body.changes }
+        return Promise.resolve(jsonResponse(saved))
+      }
+      if (url.includes('/origin-routing')) return new Promise<Response>(() => undefined)
+      return Promise.resolve(jsonResponse(saved ?? detail))
+    })
+    const patches = () => fetchSpy.mock.calls.filter(([, init]) => init?.method === 'PATCH')
+    const user = userEvent.setup()
+    renderEdit('/site/site-1/edit?tab=origin')
+    await screen.findByRole('heading', { name: '回源协议与端口' })
+
+    await user.click(screen.getByRole('radio', { name: /对象存储/ }))
+    await commitEdits()
+    expect(await screen.findByText('填好以下项目后自动保存：地域、存储桶名称')).toBeInTheDocument()
+    // a field left empty says what it needs; nothing is refused or sent
+    await user.click(screen.getByLabelText('地域'))
+    await user.click(screen.getByLabelText('存储桶名称'))
+    await commitEdits()
+    expect(screen.getByText('请填写地域，如 cn-hangzhou')).toBeInTheDocument()
+    expect(screen.getByText('请填写存储桶名称')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('地域'), 'cn-hangzhou')
+    await user.type(screen.getByLabelText('存储桶名称'), 'my.assets')
+    await commitEdits()
+    expect(screen.getByText(/存储桶名称为 3–63 位小写字母/)).toBeInTheDocument()
+    expect(screen.queryByText(/操作被拒绝/)).toBeNull()
+    expect(patches()).toHaveLength(0)
+
+    await user.clear(screen.getByLabelText('存储桶名称'))
+    await user.type(screen.getByLabelText('存储桶名称'), 'assets')
+    await commitEdits()
+    expect((await screen.findAllByText('操作成功'))[0]).toBeInTheDocument()
+    expect(patches()).toHaveLength(1)
+    const body = JSON.parse(String(patches()[0]![1]!.body)) as OriginPatch
+    expect(body.changes).toMatchObject({ origin_type: 'object_storage',
+      object_storage: { provider: 'aliyun_oss', region: 'cn-hangzhou', bucket: 'assets', private: false } })
+  })
+
+  it('对象存储 refusal from the server is shown under its field in words, not as an error code', async () => {
+    authenticate()
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input instanceof Request ? input.url : input)
+      if (init?.method === 'PATCH') {
+        return Promise.resolve(jsonResponse({ error: { code: 'object_storage_invalid', message: 'object storage field object_storage.region is invalid',
+          request_id: 'b5c5b09c-b404-4afd-bb85-404a78b0133f', details: { field: 'object_storage.region', reason: 'invalid' } } }, 400))
+      }
+      if (url.includes('/origin-routing')) return new Promise<Response>(() => undefined)
+      return Promise.resolve(jsonResponse(detail))
+    })
+    const user = userEvent.setup()
+    renderEdit('/site/site-1/edit?tab=origin')
+    await screen.findByRole('heading', { name: '回源协议与端口' })
+    await user.click(screen.getByRole('radio', { name: /对象存储/ }))
+    await user.type(screen.getByLabelText('地域'), 'cn-hangzhou')
+    await user.type(screen.getByLabelText('存储桶名称'), 'assets')
+    await commitEdits()
+    const text = '地域只能包含小写字母、数字和连字符（如 cn-hangzhou），不能有空格'
+    expect((await screen.findAllByText(text)).length).toBeGreaterThanOrEqual(1)
+    // the typed bucket stays for the fix
+    expect(screen.getByLabelText('存储桶名称')).toHaveValue('assets')
+    expect(screen.getByLabelText('地域')).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.queryByText(/错误码 object_storage_invalid/)).toBeNull()
+  })
+
   it('基本配置 saves IPv6 from the HTTP entry card through PATCH section=basic and reads it back', async () => {
     authenticate()
     let saved: SiteDetail | undefined

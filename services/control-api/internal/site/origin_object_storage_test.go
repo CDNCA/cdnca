@@ -14,14 +14,52 @@ func TestObjectStorageHost(t *testing.T) {
 		{OriginObjectStorage{Provider: StorageTencentCOS, Region: "ap-guangzhou", Bucket: "assets-1250000000"}, "assets-1250000000.cos.ap-guangzhou.myqcloud.com", ""},
 		{OriginObjectStorage{Provider: StorageAWSS3, Region: "us-east-1", Bucket: "assets"}, "assets.s3.us-east-1.amazonaws.com", ""},
 		{OriginObjectStorage{Provider: StorageS3Compatible, Endpoint: "s3.example.com", Region: "auto", Bucket: "assets"}, "assets.s3.example.com", ""},
-		{OriginObjectStorage{Provider: StorageAliyunOSS, Endpoint: "oss-cn-beijing.aliyuncs.com", Region: "cn-hangzhou", Bucket: "assets"}, "", "mismatch"},
-		{OriginObjectStorage{Provider: StorageS3Compatible, Region: "auto", Bucket: "assets"}, "", "no endpoint"},
-		{OriginObjectStorage{Provider: StorageAWSS3, Region: "us-east-1", Bucket: "with.dot"}, "", "dot"},
-		{OriginObjectStorage{Provider: "gcs", Region: "us", Bucket: "assets"}, "", "provider"},
+		{OriginObjectStorage{Provider: StorageAliyunOSS, Endpoint: "oss-cn-beijing.aliyuncs.com", Region: "cn-hangzhou", Bucket: "assets"}, "", "endpoint region_mismatch"},
+		{OriginObjectStorage{Provider: StorageS3Compatible, Region: "auto", Bucket: "assets"}, "", "endpoint required"},
+		{OriginObjectStorage{Provider: StorageS3Compatible, Endpoint: "https://s3.example.com", Region: "auto", Bucket: "assets"}, "", "endpoint invalid"},
+		{OriginObjectStorage{Provider: StorageS3Compatible, Endpoint: "localhost", Region: "auto", Bucket: "assets"}, "", "endpoint invalid"},
+		{OriginObjectStorage{Provider: StorageAWSS3, Region: "us-east-1", Bucket: "with.dot"}, "", "bucket invalid"},
+		{OriginObjectStorage{Provider: StorageAWSS3, Region: "us-east-1", Bucket: "ab"}, "", "bucket invalid"},
+		{OriginObjectStorage{Provider: StorageAliyunOSS, Region: "cn-hangzhou"}, "", "bucket required"},
+		// the 对象存储 card's empty form (126, 12-02): the region is the first field asked for
+		{OriginObjectStorage{Provider: StorageAliyunOSS}, "", "region required"},
+		{OriginObjectStorage{Provider: StorageAliyunOSS, Region: "cn hangzhou", Bucket: "assets"}, "", "region invalid"},
+		{OriginObjectStorage{Region: "us", Bucket: "assets"}, "", "provider required"},
+		{OriginObjectStorage{Provider: "gcs", Region: "us", Bucket: "assets"}, "", "provider invalid"},
 	} {
 		host, _, err := objectStorageHost(item.storage)
-		if item.err == "" && (err != nil || host != item.host) || item.err != "" && !errors.Is(err, ErrObjectStorageInvalid) {
-			t.Fatalf("%+v: %q %v", item.storage, host, err)
+		var field *ObjectStorageFieldError
+		if item.err == "" && (err != nil || host != item.host) || item.err != "" && (!errors.Is(err, ErrObjectStorageInvalid) ||
+			!errors.As(err, &field) || field.Field+" "+field.Reason != "object_storage."+item.err) {
+			t.Fatalf("%+v: %q %v, want %s", item.storage, host, err, item.err)
+		}
+	}
+}
+
+// A refused bucket says which field and why (API error.details).
+func TestApplyObjectStorageNamesTheField(t *testing.T) {
+	bucket := func(change func(*OriginObjectStorage)) *OriginObjectStorage {
+		storage := &OriginObjectStorage{Provider: StorageAWSS3, Region: "us-east-1", Bucket: "assets", Private: true,
+			AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "secret"}
+		change(storage)
+		return storage
+	}
+	for _, item := range []struct {
+		storage *OriginObjectStorage
+		want    string
+	}{
+		{nil, "object_storage required"},
+		{bucket(func(s *OriginObjectStorage) { s.Private = false }), "object_storage.access_key_id not_private"},
+		{bucket(func(s *OriginObjectStorage) { s.AccessKeyID = "" }), "object_storage.access_key_id required"},
+		{bucket(func(s *OriginObjectStorage) { s.SecretAccessKey = "" }), "object_storage.secret_access_key required"},
+		{bucket(func(s *OriginObjectStorage) { s.SecretAccessKey = "has space" }), "object_storage.secret_access_key invalid"},
+		{bucket(func(s *OriginObjectStorage) { s.Bucket = "  " }), "object_storage.bucket required"},
+	} {
+		pool := OriginPool{OriginType: OriginTypeObjectStorage, ObjectStorage: item.storage}
+		_, err := applyObjectStorage(&pool)
+		var field *ObjectStorageFieldError
+		if !errors.Is(err, ErrObjectStorageInvalid) || !errors.As(err, &field) || field.Field+" "+field.Reason != item.want {
+			t.Fatalf("%+v: %v, want %s", item.storage, err, item.want)
 		}
 	}
 }

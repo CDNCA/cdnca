@@ -3,9 +3,12 @@ package controlplaneupgradehttp
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -31,7 +34,10 @@ type NativeDependencies struct {
 	StatusFile          string
 	StateFile           string
 	MaintenanceFile     string
-	Now                 func() time.Time
+	// ReleaseRoot is the native release root holding the current and previous
+	// release links; "" leaves the version change time and method unreported.
+	ReleaseRoot string
+	Now         func() time.Time
 	// License 为 nil 时禁用自动取签名计划端点。
 	License *controlupgrade.LicenseClient
 }
@@ -52,6 +58,19 @@ type NativeRunLogStatus struct {
 	ObservedAt time.Time                   `json:"observed_at"`
 	State      string                      `json:"state"`
 	RunLog     *controlplaneupgrade.RunLog `json:"run_log"`
+	// Programs are the service-log tails the runner captured last, shown
+	// while no run log belongs to the current publication.
+	Programs []controlplaneupgrade.RunLogProgram `json:"programs,omitempty"`
+}
+
+// NativeCurrentRelease is the running version's latest change: a console
+// upgrade (this publication's applied receipt), the installation (no previous
+// release), or a switch made outside the console (hot update or manual).
+type NativeCurrentRelease struct {
+	Version         string     `json:"version"`
+	Method          string     `json:"method,omitempty"`
+	ChangedAt       *time.Time `json:"changed_at,omitempty"`
+	PreviousVersion string     `json:"previous_version,omitempty"`
 }
 
 type NativeExecutionStatus struct {
@@ -71,6 +90,7 @@ type NativePlanStatus struct {
 	Publication         *controlplaneupgrade.PublicationReceipt `json:"publication"`
 	Execution           NativeExecutionStatus                   `json:"execution"`
 	Runtime             controlupgrade.MaintenanceRuntimeState  `json:"runtime"`
+	CurrentRelease      NativeCurrentRelease                    `json:"current_release"`
 }
 
 func NewNative(config NativeDependencies) (*NativeHandler, error) {
@@ -298,11 +318,55 @@ func (handler *NativeHandler) status(w http.ResponseWriter, r *http.Request) {
 	} else if result.Runtime.Ready {
 		result.Execution.State = "not_started"
 	}
+	result.CurrentRelease = handler.currentRelease(result.Execution)
 	writeJSON(w, http.StatusOK, result)
 }
 
+func (handler *NativeHandler) currentRelease(execution NativeExecutionStatus) NativeCurrentRelease {
+	result := NativeCurrentRelease{Version: handler.config.CurrentVersion}
+	if receipt := execution.Receipt; receipt != nil && receipt.Result == controlplaneupgrade.ResultApplied &&
+		receipt.TargetVersion == handler.config.CurrentVersion {
+		at := time.Unix(receipt.CompletedAt, 0).UTC()
+		result.Method, result.ChangedAt, result.PreviousVersion = "console_upgrade", &at, receipt.CurrentVersion
+		return result
+	}
+	if handler.config.ReleaseRoot == "" {
+		return result
+	}
+	current, err := os.Lstat(filepath.Join(handler.config.ReleaseRoot, "current"))
+	if err != nil {
+		return result
+	}
+	at := current.ModTime().UTC()
+	result.ChangedAt = &at
+	if _, err := os.Lstat(filepath.Join(handler.config.ReleaseRoot, "previous")); errors.Is(err, os.ErrNotExist) {
+		result.Method = "installed"
+	} else if err == nil {
+		result.Method = "outside_console"
+		result.PreviousVersion = releaseVersion(filepath.Join(handler.config.ReleaseRoot, "previous", "release.manifest.json"))
+	}
+	return result
+}
+
+// releaseVersion is the version a release manifest names, or "" when unreadable.
+func releaseVersion(filename string) string {
+	file, err := os.Open(filename)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	var manifest struct {
+		Version string `json:"version"`
+	}
+	if json.NewDecoder(io.LimitReader(file, 1<<20)).Decode(&manifest) != nil || len(manifest.Version) > 32 {
+		return ""
+	}
+	return manifest.Version
+}
+
 // runLog projects the runner's published run log only when it belongs to the
-// current publication's execution; a stale or foreign log is "unavailable".
+// current publication's execution; a stale or foreign log is "unavailable"
+// and contributes only the service-log tails it captured last.
 func (handler *NativeHandler) runLog(w http.ResponseWriter, r *http.Request) {
 	if _, ok := handler.core.manager(w, r); !ok {
 		return
@@ -323,6 +387,11 @@ func (handler *NativeHandler) runLog(w http.ResponseWriter, r *http.Request) {
 				log.PlanID == state.PlanID && log.Sequence == state.Sequence {
 				result.State, result.RunLog = "available", &log
 			}
+		}
+	}
+	if result.RunLog == nil {
+		if log, err := handler.readRunLog(handler.config.StatusFile + ".runlog.json"); err == nil {
+			result.Programs = log.Programs
 		}
 	}
 	writeJSON(w, http.StatusOK, result)

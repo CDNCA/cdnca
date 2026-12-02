@@ -58,9 +58,10 @@ func NativeFacts(_ context.Context, host *Host) (ControlFacts, error) {
 	if err := json.Unmarshal(manifest, &release); err != nil || release.Version == "" {
 		return ControlFacts{}, errors.New("release manifest is unreadable")
 	}
-	if environment["CONTROL_VERSION"] != release.Version {
-		return ControlFacts{}, errors.New("control.env version differs from the active release")
-	}
+	// The version is the active release's. Native upgrades switch current/
+	// and never rewrite control.env (pinned by runtime-receipt.json), so its
+	// CONTROL_VERSION stays at the installed version; the running control-api
+	// uses its compiled version, not that value.
 	hostname, _ := os.Hostname()
 	domain := ""
 	if origin, err := os.ReadFile(host.Layout.Path(UpgradeConfig + "/api.env")); err == nil {

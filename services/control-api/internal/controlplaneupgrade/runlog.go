@@ -237,6 +237,9 @@ type runLogWriter struct {
 	root string
 	now  func() time.Time
 	log  *RunLog
+	// observe, when set, receives every recorded entry (the local upgrade
+	// command prints them as progress).
+	observe func(RunLogEntry)
 }
 
 func newRunLogWriter(root string, now func() time.Time) *runLogWriter {
@@ -297,6 +300,9 @@ func (writer *runLogWriter) add(entry RunLogEntry) {
 		writer.log.Dropped += excess
 	}
 	writer.persistLocked()
+	if writer.observe != nil {
+		writer.observe(entry)
+	}
 }
 
 func (writer *runLogWriter) setProgram(program RunLogProgram) {

@@ -400,12 +400,12 @@ func TestMaintenanceUpgradeClientMainComposition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{"openMaintenanceUpgradeClient(cfg, trust)", "defer maintenanceUpgradeClient.Close()", "CurrentVersion: controlVersion, ConfiguredVersion: cfg.ControlVersion", "maintenanceUpgradeRuntime.NodeReady = controlUpgradeRuntime.Ready", "maintenanceUpgradeRuntime.ProtocolVersion, err = positiveEnvironmentInt(\"CONTROL_UPGRADE_PROTOCOL_VERSION\")", "MaintenanceUpgradeRuntime:", "openControlPlaneUpgradeRuntimeWithDatabase(cfg, identityService, trust, pool)", "configureMaintenanceUpgradeRuntime(&maintenanceUpgradeRuntime, controlPlaneUpgradeHandler)"} {
+	for _, required := range []string{"openMaintenanceUpgradeClient(cfg, trust)", "defer maintenanceUpgradeClient.Close()", "maintenanceConfig, err := controlPlaneUpgradeEffectiveConfig(cfg)", "CurrentVersion: controlVersion, ConfiguredVersion: maintenanceConfig.ControlVersion", "maintenanceUpgradeRuntime.NodeReady = controlUpgradeRuntime.Ready", "maintenanceUpgradeRuntime.ProtocolVersion, err = positiveEnvironmentInt(\"CONTROL_UPGRADE_PROTOCOL_VERSION\")", "MaintenanceUpgradeRuntime:", "openControlPlaneUpgradeRuntimeWithDatabase(cfg, identityService, trust, pool)", "configureMaintenanceUpgradeRuntime(&maintenanceUpgradeRuntime, controlPlaneUpgradeHandler)"} {
 		if !bytes.Contains(source, []byte(required)) {
 			t.Fatalf("maintenance runtime composition missing %q", required)
 		}
 	}
-	if !strings.Contains(strings.Join(strings.Fields(string(source)), " "), "CurrentVersion: controlVersion, ConfiguredVersion: cfg.ControlVersion, OfflineAfter: cfg.NodePresenceOfflineAfter,") {
+	if !strings.Contains(strings.Join(strings.Fields(string(source)), " "), "CurrentVersion: controlVersion, ConfiguredVersion: maintenanceConfig.ControlVersion, OfflineAfter: cfg.NodePresenceOfflineAfter,") {
 		t.Fatal("maintenance runtime must use the configured node inventory offline threshold")
 	}
 	if !bytes.Contains(source, []byte("policyConfig, err := controlPlaneUpgradeEffectiveConfig(cfg)")) ||

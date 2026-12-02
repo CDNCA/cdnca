@@ -81,6 +81,8 @@ const allowedVisibleLiterals = new Set([
   'set:X-Request-ID:$request_id', 'set:Cache-Control:no-store',
   // stream-parity 批量修改：四层协议名（与 resources 里 proxyV1 等一致，不翻译）
   'Proxy Protocol',
+  // 对象存储源站的输入示例：地域、Endpoint，按原样输入
+  'cn-hangzhou', 's3.example.com',
   // tp-b3c-be 错误页「按文本创建」的预置模板正文：写进错误页资源的用户内容，不是界面文案
   '请求无法完成，请稍后重试。', 'Error', '出错了', '我们正在处理，请稍后再试。',
 ])

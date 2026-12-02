@@ -516,6 +516,13 @@ func (m *Manager) pendingTransaction(ctx context.Context) (Plan, string, bool, e
 // transaction's activation made it healthy, so it closes as failed in the form the control
 // plane accepts for a failed upgrade (plan current version, no previous version); the node's
 // running version reaches the control plane through its own reports.
+//
+// The agent the helper restarts after activating this very transaction also runs the
+// target version, and the plan's agent range (the version that started it) refuses it the
+// same way. When the helper vouches that this transaction's release is active, the upgrade
+// finishes through its normal health gate instead (an upgrade that succeeded was otherwise
+// reported AGENT_REPLACED and rolled back). The result then reports
+// closed with the transaction's own outcome (healthy at the target version, or its rollback).
 func (m *Manager) closeReplacedAtTarget(ctx context.Context, plan Plan) (Result, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -529,6 +536,17 @@ func (m *Manager) closeReplacedAtTarget(ctx context.Context, plan Plan) (Result,
 		value.Plan.Revision != plan.Revision || value.Plan.Action != ActionUpgrade || value.RollbackStarted ||
 		value.InstallerTransactionID == "" || m.config.AgentVersion != value.Plan.TargetVersion {
 		return Result{}, false, err
+	}
+	activated, err := m.activatedByTransaction(ctx, value)
+	if err != nil {
+		return Result{}, false, err
+	}
+	if activated {
+		slog.Info("upgrade resumed: the restarted agent runs this transaction's target version",
+			"event", "upgrade_resumed_at_target", "plan_id", value.Plan.PlanID, "version", m.config.AgentVersion,
+			"installer_transaction_id", value.InstallerTransactionID)
+		result, err := m.run(ctx, value)
+		return result, true, err
 	}
 	slog.Warn("upgrade closed: agent already runs the target version",
 		"event", "upgrade_replaced_at_target_closed", "plan_id", value.Plan.PlanID, "version", m.config.AgentVersion)
@@ -545,6 +563,33 @@ func (m *Manager) closeReplacedAtTarget(ctx context.Context, plan Plan) (Result,
 		return Result{}, false, err
 	}
 	return result, true, nil
+}
+
+// activatedByTransaction reports whether the release the agent runs is value's own
+// activation: an active receipt already journalled for it, or the helper's signed receipt
+// for this installer transaction (same transaction ID, artifact and target version). A
+// helper that holds nothing for it or rolled it back means the node was moved there some
+// other way; a helper still working on it (or unreachable) leaves the outcome uncertain.
+func (m *Manager) activatedByTransaction(ctx context.Context, value *transaction) (bool, error) {
+	now := m.clock.Now().UTC()
+	switch value.Phase {
+	case phaseObserve, phaseRollback:
+		return validateActiveReceipt(value.ActiveReceipt, value, m.config.ReceiptKeys, now) == nil, nil
+	case phaseInstall:
+	default:
+		return false, nil
+	}
+	receipt, err := m.inspectReceipt(ctx, value.InstallerTransactionID)
+	if errors.Is(err, ErrInstallerUnknown) {
+		return false, nil
+	}
+	if err != nil {
+		return false, ErrInstallerUncertain
+	}
+	if validateActiveReceipt(receipt, value, m.config.ReceiptKeys, now) != nil {
+		return false, nil
+	}
+	return true, m.acceptActive(value, receipt)
 }
 
 func (m *Manager) run(ctx context.Context, value *transaction) (Result, error) {
@@ -1197,7 +1242,7 @@ func (m *Manager) rollback(ctx context.Context, value *transaction) (Result, err
 		} else if errors.Is(err, ErrInstallerUnknown) {
 			current, currentErr := m.installer.Current(ctx)
 			if currentErr != nil {
-				return Result{}, ErrInstallerUncertain
+				return m.closeRestoredTargetNeverActive(value)
 			}
 			if validateRollbackReceipt(current, value, m.config.ReceiptKeys, m.clock.Now().UTC()) == nil {
 				return m.finishRolledBack(ctx, value)
@@ -1205,10 +1250,10 @@ func (m *Manager) rollback(ctx context.Context, value *transaction) (Result, err
 			if validateActiveReceipt(current, value, m.config.ReceiptKeys, m.clock.Now().UTC()) == nil {
 				return m.rollbackFailed(value, &current)
 			} else {
-				return Result{}, ErrInstallerUncertain
+				return m.closeRestoredTargetNeverActive(value)
 			}
 		} else {
-			return Result{}, ErrInstallerUncertain
+			return m.closeRestoredTargetNeverActive(value)
 		}
 	}
 	if err := m.beforeActivating(ctx, value.Before.CurrentVersion); err != nil {
@@ -1256,6 +1301,38 @@ func (m *Manager) rollback(ctx context.Context, value *transaction) (Result, err
 		return Result{}, ErrInstallerUncertain
 	}
 	return m.rollbackFailed(value, nil)
+}
+
+// closeRestoredTargetNeverActive ends an explicit rollback whose activation the helper
+// already answered with a signed rolled_back receipt (consumeInstallReceipt journals
+// INSTALLER_ROLLED_BACK only after validateRollbackReceipt) when the helper can no longer
+// vouch for that transaction. The target never became active and the agent still runs the
+// version the rollback started from, so the node never left it: the rollback closes as
+// failed in place. Otherwise the outcome stays uncertain: the helper restored 1.0.38
+// after 1.0.37 failed, then answered every inspect STATE_UNCERTAIN and the plan
+// stayed rolling back.
+func (m *Manager) closeRestoredTargetNeverActive(value *transaction) (Result, error) {
+	if value.Plan.Action != ActionRollback || value.ErrorCode != "INSTALLER_ROLLED_BACK" ||
+		value.ActiveReceipt != (ActivationReceipt{}) || value.Before.CurrentVersion != value.Plan.CurrentVersion ||
+		m.config.AgentVersion != value.Before.CurrentVersion {
+		return Result{}, ErrInstallerUncertain
+	}
+	slog.Warn("rollback closed: the helper restored the running release and cannot vouch for it any more",
+		"event", "rollback_restored_closed", "plan_id", value.Plan.PlanID,
+		"installer_transaction_id", value.InstallerTransactionID, "version", m.config.AgentVersion)
+	result := Result{
+		PlanID: value.Plan.PlanID, Revision: value.Plan.Revision, ExecutionSequence: value.Plan.ExecutionSequence,
+		ReleaseSequence: value.Plan.ReleaseSequence,
+		State:           StateRolledBack, CurrentVersion: value.Before.CurrentVersion,
+		PreviousVersion: value.Plan.TargetVersion, InstallerTransactionID: value.InstallerTransactionID,
+		ErrorCode: value.ErrorCode,
+	}
+	value.Result = result
+	value.Phase = phaseDone
+	if err := m.fs.saveTransaction(value); err != nil {
+		return Result{}, err
+	}
+	return result, errorForCode(value.ErrorCode)
 }
 
 func (m *Manager) succeed(value *transaction) (Result, error) {

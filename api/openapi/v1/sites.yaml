@@ -1890,7 +1890,8 @@ components:
             <bucket>.s3.<region>.amazonaws.com, s3_compatible <bucket>.<endpoint>. A private bucket's access key is
             stored encrypted as an origin authentication credential with the site's signing rule (source position 1),
             published and delivered to the nodes with the write; it is never returned. Errors: 400
-            object_storage_invalid, 400 object_storage_credentials_required (private without a key given now or
+            object_storage_invalid (error.details {field, reason} name the field, e.g. object_storage.bucket, and
+            why: required, invalid, region_mismatch, not_private), 400 object_storage_credentials_required (private without a key given now or
             before), 422 object_storage_endpoint_not_allowed (s3_compatible endpoint outside the installation's origin
             egress policies), 503 object_storage_signing_unavailable (origin authentication runtime off).
           properties:

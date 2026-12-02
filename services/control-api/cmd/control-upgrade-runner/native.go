@@ -26,27 +26,11 @@ type nativeStatusRunner interface {
 
 func runNativeStandalone(ctx context.Context, installationID string, trust *entitlementguard.TrustStore,
 	store *controlplaneupgrade.FileStore) error {
-	protocol, err := integerEnv("CONTROL_UPGRADE_PROTOCOL_VERSION", 1)
-	if err != nil {
-		return err
-	}
-	artifactKeys, err := readNativeArtifactTrust(requiredEnv("CDNCA_NATIVE_UPGRADE_ARTIFACT_TRUST_FILE"), 0)
-	if err != nil {
-		return err
-	}
-	step, err := durationEnv("CONTROL_UPGRADE_STEP_TIMEOUT", 3*time.Minute)
-	if err != nil {
-		return err
-	}
-	health, err := durationEnv("CONTROL_UPGRADE_HEALTH_TIMEOUT", 2*time.Minute)
+	config, err := nativeStandaloneConfig(installationID)
 	if err != nil {
 		return err
 	}
 	poll, err := durationEnv("CONTROL_UPGRADE_POLL_INTERVAL", 5*time.Second)
-	if err != nil {
-		return err
-	}
-	database, err := durationEnv("CDNCA_NATIVE_UPGRADE_DATABASE_TIMEOUT", 30*time.Minute)
 	if err != nil {
 		return err
 	}
@@ -55,9 +39,48 @@ func runNativeStandalone(ctx context.Context, installationID string, trust *enti
 		return err
 	}
 	source := &nativePlanSource{source: httpSource, now: time.Now}
+	config.PlanSourceReady = source.Ready
 	// The native constructor owns runner.lock for its lifetime. This branch must
 	// never also acquire the legacy command-level runner lock.
-	runner, err := controlplaneupgrade.NewNativeStandaloneRunner(controlplaneupgrade.NativeStandaloneConfig{
+	runner, err := controlplaneupgrade.NewNativeStandaloneRunner(config, trust, store, time.Now)
+	if err != nil {
+		return err
+	}
+	defer runner.Close()
+	logNativeStartup(ctx, runner, slog.Default())
+	verify := newNativePlanVerifier(ctx, trust, installationID, config.ProtocolVersion, store, runner, time.Now, slog.Default())
+	return runNativeWithStatus(ctx, runner, requiredEnv("CDNCA_NATIVE_UPGRADE_STATUS_FILE"),
+		5*time.Second, func(runCtx context.Context) error {
+			return runPlanLoop(runCtx, source, lkg, initial, runner, verify, poll,
+				strings.EqualFold(requiredEnv("CONTROL_UPGRADE_ONESHOT"), "true"), slog.Default())
+		})
+}
+
+// nativeStandaloneConfig reads the runner environment shared by the service
+// and the local-upgrade command (everything except the plan source).
+func nativeStandaloneConfig(installationID string) (controlplaneupgrade.NativeStandaloneConfig, error) {
+	var config controlplaneupgrade.NativeStandaloneConfig
+	protocol, err := integerEnv("CONTROL_UPGRADE_PROTOCOL_VERSION", 1)
+	if err != nil {
+		return config, err
+	}
+	artifactKeys, err := readNativeArtifactTrust(requiredEnv("CDNCA_NATIVE_UPGRADE_ARTIFACT_TRUST_FILE"), 0)
+	if err != nil {
+		return config, err
+	}
+	step, err := durationEnv("CONTROL_UPGRADE_STEP_TIMEOUT", 3*time.Minute)
+	if err != nil {
+		return config, err
+	}
+	health, err := durationEnv("CONTROL_UPGRADE_HEALTH_TIMEOUT", 2*time.Minute)
+	if err != nil {
+		return config, err
+	}
+	database, err := durationEnv("CDNCA_NATIVE_UPGRADE_DATABASE_TIMEOUT", 30*time.Minute)
+	if err != nil {
+		return config, err
+	}
+	return controlplaneupgrade.NativeStandaloneConfig{
 		InstallationID: installationID, ProtocolVersion: protocol, ReleaseRoot: requiredEnv("CONTROL_UPGRADE_RELEASE_ROOT"),
 		LockPath:           requiredEnv("CDNCA_NATIVE_UPGRADE_RELEASE_LOCK_FILE"),
 		SourceGitDirectory: requiredEnv("CDNCA_NATIVE_UPGRADE_SOURCE_GIT_DIR"),
@@ -71,19 +94,7 @@ func runNativeStandalone(ctx context.Context, installationID string, trust *enti
 		MaintenanceFile:  requiredEnv("CDNCA_NATIVE_UPGRADE_MAINTENANCE_FILE"),
 		PollInterval:     time.Second, StepTimeout: step, HealthTimeout: health,
 		DatabaseToolsDirectory: requiredEnv("CDNCA_NATIVE_UPGRADE_DATABASE_TOOLS_DIR"), DatabaseTimeout: database,
-		PlanSourceReady: source.Ready,
-	}, trust, store, time.Now)
-	if err != nil {
-		return err
-	}
-	defer runner.Close()
-	logNativeStartup(ctx, runner, slog.Default())
-	verify := newNativePlanVerifier(ctx, trust, installationID, protocol, store, runner, time.Now, slog.Default())
-	return runNativeWithStatus(ctx, runner, requiredEnv("CDNCA_NATIVE_UPGRADE_STATUS_FILE"),
-		5*time.Second, func(runCtx context.Context) error {
-			return runPlanLoop(runCtx, source, lkg, initial, runner, verify, poll,
-				strings.EqualFold(requiredEnv("CONTROL_UPGRADE_ONESHOT"), "true"), slog.Default())
-		})
+	}, nil
 }
 
 // nativeProbeTimeout bounds the live checks (systemctl, HTTP) of one Probe.

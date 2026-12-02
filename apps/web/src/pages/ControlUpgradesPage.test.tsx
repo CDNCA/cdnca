@@ -234,8 +234,15 @@ describe('ControlUpgradesPage', () => {
       if (condition === 'denied') expect(summary).toHaveTextContent('当前授权状态不允许升级')
       else expect(summary).not.toHaveTextContent(/授权状态|满足升级资格|签名计划服务|执行器|配置版本与运行版本不一致/)
       expect(summary).not.toHaveTextContent(/满足升级资格|签名计划服务|执行器|配置版本与运行版本不一致/)
-      expect(summary.querySelector('.maintenance-current-status')).toBeNull()
-      expect(within(summary).queryByText('当前已经是最新版本')).not.toBeInTheDocument()
+      // upgrade-ui #1：运行版本就是新鲜候选的版本时直接显示已是最新，不再显示「状态未确认，暂不可升级」。
+      if (condition === 'expired' || condition === 'denied') {
+        expect(summary.querySelector('.maintenance-current-status')).toBeNull()
+        expect(within(summary).queryByText('当前已经是最新版本')).not.toBeInTheDocument()
+      } else {
+        expect(summary.querySelector('.maintenance-current-status')).not.toBeNull()
+        expect(within(summary).getByText('当前已经是最新版本')).toBeInTheDocument()
+        expect(summary).not.toHaveTextContent('状态未确认，暂不可升级')
+      }
       if (condition === 'unknown') expect(summary).not.toHaveTextContent('future_reason')
       await userEvent.click(within(summary).getByRole('button', { name: '版本详情' }))
       const details = await findDialog('版本详情')
@@ -246,7 +253,7 @@ describe('ControlUpgradesPage', () => {
 
   // Problem 47: unconfirmed runner, runner up but refusing upgrades, ready runner.
   it.each([
-    ['unconfirmed', { ready: false, reason: 'control_upgrade_runner_unconfirmed' }, '状态未确认，暂不可升级'],
+    ['unconfirmed', { ready: false, reason: 'control_upgrade_runner_unconfirmed' }, '当前已经是最新版本'],
     ['unavailable', { ready: false, reason: 'control_upgrade_current_release_unverified' }, '当前版本文件与签名清单不一致，升级执行器已暂停执行升级'],
     ['ready', { ready: true, reason: 'ready' }, '当前已经是最新版本'],
   ] as const)('tells the %s control upgrade runner state apart on the summary card', async (condition, runtime, label) => {
@@ -323,7 +330,7 @@ describe('ControlUpgradesPage', () => {
     const user = userEvent.setup()
     renderWithProviders(<ControlUpgradesPage />, ['/sys/op'])
     const summary = screen.getByRole('heading', { name: '主控升级' }).closest('section')!
-    await within(summary).findByText(condition === 'ready' ? '当前已经是最新版本' : condition === 'unavailable' ? label : '状态未确认，暂不可升级')
+    await within(summary).findByText(condition === 'unavailable' ? label : '当前已经是最新版本')
     await user.click(within(summary).getByRole('button', { name: '查看日志' }))
     const dialog = await findDialog('主控升级日志')
     const expectStatus = () => {
@@ -1985,5 +1992,69 @@ describe('ControlUpgradesPage same-version re-release', () => {
     const older = screen.getByText(nodes[2].name).closest('tr')!
     expect(within(older).getByText('不需要升级')).toBeInTheDocument()
     expect(older).toHaveTextContent('该节点手工升级到最新构建一次后，即可在这里更新同版本的新构建。')
+  })
+})
+
+// upgrade-ui：主控升级卡片的三个现场问题（126 热更 1.0.38 后）。
+describe('ControlUpgradesPage master upgrade card (upgrade-ui)', () => {
+  const upToDate = () => {
+    const data = maintenanceStatus()
+    data.control.candidate = { ...data.control.candidate, state: 'up_to_date', reason: 'same_version', version: '3.4.0' }
+    data.control.runtime = { ready: true, reason: 'ready' }
+    return data
+  }
+
+  // #3：没有控制台升级计划时，日志写出最近一次版本变化与最近采集的服务日志。
+  it('explains the latest version change and the last service logs without a console upgrade run', async () => {
+    authenticate(['control.upgrades.read', 'control.upgrades.manage'])
+    const data = upToDate()
+    vi.spyOn(nativeControlUpgradesApi, 'status').mockImplementation(async () => ({ ...nativeStatusFixture(),
+      current_release: { version: '3.4.0', method: 'outside_console' as const, changed_at: '2026-12-02T19:45:00Z', previous_version: '3.3.0' } }))
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = new URL(String(input), 'https://test.invalid')
+      if (url.pathname === '/v1/admin/control-upgrade-plan/run-log') {
+        return Promise.resolve(json({ schema: 'cdnca.native-control-upgrade-runlog/v1', observed_at: new Date().toISOString(), state: 'unavailable', run_log: null,
+          programs: [{ unit: 'cdnca-control-api.service', captured_at: 1780000000, trigger: 'run_completed', lines: ['control-api started'] }] }))
+      }
+      return Promise.resolve(json(url.pathname.endsWith('/maintenance-upgrade-status') ? { data } : listResponse()))
+    })
+    const user = userEvent.setup()
+    renderWithProviders(<ControlUpgradesPage />, ['/sys/op'])
+    const summary = screen.getByRole('heading', { name: '主控升级' }).closest('section')!
+    await within(summary).findByText('当前已经是最新版本')
+    await user.click(within(summary).getByRole('button', { name: '查看日志' }))
+    const dialog = await findDialog('主控升级日志')
+    await waitFor(() => expect(dialog).toHaveTextContent(/最近一次版本变化：当前版本 3\.4\.0；启用时间 .+；方式：在主控上升级（install-control.sh upgrade）；上一版本 3\.3\.0/))
+    expect((within(dialog).getByLabelText('日志内容 脚本日志') as HTMLTextAreaElement).value).toContain('主控升级在主控上执行 install-control.sh upgrade --package')
+    await user.click(within(dialog).getByRole('tab', { name: '程序日志' }))
+    expect((within(dialog).getByLabelText('日志内容 程序日志') as HTMLTextAreaElement).value).toContain('control-api started')
+    expect(dialog).toHaveTextContent('以下为最近一次采集的服务日志。')
+  })
+
+  // #2：升级执行中服务重启导致的读取失败显示「升级中，服务重启中」，不弹错误；业务错误照常显示。
+  it.each([
+    ['restart while upgrading', true, 502, '升级中，服务重启中'],
+    ['business error while upgrading', true, 403, '无权读取维护升级状态'],
+    ['restart-like failure without an upgrade', false, 502, '升级状态读取失败，请刷新重试。'],
+  ] as const)('shows a %s on the card', async (_name, upgrading, failure, label) => {
+    authenticate(['control.upgrades.read', 'control.upgrades.manage', 'nodes.read'])
+    const publication = { ...nativePublicationFixture(), published_at: Math.floor(Date.now() / 1000) - 60 }
+    vi.spyOn(nativeControlUpgradesApi, 'status').mockImplementation(async () => upgrading
+      ? { ...nativeStatusFixture(), publication_revision: 1, publication,
+        execution: { state: 'running' as const, phase: 'activated' as const, receipt: null }, current_release: { version: '1.0.0' } }
+      : nativeStatusFixture())
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = new URL(String(input), 'https://test.invalid')
+      if (url.pathname.endsWith('/maintenance-upgrade-status')) return Promise.resolve(json({ error: { code: 'unavailable', message: 'x' } }, failure))
+      if (url.pathname === '/v1/nodes') return Promise.resolve(json({ error: { code: 'unavailable', message: 'x' } }, 503))
+      return Promise.resolve(json(listResponse()))
+    })
+    renderWithProviders(<ControlUpgradesPage />, ['/sys/op'])
+    const summary = screen.getByRole('heading', { name: '主控升级' }).closest('section')!
+    expect(await within(summary).findByText(label)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getAllByText('节点版本读取失败，请稍后重试。').length).toBeGreaterThan(0))
+    // The restart's failed reads open no error dialog; without an upgrade they still do.
+    if (upgrading) expect(screen.queryAllByRole('dialog')).toHaveLength(0)
+    else await waitFor(() => expect(screen.queryAllByRole('dialog').length).toBeGreaterThan(0))
   })
 })

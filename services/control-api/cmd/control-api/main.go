@@ -910,6 +910,7 @@ func clearSensitiveBytes(value []byte) {
 }
 
 func runServer() error {
+	healReleaseDirectoryModes()
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -2857,8 +2858,15 @@ func runServer() error {
 		return runtimeStageError{stage: "initialize maintenance upgrade candidate client", err: err}
 	}
 	defer maintenanceUpgradeClient.Close()
+	// Native upgrades switch immutable releases and leave control.env's
+	// CONTROL_VERSION at the installed version, so there the configured version
+	// that must match the running one is the effective (compiled) version.
+	maintenanceConfig, err := controlPlaneUpgradeEffectiveConfig(cfg)
+	if err != nil {
+		return runtimeStageError{stage: "initialize maintenance upgrade runtime", err: err}
+	}
 	maintenanceUpgradeRuntime := controlupgrade.MaintenanceRuntime{
-		CurrentVersion: controlVersion, ConfiguredVersion: cfg.ControlVersion,
+		CurrentVersion: controlVersion, ConfiguredVersion: maintenanceConfig.ControlVersion,
 		OfflineAfter: cfg.NodePresenceOfflineAfter,
 	}
 	configureMaintenanceUpgradeRuntime(&maintenanceUpgradeRuntime, controlPlaneUpgradeHandler)
@@ -2933,7 +2941,9 @@ func runServer() error {
 			site.NewStoreWithClock(pool, time.Now, nil), nil, slog.Default()))
 	}
 	// cdncaCE: daily anonymous installation report to the official service (COMMUNITY_REPORT_URL=off opts out).
-	communityReports, err := newCommunityReporter(pool, cfg.ControlVersion)
+	// It reports the running build: control.env CONTROL_VERSION stays at the installed version after
+	// install-control.sh upgrade.
+	communityReports, err := newCommunityReporter(pool, nodeDownloadsVersion)
 	if err != nil {
 		return runtimeStageError{stage: "initialize community installation report", err: err}
 	}

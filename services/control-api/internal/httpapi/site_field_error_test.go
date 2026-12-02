@@ -35,3 +35,38 @@ func TestWriteSiteErrorNamesTheRefusedField(t *testing.T) {
 		t.Fatalf("body = %s", recorder.Body.String())
 	}
 }
+
+// An object storage refusal names the field and why (126 PATCH answered a
+// bare object_storage_invalid when the 对象存储 card was picked).
+func TestWriteSiteErrorNamesTheObjectStorageField(t *testing.T) {
+	for _, test := range []struct {
+		err           error
+		field, reason string
+	}{
+		{&site.ObjectStorageFieldError{Field: "object_storage.bucket", Reason: "required"}, "object_storage.bucket", "required"},
+		{fmt.Errorf("update: %w", &site.ObjectStorageFieldError{Field: "object_storage.endpoint", Reason: "invalid"}), "object_storage.endpoint", "invalid"},
+		{site.ErrObjectStorageInvalid, "", ""},
+	} {
+		recorder := httptest.NewRecorder()
+		(&Server{}).writeSiteError(recorder, httptest.NewRequest(http.MethodPatch, "/v1/sites/x", nil), test.err)
+		var body struct {
+			Error struct {
+				Code    string `json:"code"`
+				Details *struct {
+					Field  string `json:"field"`
+					Reason string `json:"reason"`
+				} `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if recorder.Code != http.StatusBadRequest || body.Error.Code != "object_storage_invalid" {
+			t.Fatalf("%v: %d %s", test.err, recorder.Code, recorder.Body.String())
+		}
+		if test.field == "" && body.Error.Details != nil ||
+			test.field != "" && (body.Error.Details == nil || body.Error.Details.Field != test.field || body.Error.Details.Reason != test.reason) {
+			t.Fatalf("%v: %s", test.err, recorder.Body.String())
+		}
+	}
+}

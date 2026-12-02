@@ -8,6 +8,7 @@ import type { SiteOriginPool } from '../../api/sites'
 import { runtimeFeaturesQueryKey } from '../../components/useRuntimeFeatures'
 import i18n from '../../i18n'
 import BalanceKeyFields from './BalanceKeyFields'
+import { objectStorageProblems } from './objectStorageProblems'
 import OriginSettingsTab, { type OriginSettingsTabProps } from './OriginSettingsTab'
 
 function pool(changes: Partial<SiteOriginPool> = {}): SiteOriginPool {
@@ -266,5 +267,24 @@ describe('BalanceKeyFields', () => {
     rerender(<BalanceKeyFields pool={pool({ balance_method: 'sticky', sticky: { source: 'cookie', name: 'sid' } })} onChange={onChange} />)
     fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'route' } })
     expect(lastPool(onChange).sticky).toEqual({ source: 'cookie', name: 'route' })
+  })
+})
+
+// FL1: the checks a bucket draft passes before it is sent (mirror of the server's).
+describe('objectStorageProblems', () => {
+  const base = { provider: 'aliyun_oss' as const, region: 'cn-hangzhou', bucket: 'assets', private: false }
+  it.each([
+    [{}, []],
+    [{ region: '', bucket: '' }, ['region required', 'bucket required']],
+    [{ bucket: 'with.dot' }, ['bucket invalid']],
+    [{ region: 'CN-Hangzhou' }, []],
+    [{ provider: 's3_compatible' as const }, ['endpoint required']],
+    [{ provider: 's3_compatible' as const, endpoint: 'https://s3.example.com' }, ['endpoint invalid']],
+    [{ provider: 's3_compatible' as const, endpoint: 's3.example.com' }, []],
+    [{ private: true }, ['access_key_id required', 'secret_access_key required']],
+    [{ private: true, credential_set: true }, []],
+    [{ private: true, credential_set: true, access_key_id: 'AKID' }, ['secret_access_key required']],
+  ])('%o → %o', (changes, want) => {
+    expect(objectStorageProblems({ ...base, ...changes }).map((problem) => `${problem.field} ${problem.reason}`)).toEqual(want)
   })
 })

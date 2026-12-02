@@ -1948,6 +1948,13 @@ func terminalRolloutStatus(state string) bool {
 func validRolloutStatusSemantics(plan RolloutPlan, command RolloutNodeCommand,
 	payload rolloutStatusPayload, previousState string, previousPayload rolloutStatusPayload,
 	rollbackTriggerError string) bool {
+	if command.Action == "rollback" {
+		// A rollback command runs from the plan's target back to its current version
+		// (validRolloutCommand signs it so) and the agent reports its tuple in that
+		// direction. Judged against the forward plan, every terminal rollback status was
+		// refused and such a plan could never leave rolling_back.
+		plan.CurrentVersion, plan.TargetVersion = plan.TargetVersion, plan.CurrentVersion
+	}
 	if previousState == "installing" || previousState == "rolling_back" || previousState == "uncertain" {
 		if previousPayload.InstallerTransactionID == "" ||
 			payload.InstallerTransactionID != previousPayload.InstallerTransactionID {

@@ -1089,9 +1089,14 @@ func receiptFactsMatch(left, right protocol.Receipt) bool {
 func (service *Service) recoverRolledBackCurrentLocked(record JournalRecord, facts InstalledFacts) (protocol.Receipt, bool) {
 	// An explicit rollback follows an accepted target, so packaging's accepted
 	// manifest is the target's. An automatic rollback (the target never became
-	// active) never published it: the accepted sequence stays below the target.
+	// active) never published it: the accepted sequence stays below the target. An
+	// explicit rollback's (action rollback) target is an older release: restoring the
+	// previous one keeps its accepted manifest, above the target (a restored release otherwise
+	// answered STATE_UNCERTAIN to every Current and inspect).
 	acceptedConsistent := facts.AcceptedSequence == record.ReleaseSequence ||
-		record.ActiveReceipt == nil && facts.AcceptedSequence < record.ReleaseSequence
+		record.ActiveReceipt == nil && facts.AcceptedSequence < record.ReleaseSequence ||
+		record.ActiveReceipt == nil && record.Action == protocol.ActionRollback &&
+			facts.AcceptedSequence == record.PreviousPhysicalReleaseSequence
 	if record.Phase != JournalRolledBack || record.PreviousReceipt == nil || record.RollbackReceipt == nil ||
 		!service.persistedReceiptUsable(*record.RollbackReceipt) || !acceptedConsistent ||
 		!installedPreviousMatches(record, facts) {

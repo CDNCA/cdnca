@@ -15,6 +15,7 @@ import (
 	"github.com/cdnca/cdnca/services/control-api/internal/controlupgrade"
 	"github.com/cdnca/cdnca/services/control-api/internal/entitlementguard"
 	"github.com/cdnca/cdnca/services/control-api/internal/identity"
+	"github.com/cdnca/cdnca/services/control-api/internal/nativebackup"
 	"github.com/google/uuid"
 )
 
@@ -148,8 +149,8 @@ func openControlPlaneUpgradeRuntimeWithDatabase(cfg config.Config, identityServi
 	return controlplaneupgradehttp.NewNative(controlplaneupgradehttp.NativeDependencies{
 		AuthenticateSession: authenticate, Repository: repository, Trust: trust,
 		InstallationID: cfg.ControlInstallationID, CurrentVersion: effective.ControlVersion, ProtocolVersion: protocol,
-		StatusFile: native.StatusFile, StateFile: native.StateFile, MaintenanceFile: native.MaintenanceFile, Now: time.Now,
-		License: license,
+		StatusFile: native.StatusFile, StateFile: native.StateFile, MaintenanceFile: native.MaintenanceFile,
+		ReleaseRoot: nativebackup.NativeRoot, Now: time.Now, License: license,
 	})
 }
 

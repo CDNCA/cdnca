@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next'
 
 import { ApiError } from '../../api/auth'
 import { localizedUnknownApiError } from '../../i18n/apiError'
+import { objectStorageProblemText, objectStorageRefusal } from './objectStorageProblems'
 
 /** The localized reason a site write was refused (site edit page and the quick HTTPS switch). */
 export function siteEditErrorMessage(error: ApiError, t: TFunction<['sites', 'siteTLS']>): string {
@@ -21,6 +22,12 @@ export function siteEditErrorMessage(error: ApiError, t: TFunction<['sites', 'si
         }))
       }
       return localizedUnknownApiError(error, t('edit.errors.request_failed'))
+    case 'object_storage_invalid':
+    case 'object_storage_credentials_required': {
+      // FL1: the bucket field to fix and why (error.details).
+      const refusal = objectStorageRefusal(error)
+      return localizedUnknownApiError(error, refusal ? objectStorageProblemText(refusal) : t('edit.errors.request_failed'))
+    }
     default:
       return localizedUnknownApiError(error, t('edit.errors.request_failed'))
   }

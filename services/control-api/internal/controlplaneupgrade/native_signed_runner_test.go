@@ -232,7 +232,12 @@ func TestNativeSignedRunnerWithoutGit(t *testing.T) {
 
 func newNativeSignedFixture(t *testing.T) *nativeFixture {
 	t.Helper()
-	fixture := newNativeFixture(t)
+	return newNativeSignedFixtureWith(t, nil)
+}
+
+func newNativeSignedFixtureWith(t *testing.T, mutate func(index int, files map[string][]byte)) *nativeFixture {
+	t.Helper()
+	fixture := newNativeFixtureWith(t, mutate)
 	config, trust, store, now := fixture.runner.executor.config, fixture.runner.runner.trust, fixture.runner.runner.store, fixture.runner.runner.now
 	if err := fixture.runner.Close(); err != nil {
 		t.Fatal(err)

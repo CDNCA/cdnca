@@ -712,11 +712,18 @@ type siteFieldErrorDetails struct {
 
 func (s *Server) writeSiteError(w http.ResponseWriter, r *http.Request, err error) {
 	var fieldErr *site.FieldError
+	var storageErr *site.ObjectStorageFieldError
 	switch {
 	case errors.As(err, &fieldErr):
 		writeJSONStatus(w, http.StatusBadRequest, errorEnvelope{Error: apiError{
 			Code: "validation_error", Message: "site field " + fieldErr.Field + " is invalid: " + fieldErr.Reason,
 			RequestID: requestID(r.Context()), Details: siteFieldErrorDetails{Field: fieldErr.Field, Reason: fieldErr.Reason},
+		}})
+	case errors.As(err, &storageErr):
+		// object_storage_invalid naming the bucket field and why (FL1)
+		writeJSONStatus(w, http.StatusBadRequest, errorEnvelope{Error: apiError{
+			Code: "object_storage_invalid", Message: "object storage field " + storageErr.Field + " is " + storageErr.Reason,
+			RequestID: requestID(r.Context()), Details: siteFieldErrorDetails{Field: storageErr.Field, Reason: storageErr.Reason},
 		}})
 	case errors.Is(err, marketmanaged.ErrManaged):
 		s.writeAPIError(w, r, http.StatusConflict, "market_managed",

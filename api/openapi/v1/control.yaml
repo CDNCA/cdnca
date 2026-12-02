@@ -4489,6 +4489,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
         '422':
           description: provider_credentials_rejected or provider_credentials_invalid.
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}

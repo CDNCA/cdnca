@@ -169,7 +169,7 @@ export function masterRunLogLines(log: NativeUpgradeRunLog, language: string): s
 }
 
 // The services' journal tails captured by the runner, one block per unit.
-export function masterProgramLogLines(log: NativeUpgradeRunLog, language: string): string[] {
+export function masterProgramLogLines(log: Pick<NativeUpgradeRunLog, 'programs'>, language: string): string[] {
   const lines: string[] = []
   for (const program of log.programs) {
     if (lines.length > 0) lines.push('')
