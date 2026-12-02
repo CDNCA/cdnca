@@ -234,6 +234,9 @@ func (overlay *publicationOverlay) compileSiteRuntimeV2(
 	if err := requireServerTimingCapability(ctx, tx, scopeID, &inputs.Document); err != nil {
 		return fail(err)
 	}
+	if err := requireContentBlockCapability(ctx, tx, scopeID, &inputs.Document); err != nil {
+		return fail(err)
+	}
 	// RUM follows the current rows too (a node without the
 	// capability is refused).
 	if err := requireRUMCapability(ctx, tx, scopeID, &inputs.Document); err != nil {

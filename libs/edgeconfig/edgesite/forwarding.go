@@ -178,6 +178,9 @@ func validateSiteForwarding(site Site) error {
 			}
 		}
 	}
+	if err := validateSiteGRPC(site); err != nil {
+		return err
+	}
 	if origin.HTTPSPoolID != "" {
 		var pool *Pool
 		for index := range origin.Pools {

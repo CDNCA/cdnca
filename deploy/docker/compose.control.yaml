@@ -1,0 +1,31 @@
+# CDNCA 社区版主控（Docker 安装）。先 docker load 镜像包，再在本文件所在目录执行 docker compose -f compose.control.yaml up -d。
+# ./secrets/admin_password：首个管理员密码（一行）。
+# 安装进度：docker exec cdnca-control journalctl -fu cdnca-docker-firstboot
+services:
+  control:
+    image: cdnca/control:${CDNCA_VERSION:?set CDNCA_VERSION, e.g. 1.0.35}-ce
+    container_name: cdnca-control
+    privileged: true
+    cgroup: private
+    network_mode: host
+    stop_signal: SIGRTMIN+3
+    stop_grace_period: 2m
+    restart: unless-stopped
+    tmpfs:
+      - /run
+      - /run/lock
+    environment:
+      CDNCA_MASTER_HOST: console.example.com
+      CDNCA_CERTIFICATE_EMAIL: ops@example.com
+      CDNCA_ADMIN_USERNAME: admin
+      # CDNCA_MASTER_PORT: "443"
+      # CDNCA_GATEWAY_PORTS: "21443,21444"
+      # CDNCA_LANG: zh
+      # 发布站默认 https://www.cdnca.com/downloads/ce（自建发布站时改这里）
+      # CDNCA_RELEASE_SERVER: https://www.cdnca.com/downloads/ce
+      # CDNCA_INSTALL_ARGS: "--public-cert-file /etc/cdnca-docker/secrets/cert.pem --public-key-file /etc/cdnca-docker/secrets/key.pem"
+    volumes:
+      - cdnca-control:/var/lib/cdnca-docker
+      - ./secrets:/etc/cdnca-docker/secrets:ro
+volumes:
+  cdnca-control:

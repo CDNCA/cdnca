@@ -12,9 +12,15 @@ import (
 func storageMetrics(runtime *dynroute.Runtime) func() *nodemonitoring.StorageMetrics {
 	return func() *nodemonitoring.StorageMetrics {
 		status := runtime.StorageStatus()
-		return &nodemonitoring.StorageMetrics{CacheDirectory: status.CacheDirectory, CacheMaxBytes: uint64(max(status.CacheMaxBytes, 0)),
+		metrics := &nodemonitoring.StorageMetrics{CacheDirectory: status.CacheDirectory, CacheMaxBytes: uint64(max(status.CacheMaxBytes, 0)),
 			LogDirectory: status.LogDirectory, State: status.State, Reason: status.Reason,
 			RequestedLogDirectory: status.RequestedLogDirectory}
+		for _, directory := range status.CacheDirectories {
+			metrics.CacheDirectories = append(metrics.CacheDirectories, nodemonitoring.CacheDirectoryMetrics{Path: directory.Path,
+				UsedBytes: uint64(max(directory.UsedBytes, 0)), MaxBytes: uint64(max(directory.MaxBytes, 0)),
+				TotalBytes: uint64(max(directory.TotalBytes, 0)), State: directory.State, Reason: directory.Reason})
+		}
+		return metrics
 	}
 }
 

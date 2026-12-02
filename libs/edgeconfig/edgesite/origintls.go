@@ -144,7 +144,7 @@ func (pool Pool) TLSName(endpoint Endpoint, visitorHost string) string {
 func (pool *Pool) ExpandSNIModes() {
 	for index := range pool.Endpoints {
 		endpoint := &pool.Endpoints[index]
-		if endpoint.Scheme != "https" || endpoint.SNIMode != "" {
+		if !endpoint.TLSScheme() || endpoint.SNIMode != "" {
 			continue
 		}
 		switch host := pool.RequestHost; {
@@ -182,6 +182,9 @@ func requestHostName(value string) string {
 //	https|<sni>|<trust anchor>|<auth identity>
 //	http||-|<auth identity>
 //
+// grpcs / grpc endpoints start with their own scheme: a gRPC
+// connection (HTTP/2, grpc_pass) is never reused for proxy_pass or back.
+//
 // Trust anchor: two pools that trust different CAs never share a
 // connection verified under one of them (PoC section 3). Auth identity: the
 // origin auth secret (id@revision) signing requests on that pool, "-" for
@@ -195,8 +198,11 @@ func KeepaliveKey(endpoint Endpoint, auth *OriginAuth) string {
 	if auth != nil {
 		identity = fmt.Sprintf("%s@%d", auth.Secret.ID, auth.Secret.Revision)
 	}
-	if endpoint.Scheme == "https" {
-		return "https|" + endpoint.SNI + "|" + endpoint.TrustAnchor + "|" + identity
+	if endpoint.TLSScheme() {
+		return endpoint.Scheme + "|" + endpoint.SNI + "|" + endpoint.TrustAnchor + "|" + identity
+	}
+	if endpoint.Scheme == "grpc" {
+		return "grpc||-|" + identity
 	}
 	return "http||-|" + identity
 }

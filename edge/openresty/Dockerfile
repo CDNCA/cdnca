@@ -108,6 +108,8 @@ COPY --chmod=0444 edge/openresty/dynroute/cdnca_webp.lua /usr/local/share/cdnca/
 COPY --chmod=0444 edge/openresty/dynroute/cdnca_rum.lua /usr/local/share/cdnca/dynroute/cdnca_rum.lua
 COPY --chmod=0444 edge/openresty/dynroute/cdnca_rewrite.lua /usr/local/share/cdnca/dynroute/cdnca_rewrite.lua
 COPY --chmod=0444 edge/openresty/dynroute/cdnca_webp_codec.lua /usr/local/share/cdnca/dynroute/cdnca_webp_codec.lua
+COPY --chmod=0444 edge/openresty/dynroute/cdnca_content_block.lua /usr/local/share/cdnca/dynroute/cdnca_content_block.lua
+COPY --chmod=0444 edge/openresty/dynroute/cdnca_peer.lua /usr/local/share/cdnca/dynroute/cdnca_peer.lua
 COPY --chmod=0444 edge/openresty/sched302/cdnca_sched302.lua /usr/local/share/cdnca/sched302/cdnca_sched302.lua
 
 RUN set -eu; \
@@ -121,11 +123,11 @@ RUN set -eu; \
 		echo '77a3b4fca1ccb88a275a56cab6e0a666001cc23d70aecaebf0a2088635d1a009  /usr/local/share/cdnca/dynroute/cdnca_site.lua' | sha256sum -c -; \
 		echo '92e59b1f7abe2fa3dba6f180e890ec12164f60c36ac9e20783817dd23343e0bb  /usr/local/share/cdnca/dynroute/cdnca_site_admin.lua' | sha256sum -c -; \
 		echo '66bc1559487b74f24cc5219df766ed46987e19785feb9b6cb4eeb8a8250c686f  /usr/local/share/cdnca/dynroute/cdnca_tls.lua' | sha256sum -c -; \
-		echo '95b2185b927cdf68e8d83287080d678fafb93f90509899d1276827078684fe58  /usr/local/share/cdnca/dynroute/cdnca_origin.lua' | sha256sum -c -; \
+		echo '00677291ed42993835677b9cacbfa1c3c78e152def7c530cb1473d0cac3c0556  /usr/local/share/cdnca/dynroute/cdnca_origin.lua' | sha256sum -c -; \
 		echo '5d6fe879994fc08f7348e68e71365694856bdcd060b68ea92653bd7c0380faaf  /usr/local/share/cdnca/security/cc.lua' | sha256sum -c -; \
 		echo '3df863a8177361103a0deb58cc1a8291f636f5a85c9d4d47f5613dde4f7171f8  /usr/local/share/cdnca/dynroute/cdnca_originauth.lua' | sha256sum -c -; \
-		echo 'bc97c630cf2dab304e8af431bb7c4aebe3f0da78e0d446ef071603a28101e72a  /usr/local/share/cdnca/dynroute/cdnca_origintls.lua' | sha256sum -c -; \
-		echo '728800e18c96655628548037ac827e9fa93c383c2f5ab69e4035436a5998b639  /usr/local/share/cdnca/dynroute/cdnca_cache.lua' | sha256sum -c -; \
+		echo '37fd7aa7e95868c424ddd4843e57696bb2e4a04227b50facc3042f9a5d555f45  /usr/local/share/cdnca/dynroute/cdnca_origintls.lua' | sha256sum -c -; \
+		echo 'bff7a2f9dab7620d4ad1ee44ed9cb3a26ba77c496f290f498f5a6372e1a93aae  /usr/local/share/cdnca/dynroute/cdnca_cache.lua' | sha256sum -c -; \
 		echo '8072e2879a14aa7f908d9e032a8bfadef08b998519e75d4d49960465e2204bb8  /usr/local/share/cdnca/dynroute/cdnca_security.lua' | sha256sum -c -; \
 		echo '8526a9029ec4f0438dd4823cb1ac427ec6c5155d2a73927ec38e902522de0d91  /usr/local/share/cdnca/dynroute/cdnca_managed_waf.lua' | sha256sum -c -; \
 		echo '30514f7b4f896d696c48248db0e3674c1c99d0d7ce167b4eb9d92ae8dcfb9afc  /usr/local/share/cdnca/dynroute/cdnca_rule_plan.lua' | sha256sum -c -; \
@@ -149,13 +151,15 @@ RUN set -eu; \
 		echo '2eca890fb7c2845541cba744cf76b9a2ad880068e3e2f1961377f32ffaa19dad  /opt/cdnca/l4geo/cdnca_l4_geo.lua' | sha256sum -c -; \
 		echo 'a50bfda12abcfac7906c405bd8d7eaf81010c29c840ddce2a4459ce453cebe83  /usr/local/share/cdnca/security/cdnca_iplib.lua' | sha256sum -c -; \
 		echo 'a50bfda12abcfac7906c405bd8d7eaf81010c29c840ddce2a4459ce453cebe83  /opt/cdnca/l4geo/cdnca_iplib.lua' | sha256sum -c -; \
-		echo 'a7002f699f349a3807adadcc1bef6e64235e4700e56eee5fdd6888a7601619b5  /usr/local/share/cdnca/dynroute/cdnca_dynroute.lua' | sha256sum -c -; \
+		echo '77d3b8df9b688cbcce872a86d5dcd6df0accdbc9bb6fdc9efd363f5e1a349f17  /usr/local/share/cdnca/dynroute/cdnca_dynroute.lua' | sha256sum -c -; \
 		echo '1e9ff22748e05660ca4dc01f2340315c16f965357b880940a1504dd1bcfe9616  /usr/local/share/cdnca/dynroute/cdnca_telemetry.lua' | sha256sum -c -; \
 		echo '8bb4d8252e1d9179024902e3e0718c17f5389306162e0494908fcee7738019ba  /usr/local/share/cdnca/dynroute/cdnca_webp.lua' | sha256sum -c -; \
 		echo '0dca4914a233493be30273245f4a8674c9d24f35ad678d921d583a0817d6fcdb  /usr/local/share/cdnca/dynroute/cdnca_rum.lua' | sha256sum -c -; \
 		echo 'e5177d96b91deb8681bfd94564f8b3fa73bcc1eac581b33ddc262965dbc23e66  /usr/local/share/cdnca/dynroute/cdnca_rewrite.lua' | sha256sum -c -; \
 		echo 'f25d44de9cb6919c7b8928df2a6b25df9c898884648ea3395b5959000351f481  /usr/local/share/cdnca/dynroute/cdnca_webp_codec.lua' | sha256sum -c -; \
+		echo 'd929145e84aadaf437384daf7d7b5c04449b13dcdcab8f1e731820bc2f18e615  /usr/local/share/cdnca/dynroute/cdnca_content_block.lua' | sha256sum -c -; \
 		echo 'd5da71ac193e8d904b4aa447bde442bd0ffd3ff316b89ec8908657fb5ed9712e  /usr/local/share/cdnca/sched302/cdnca_sched302.lua' | sha256sum -c -; \
+		echo 'dbc747e411b951a238f3957feee17a80b3ab76619b0ce9cd861c3288787590e4  /usr/local/share/cdnca/dynroute/cdnca_peer.lua' | sha256sum -c -; \
 	    printf '%s' "${ENTRYPOINT_BASE64}" | base64 -d > /usr/local/bin/cdnca-openresty-entrypoint; \
     printf '%s  %s\n' "${ENTRYPOINT_SHA256}" /usr/local/bin/cdnca-openresty-entrypoint | sha256sum -c -; \
 	    actual_version="$(openresty -V 2>&1 | sed -n 's/^nginx version: openresty\///p')"; \
@@ -183,7 +187,7 @@ RUN set -eu; \
 	      /usr/local/share/cdnca/errorpage/handler.lua /usr/local/share/cdnca/originauth/engine.lua /usr/local/share/cdnca/originauth/crypto.lua \
       /usr/local/openresty/site/lualib/resty/ipmatcher.lua \
 	      /opt/cdnca/l4geo/engine.lua /opt/cdnca/l4geo/cdnca_l4_geo.lua \
-	      /usr/local/share/cdnca/security/cdnca_iplib.lua /opt/cdnca/l4geo/cdnca_iplib.lua /usr/local/share/cdnca/dynroute/cdnca_dynroute.lua /usr/local/share/cdnca/dynroute/cdnca_telemetry.lua /usr/local/share/cdnca/dynroute/cdnca_webp.lua /usr/local/share/cdnca/dynroute/cdnca_rum.lua /usr/local/share/cdnca/dynroute/cdnca_rewrite.lua /usr/local/share/cdnca/dynroute/cdnca_webp_codec.lua /usr/local/share/cdnca/sched302/cdnca_sched302.lua \
+	      /usr/local/share/cdnca/security/cdnca_iplib.lua /opt/cdnca/l4geo/cdnca_iplib.lua /usr/local/share/cdnca/dynroute/cdnca_dynroute.lua /usr/local/share/cdnca/dynroute/cdnca_telemetry.lua /usr/local/share/cdnca/dynroute/cdnca_webp.lua /usr/local/share/cdnca/dynroute/cdnca_rum.lua /usr/local/share/cdnca/dynroute/cdnca_rewrite.lua /usr/local/share/cdnca/dynroute/cdnca_webp_codec.lua /usr/local/share/cdnca/sched302/cdnca_sched302.lua /usr/local/share/cdnca/dynroute/cdnca_content_block.lua /usr/local/share/cdnca/dynroute/cdnca_peer.lua \
 	      /usr/local/share/cdnca/runtime/sources.lock.json /usr/local/share/cdnca/runtime/source-verification.json
 
 ENV CDNCA_SECURITY_RUNTIME_READY_FILE=/var/run/cdnca/security-runtime.ready

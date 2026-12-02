@@ -368,6 +368,57 @@ paths:
         '404': {$ref: '#/components/responses/Error'}
         '409': {description: 'node_scheduling_idempotency_conflict: the Idempotency-Key was used for a different request', content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}}
         '503': {$ref: '#/components/responses/Error'}
+  /v1/node-line-groups/{id}/peer-cache:
+    parameters:
+      - $ref: '#/components/parameters/LineGroupID'
+      - $ref: '#/components/parameters/TargetScopeID'
+    get:
+      operationId: getNodeLineGroupPeerCache
+      summary: "Read the node peer cache configuration of a line group"
+      x-summary-zh: 查询线路组节点共享缓存配置
+      description: "Defaults (disabled, connect_timeout_ms 300) when never configured. With it on, the line group's nodes share their caches: a node that misses a cacheable request asks the node that owns the cache key in the group before going to L2 or the origin (ADR 0035)."
+      x-description-zh: 从未配置时返回默认值（关闭，connect_timeout_ms 为 300）。开启后线路组内节点共享缓存：节点本机未命中可缓存请求时，先向组内持有该缓存键的节点取，再按 L2 或源站规则回源（ADR 0035）。
+      security: [{tenantBearer: []}, {tenantAPIKey: []}]
+      x-required-permissions: [node_scheduling.read]
+      responses:
+        '200':
+          description: Peer cache configuration.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PeerCacheSettings'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    put:
+      operationId: putNodeLineGroupPeerCache
+      summary: "Configure node peer cache of a line group"
+      x-summary-zh: 配置线路组节点共享缓存
+      description: "Replaces the configuration (audited as node_scheduling.group.peer_cache). The sites on the line group are published again with the new setting. The Idempotency-Key is bound to the line group and the settings: other settings under the same key are 409; a replay writes nothing and returns the current configuration."
+      x-description-zh: 整体替换配置（审计动作 node_scheduling.group.peer_cache）。使用该线路组的网站随之重新发布。Idempotency-Key 绑定线路组与配置：同键换配置返回 409；同键重放不再写入，返回当前配置。
+      security: [{tenantBearer: []}, {tenantAPIKey: []}]
+      x-required-permissions: [node_scheduling.manage]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PeerCacheSettings'}
+      responses:
+        '200':
+          description: Peer cache configuration after the change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PeerCacheSettings'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {description: 'node_scheduling_idempotency_conflict: the Idempotency-Key was used for a different request', content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}}
+        '503': {$ref: '#/components/responses/Error'}
   /v1/node-line-groups/{id}/latency-matrix:
     parameters:
       - $ref: '#/components/parameters/LineGroupID'
@@ -919,6 +970,13 @@ components:
         selected: {type: array, maxItems: 512, items: {$ref: '#/components/schemas/SmartSchedulePick'}}
         fallback_from: {type: string, enum: [province_carrier, carrier]}
         updated_at: {type: string, format: date-time}
+    PeerCacheSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled, connect_timeout_ms]
+      properties:
+        enabled: {type: boolean, description: "The line group's nodes share their caches."}
+        connect_timeout_ms: {type: integer, description: "Connect timeout to the owning node, in milliseconds."}
     SmartSchedule:
       type: object
       additionalProperties: false

@@ -65,7 +65,7 @@ print(json.dumps({"keys": sorted(runtime.ENVIRONMENT_KEYS), "fixed": runtime.FIX
 
 const expectedControl = {
   SYSTEM_SETTINGS_RUNTIME_ENABLED: 'true', HTTP_POLICY_RUNTIME_ENABLED: 'true', CHALLENGE_POLICY_RUNTIME_ENABLED: 'true',
-  PACKAGE_MONITOR_HTTP_ENABLED: 'true', PAYMENT_CHANNELS_ENABLED: 'true', IDENTITY_VERIFICATION_RUNTIME_ENABLED: 'true',
+  IDENTITY_VERIFICATION_RUNTIME_ENABLED: 'true',
   IDENTITY_VERIFICATION_SETTLEMENT_WORKER_ENABLED: 'true', IDENTITY_VERIFICATION_ISSUER_ENABLED: 'false',
   ACCOUNT_RECOVERY_ENABLED: 'true', ACCOUNT_REGISTRATION_ENABLED: 'false',
   // fix-flags2 E1: needs NATS credentials + CA the local NATS does not have.
@@ -82,10 +82,11 @@ test('fresh install writes each feature switch once with installer-satisfiable d
   for (const [name, value] of Object.entries(expectedControl)) assert.equal(control[name], value, name)
   // No offline-root pin: node signer trust would refuse to start when forced on.
   assert.equal(control.EDGE_SIGNER_TRUST_ENABLED, 'false')
-  assert.equal(control.PAYMENT_CHANNELS_NOTIFY_BASE, 'https://control.example.test:8443')
+  assert.equal(control.CONTROL_ORIGIN, 'https://control.example.test:8443')
+  assert.equal(control.PAYMENT_CHANNELS_NOTIFY_BASE, undefined, 'the community installer writes no payment callback base')
   assert.match(control.IDENTITY_VERIFICATION_RESOLVER_NAME, /^[a-z][a-z0-9._-]{0,63}$/)
   const keys = ['CHALLENGE_POLICY_CURSOR_KEY_BASE64', 'CHALLENGE_POLICY_FACT_KEK_BASE64',
-    'PACKAGE_MONITOR_HTTP_CURSOR_KEY_BASE64', 'IDENTITY_VERIFICATION_CURSOR_KEY_BASE64',
+    'IDENTITY_VERIFICATION_CURSOR_KEY_BASE64',
     'CONTROL_BACKUP_RUN_CURSOR_KEY_BASE64'].map((name) => control[name])
   for (const value of keys) assert.equal(Buffer.from(value, 'base64').length, 32)
   assert.equal(new Set(keys).size, keys.length, 'new runtime keys must be independent')
@@ -116,7 +117,7 @@ test('fresh install writes each feature switch once with installer-satisfiable d
   for (const name of ['ACCOUNT_RECOVERY_ENABLED', 'ACCOUNT_REGISTRATION_ENABLED', 'ANALYTICS_GEO_ARTIFACT_ENABLED',
     'ANALYTICS_REALTIME_RUNTIME_ENABLED', 'CHALLENGE_POLICY_RUNTIME_ENABLED', 'EDGE_SIGNER_TRUST_ENABLED',
     'HTTP_POLICY_RUNTIME_ENABLED', 'IDENTITY_VERIFICATION_ISSUER_ENABLED', 'IDENTITY_VERIFICATION_RUNTIME_ENABLED',
-    'IDENTITY_VERIFICATION_SETTLEMENT_WORKER_ENABLED', 'PACKAGE_MONITOR_HTTP_ENABLED', 'PAYMENT_CHANNELS_ENABLED',
+    'IDENTITY_VERIFICATION_SETTLEMENT_WORKER_ENABLED',
     'PLUGIN_WEBHOOK_RUNTIME_ENABLED', 'SYSTEM_SETTINGS_RUNTIME_ENABLED']) assert.match(all[name] ?? '', /^(true|false)$/, name)
 })
 

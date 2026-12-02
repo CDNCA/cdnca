@@ -2050,6 +2050,30 @@ describe('SiteEditPage editing', () => {
     expect(await screen.findByText('发布记录占位')).toBeInTheDocument()
   })
 
+  it('links the site to its content blocks for readers of security policies', async () => {
+    authenticate('user', ['sites.read', 'sites.manage', 'security_policies.read'])
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => Promise.resolve(jsonResponse(detail)))
+    const user = userEvent.setup()
+    renderWithProviders(<Routes>
+      <Route path="/site/:id/edit" element={<SiteEditPage />} />
+      <Route path="/site/content-block" element={<div>内容封禁占位</div>} />
+    </Routes>, ['/site/site-1/edit'])
+    await screen.findByRole('heading', { name: 'www.example.com' })
+    const link = screen.getByTestId('site-edit-content-block')
+    expect(link).toHaveTextContent('内容封禁')
+    expect(link).toHaveAttribute('href', `/site/content-block?site_id=${encodeURIComponent(detail.id)}`)
+    await user.click(link)
+    expect(await screen.findByText('内容封禁占位')).toBeInTheDocument()
+  })
+
+  it('hides the content block link without security_policies.read', async () => {
+    authenticate()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => Promise.resolve(jsonResponse(detail)))
+    renderEdit()
+    await screen.findByRole('heading', { name: 'www.example.com' })
+    expect(screen.queryByTestId('site-edit-content-block')).not.toBeInTheDocument()
+  })
+
   it('the publication records link carries the router basename and leaves modifier clicks to the browser', async () => {
     authenticate()
     vi.spyOn(globalThis, 'fetch').mockImplementation(() => Promise.resolve(jsonResponse(detail)))

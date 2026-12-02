@@ -79,6 +79,16 @@ function _M.configure(opts)
     local suffix = opts.zone_suffix or ""
     assert(suffix == "" or match(suffix, "^_%x%x%x%x%x%x%x%x$"), "cdnca_cache: zone_suffix")
     config.zone_suffix = suffix
+    -- several cache directories (edgecache.Pool.ZoneSuffixes): the suffix of
+    -- each zone by zone index (1-based here); nil = zone_suffix for all
+    local suffixes = opts.zone_suffixes
+    if suffixes ~= nil then
+        assert(type(suffixes) == "table" and #suffixes == zones, "cdnca_cache: zone_suffixes")
+        for _, value in ipairs(suffixes) do
+            assert(value == "" or match(value, "^_%x%x%x%x%x%x%x%x$"), "cdnca_cache: zone_suffixes")
+        end
+    end
+    config.zone_suffixes = suffixes
     plans = assert(lrucache.new(tonumber(opts.lru_items) or 10000))
     -- edgecache.Pool.ChunkBytes: 0 = off (whole objects and slices as before)
     local chunk = tonumber(opts.chunk_bytes) or 0
@@ -409,7 +419,8 @@ local function build_plan(site)
         }
     end
     local zone = zone_index(plan.key_prefix)
-    plan.zone = zone and ("cdnca_cache_" .. zone .. config.zone_suffix) or nil
+    -- named once per plan, not per request
+    plan.zone = zone and ("cdnca_cache_" .. zone .. (config.zone_suffixes and config.zone_suffixes[zone + 1] or config.zone_suffix)) or nil
     if not plan.has_rules then
         local status, any = simple_ttls(policy)
         plan.simple = { cache = true, ttls = ttl_value(slice_ttls(status, plan.slice_bytes > 0), any), browsers = "" }
@@ -816,6 +827,10 @@ end
 
 -- access(): the cache decision of this request. Idempotent: a named
 -- variant re-runs the access phase.
+-- node peer cache (ADR 0035, cdnca_peer; nil without a ring)
+local peer_mod
+_M.peer_hook = function(module) peer_mod = module end
+
 function _M.access()
     if ngx_var.cdnca_cache_dispatched == "1" then
         return
@@ -913,6 +928,9 @@ function _M.access()
     ngx_var.cdnca_cache_zone = plan.zone
     ngx_var.cdnca_cache_key = plan.key_prefix .. "|" .. plan.generation .. "|" .. gen .. "|" .. name .. "|"
         .. ngx_var.cdnca_site_port .. "|" .. policy_key
+    if peer_mod then
+        peer_mod.check_epoch(ngx_var.cdnca_cache_key) -- ADR 0035: a peer hop of another cache epoch is refused
+    end
     ngx_var.cdnca_cache_ttls = route.ttls
     -- the request's candidate set, for the content_types decision (the
     -- header filter runs after ngx.exec cleared ngx.ctx)

@@ -520,9 +520,11 @@ test("current YAML and external refs include all required operations", async () 
 	// 取消升级计划 POST cancelControlUpgradeRollout 1 条。
 	// 发信测试、注册协议、主控回源鉴权状态、实名认证可用方式等 7 条（其中 1 条与子文件同一 wire tuple）。
 	// 收件人语言偏好 PUT /v1/account/locale 1 条。
-	assert.equal(result.operations.length, 969);
-	assert.equal(result.distinctTupleCount, 942);
-	assert.equal(result.overlaps.length, 27);
+	// 内容封禁 /v1[/admin]/content-blocks 10 条；线路组节点共享缓存 GET/PUT 2 条。
+	// 平台 DNS 多账号 /v1/dns/platform-accounts 5 条（control.yaml 与 dns-acme.yaml 各 1 条，同一 wire tuple）。
+	assert.equal(result.operations.length, 991);
+	assert.equal(result.distinctTupleCount, 959);
+	assert.equal(result.overlaps.length, 32);
   const operationIDs = new Set(result.operations.map(({operationId}) => operationId));
   assert.deepEqual(legacyMissingOperationIDs.filter((value) => !operationIDs.has(value)), []);
   for (const operationId of [

@@ -258,6 +258,8 @@ paths:
     $ref: '../../control-node-scheduling.openapi.yaml#/paths/~1v1~1node-line-groups~1{id}~1platform-default'
   /v1/node-line-groups/{id}/smart-schedule:
     $ref: '../../control-node-scheduling.openapi.yaml#/paths/~1v1~1node-line-groups~1{id}~1smart-schedule'
+  /v1/node-line-groups/{id}/peer-cache:
+    $ref: '../../control-node-scheduling.openapi.yaml#/paths/~1v1~1node-line-groups~1{id}~1peer-cache'
   /v1/node-line-groups/{id}/latency-matrix:
     $ref: '../../control-node-scheduling.openapi.yaml#/paths/~1v1~1node-line-groups~1{id}~1latency-matrix'
   /v1/l2-configs:
@@ -306,6 +308,22 @@ paths:
     $ref: '../../control-certificate-assets.openapi.yaml#/paths/~1v1~1sites~1{site_id}~1certificate-binding'
   /v1/sites/{site_id}/traffic-limit:
     $ref: '../../control-site-traffic-limit.openapi.yaml#/paths/~1v1~1sites~1{site_id}~1traffic-limit'
+  /v1/content-blocks:
+    $ref: '../../control-content-blocks.openapi.yaml#/paths/~1v1~1content-blocks'
+  /v1/content-blocks/import:
+    $ref: '../../control-content-blocks.openapi.yaml#/paths/~1v1~1content-blocks~1import'
+  /v1/content-blocks/{id}/lift:
+    $ref: '../../control-content-blocks.openapi.yaml#/paths/~1v1~1content-blocks~1{id}~1lift'
+  /v1/content-blocks/{id}:
+    $ref: '../../control-content-blocks.openapi.yaml#/paths/~1v1~1content-blocks~1{id}'
+  /v1/admin/content-blocks:
+    $ref: '../../control-content-blocks.openapi.yaml#/paths/~1v1~1admin~1content-blocks'
+  /v1/admin/content-blocks/import:
+    $ref: '../../control-content-blocks.openapi.yaml#/paths/~1v1~1admin~1content-blocks~1import'
+  /v1/admin/content-blocks/{id}/lift:
+    $ref: '../../control-content-blocks.openapi.yaml#/paths/~1v1~1admin~1content-blocks~1{id}~1lift'
+  /v1/admin/content-blocks/{id}:
+    $ref: '../../control-content-blocks.openapi.yaml#/paths/~1v1~1admin~1content-blocks~1{id}'
   /v1/certificate-publications:
     $ref: '../../control-certificate-publications.openapi.yaml#/paths/~1v1~1certificate-publications'
   /v1/certificate-publications/{site_id}/revisions/{revision}:
@@ -4439,6 +4457,129 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
+  /v1/dns/platform-accounts:
+    get:
+      operationId: listPlatformDNSAccounts
+      x-summary-zh: "列出其他 DNS 账号（默认账号之外）"
+      summary: List the DNS accounts besides the default one
+      responses:
+        '200':
+          description: The additional DNS accounts in display order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/PlatformDNSAccount'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    post:
+      operationId: createPlatformDNSAccount
+      x-summary-zh: "新增 DNS 账号（凭据先经服务商校验，随后同步到每个租户）"
+      summary: Add a DNS account (credentials verified with the provider first, then copied into every tenant)
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/PlatformDNSAccountInput'}}}
+      responses:
+        '201':
+          description: Created DNS account.
+          content: {application/json: {schema: {$ref: '#/components/schemas/PlatformDNSAccount'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422':
+          description: provider_credentials_rejected or provider_credentials_invalid.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
+        '503':
+          description: provider_verification_unavailable or credential_encryption_unavailable.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
+  /v1/dns/platform-accounts/{id}:
+    patch:
+      operationId: updatePlatformDNSAccount
+      x-summary-zh: "编辑 DNS 账号；不带凭据时保留原凭据（不能换服务商）"
+      summary: Edit a DNS account; without credentials the stored ones stay (the provider cannot change)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/PlatformDNSAccountInput'}}}
+      responses:
+        '200':
+          description: Updated DNS account.
+          content: {application/json: {schema: {$ref: '#/components/schemas/PlatformDNSAccount'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422':
+          description: provider_credentials_rejected or provider_credentials_invalid.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
+    delete:
+      operationId: deletePlatformDNSAccount
+      x-summary-zh: "删除 DNS 账号；仍有 CNAME 域名使用时拒绝（dns_account_in_use）"
+      summary: Delete a DNS account; refused while CNAME domains use it (dns_account_in_use)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204': {description: Deleted.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/dns/platform-accounts/{id}/connection-test:
+    post:
+      operationId: testPlatformDNSAccount
+      x-summary-zh: "连接测试 - 校验 DNS 账号凭据并检查使用它的 CNAME 域名（只读）"
+      summary: "Connection test - verify a DNS account's credentials and its CNAME domains (read-only)"
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [provider_type]
+              properties:
+                provider_type: {type: string}
+                credentials: {type: object, additionalProperties: {type: string}}
+      responses:
+        '200':
+          description: The provider accepted the credentials.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [provider_type, zones]
+                properties:
+                  provider_type: {type: string}
+                  zones:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, status]
+                      properties:
+                        name: {type: string}
+                        status: {type: string, enum: [hosted, not_hosted, unchecked]}
+                        apex: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: dns_not_configured (the account is unknown or has no saved credentials).
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
+        '422':
+          description: provider_credentials_rejected or provider_credentials_invalid.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
   /v1/security-policies:
     get:
       operationId: listSecurityPolicies
@@ -9239,6 +9380,28 @@ components:
             code: {type: string}
             message: {type: string}
             at: {type: string, format: date-time}
+    PlatformDNSAccountInput:
+      type: object
+      additionalProperties: false
+      required: [name, provider_type]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 64}
+        provider_type: {type: string}
+        credentials: {type: object, additionalProperties: {type: string}, description: "All credential fields of the provider; required on create, omitted on update keeps the stored ones."}
+    PlatformDNSAccount:
+      type: object
+      required: [id, display_id, name, provider_type, identifiers, secret_saved, zones, version, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        display_id: {type: integer, minimum: 1}
+        name: {type: string}
+        provider_type: {type: string}
+        identifiers: {type: object, additionalProperties: {type: string}, description: Non-secret credential fields.}
+        secret_saved: {type: boolean}
+        zones: {type: integer, minimum: 0, description: Number of CNAME domains using the account.}
+        version: {type: integer, minimum: 1}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
     PlatformDNSZoneInput:
       type: object
       additionalProperties: false
@@ -9247,6 +9410,7 @@ components:
         name: {type: string, minLength: 1, maxLength: 253}
         remark: {type: string, maxLength: 255}
         random_allocation: {type: boolean, description: "Random allocation. New sites without a CNAME domain draw one of the marked domains (any DNS provider); with none marked they use the default CNAME domain. Allocated CNAMEs do not move. Omitted on update keeps the current value; omitted on create is false.", x-description-zh: '参与随机分配. New sites without a CNAME domain draw one of the marked domains (any DNS provider); with none marked they use the default CNAME domain. Allocated CNAMEs do not move. Omitted on update keeps the current value; omitted on create is false.'}
+        account_id: {type: string, description: "DNS account hosting the domain: an additional account's ID, or empty for the default account. Omitted on update keeps the current account (on create, the default one). A domain with allocated CNAMEs keeps its account (dns_zone_account_locked).", x-description-zh: "托管该域名的 DNS 账号：其他 DNS 账号的 ID，留空为默认账号。更新时省略则不变（新增时为默认账号）。已分配 CNAME 的域名不能换账号（dns_zone_account_locked）。"}
     PlatformDNSZone:
       type: object
       required: [id, display_id, name, remark, in_use, random_allocation, version, created_at, updated_at]
@@ -9257,6 +9421,7 @@ components:
         remark: {type: string}
         in_use: {type: boolean, description: Some tenant still has CNAME hostnames allocated under this domain.}
         random_allocation: {type: boolean, description: "Random allocation (see PlatformDNSZoneInput).", x-description-zh: 参与随机分配 (see PlatformDNSZoneInput).}
+        account_id: {type: string, format: uuid, nullable: true, description: The DNS account hosting the domain; null is the default account.}
         version: {type: integer, minimum: 1}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
@@ -11263,6 +11428,22 @@ components:
         cache_directory: {type: string, maxLength: 512, description: '空=节点默认；修改时须为 /data /var/cache /var/lib /var/log /opt /srv /mnt 下的绝对路径，且与日志目录互不包含（400 validation_error）；节点未声明 NODE_STORAGE 时修改返回 409 node_storage_unsupported'}
         cache_limit_gb: {type: integer, format: int64, minimum: 0, maximum: 1000000000, description: '0=节点默认；修改时须 ≤1048576（1 PiB）且不超过节点上报的缓存目录所在磁盘容量（400 node_cache_limit_exceeds_disk）'}
         log_directory: {type: string, maxLength: 512, description: '空=节点默认；规则同 cache_directory；Agent 下次启动生效'}
+        cache_directories:
+          type: array
+          maxItems: 16
+          description: >-
+            节点缓存目录列表（多盘缓存，迁移 709）。每块盘一个目录，节点按各目录容量分配缓存。请求不带本字段时按
+            cache_directory / cache_limit_gb 处理；带本字段时以列表为准，第一项同步写回 cache_directory 与 cache_limit_gb，
+            空列表表示用节点默认目录。路径规则同 cache_directory，彼此及与日志目录互不包含（400 validation_error，
+            字段 cache_directories[i].path）；两个目录在节点上报的同一设备上返回 400 node_cache_directories_same_device；
+            设置两个及以上目录时节点须声明 NODE_MULTI_CACHE_DIRECTORY（能力号 95），否则 409 node_storage_unsupported。
+          items:
+            type: object
+            additionalProperties: false
+            required: [path, limit_gb]
+            properties:
+              path: {type: string, maxLength: 256}
+              limit_gb: {type: integer, format: int64, minimum: 0, maximum: 1048576, description: '0=按该目录所在磁盘容量的 80% 自动确定；大于 0 时不超过节点上报的磁盘容量（400 node_cache_limit_exceeds_disk）'}
         ip_location:
           $ref: '#/components/schemas/NodeManagementIPLocation'
         ip_location_manual:
@@ -12051,6 +12232,23 @@ components:
             state: {type: string, enum: [applied, default, failed, restart_pending]}
             reason: {type: string, maxLength: 512}
             requested_log_directory: {type: string, maxLength: 256}
+            cache_directories:
+              type: array
+              maxItems: 32
+              description: >-
+                多盘缓存时每个缓存目录的状态（NodeStorageV1 字段 7）；单目录节点不带。max_bytes 为该目录缓存上限，
+                total_bytes / used_bytes 为所在磁盘的容量与已用；state applied 已生效，failed 节点未采用（reason 说明）。
+              items:
+                type: object
+                additionalProperties: false
+                required: [path, used_bytes, max_bytes, total_bytes, state]
+                properties:
+                  path: {type: string, maxLength: 4096}
+                  used_bytes: {type: integer, format: int64, minimum: 0}
+                  max_bytes: {type: integer, format: int64, minimum: 0}
+                  total_bytes: {type: integer, format: int64, minimum: 0}
+                  state: {type: string, enum: [applied, failed]}
+                  reason: {type: string, maxLength: 512}
         string_set_over_budget:
           type: array
           maxItems: 256

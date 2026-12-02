@@ -1,0 +1,336 @@
+openapi: 3.1.0
+info:
+  title: CDNCA Control Content Block API
+  version: 0.1.0
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+  description: >-
+    内容封禁: blocked URLs and paths of violating images, videos and audio.
+    Tenants block items on their own websites (/v1/content-blocks);
+    platform administrators on any website and platform-wide by exact URL or
+    URL prefix (/v1/admin/content-blocks). Every node answers a matching
+    request with the fixed blocked page (status 451) from the affected
+    websites' next release; lifting or deleting an item restores the content
+    with the next release.
+servers:
+  - url: /
+security:
+  - bearerAuth: []
+tags:
+  - name: Content blocks
+paths:
+  /v1/content-blocks:
+    get:
+      operationId: listContentBlocks
+      x-summary-zh: "列出本账号网站的内容封禁（security_policies.read）"
+      tags: [Content blocks]
+      summary: List the content blocks of the tenant's websites (security_policies.read)
+      description: >-
+        Includes items an administrator set on the tenant's websites and
+        platform-wide items whose host one of them serves (read_only true).
+      parameters:
+        - $ref: '#/components/parameters/SiteID'
+        - $ref: '#/components/parameters/Status'
+        - $ref: '#/components/parameters/Query'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createContentBlock
+      x-summary-zh: "新增内容封禁（security_policies.manage）"
+      tags: [Content blocks]
+      summary: Block a URL or path of one of the tenant's websites (security_policies.manage)
+      requestBody: {$ref: '#/components/requestBodies/Create'}
+      responses:
+        '201': {$ref: '#/components/responses/Item'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /v1/content-blocks/import:
+    post:
+      operationId: importContentBlocks
+      x-summary-zh: "批量导入内容封禁（security_policies.manage）"
+      tags: [Content blocks]
+      summary: Import up to 5000 content blocks (security_policies.manage)
+      requestBody: {$ref: '#/components/requestBodies/Import'}
+      responses:
+        '200': {$ref: '#/components/responses/Import'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /v1/content-blocks/{id}/lift:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      operationId: liftContentBlock
+      x-summary-zh: "解封内容封禁（security_policies.manage）"
+      tags: [Content blocks]
+      summary: Lift an active content block, keeping it for the record (security_policies.manage)
+      requestBody: {$ref: '#/components/requestBodies/Lift'}
+      responses:
+        '200': {$ref: '#/components/responses/Item'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /v1/content-blocks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    delete:
+      operationId: deleteContentBlock
+      x-summary-zh: "删除内容封禁（security_policies.manage）"
+      tags: [Content blocks]
+      summary: Delete a content block (security_policies.manage)
+      responses:
+        '204': {description: Deleted; an active item is gone from the next release.}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /v1/admin/content-blocks:
+    get:
+      operationId: adminListContentBlocks
+      x-summary-zh: "列出全部内容封禁（平台，security_policies.read）"
+      tags: [Content blocks]
+      summary: List every content block (platform, security_policies.read)
+      parameters:
+        - $ref: '#/components/parameters/SiteID'
+        - name: scope
+          in: query
+          description: global lists only platform-wide items.
+          schema: {type: string, enum: [global]}
+        - $ref: '#/components/parameters/Status'
+        - $ref: '#/components/parameters/Query'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+    post:
+      operationId: adminCreateContentBlock
+      x-summary-zh: "新增内容封禁（平台，可全局，security_policies.manage）"
+      tags: [Content blocks]
+      summary: Block a URL platform-wide or a URL or path of any website (platform, security_policies.manage)
+      requestBody: {$ref: '#/components/requestBodies/Create'}
+      responses:
+        '201': {$ref: '#/components/responses/Item'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /v1/admin/content-blocks/import:
+    post:
+      operationId: adminImportContentBlocks
+      x-summary-zh: "批量导入内容封禁（平台，security_policies.manage）"
+      tags: [Content blocks]
+      summary: Import up to 5000 content blocks (platform, security_policies.manage)
+      requestBody: {$ref: '#/components/requestBodies/Import'}
+      responses:
+        '200': {$ref: '#/components/responses/Import'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /v1/admin/content-blocks/{id}/lift:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      operationId: adminLiftContentBlock
+      x-summary-zh: "解封内容封禁（平台，security_policies.manage）"
+      tags: [Content blocks]
+      summary: Lift an active content block (platform, security_policies.manage)
+      requestBody: {$ref: '#/components/requestBodies/Lift'}
+      responses:
+        '200': {$ref: '#/components/responses/Item'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /v1/admin/content-blocks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    delete:
+      operationId: adminDeleteContentBlock
+      x-summary-zh: "删除内容封禁（平台，security_policies.manage）"
+      tags: [Content blocks]
+      summary: Delete a content block (platform, security_policies.manage)
+      responses:
+        '204': {description: Deleted; an active item is gone from the next release.}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    ID:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    SiteID:
+      name: site_id
+      in: query
+      schema: {type: string, format: uuid}
+    Status:
+      name: status
+      in: query
+      schema: {type: string, enum: [active, lifted]}
+    Query:
+      name: q
+      in: query
+      description: Searches host, path, reason and website domain.
+      schema: {type: string, maxLength: 256}
+    Limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    Offset:
+      name: offset
+      in: query
+      schema: {type: integer, minimum: 0, default: 0}
+  requestBodies:
+    Create:
+      required: true
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ContentBlockInput'}
+    Import:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [items]
+            properties:
+              items:
+                type: array
+                minItems: 1
+                maxItems: 5000
+                items: {$ref: '#/components/schemas/ContentBlockInput'}
+    Lift:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            properties:
+              reason: {type: string, maxLength: 512}
+  responses:
+    Item:
+      description: The content block.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ContentBlock'}
+    List:
+      description: One page of content blocks, newest first.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [items, total]
+            properties:
+              items:
+                type: array
+                items: {$ref: '#/components/schemas/ContentBlock'}
+              total: {type: integer, minimum: 0}
+    Import:
+      description: The created items and the refused input lines.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [created, refused]
+            properties:
+              created:
+                type: array
+                items: {$ref: '#/components/schemas/ContentBlock'}
+              refused:
+                type: array
+                items:
+                  type: object
+                  required: [index, code]
+                  properties:
+                    index: {type: integer, minimum: 1, description: 1-based position in items.}
+                    code: {type: string}
+    Error:
+      description: >-
+        validation_error, not_found, permission_denied, content_block_exists,
+        content_block_host_not_served or content_block_lifted.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: object
+                required: [code, message]
+                properties:
+                  code: {type: string}
+                  message: {type: string}
+                  request_id: {type: string}
+  schemas:
+    ContentBlockInput:
+      type: object
+      additionalProperties: false
+      required: [match, target, reason]
+      properties:
+        site_id:
+          type: [string, 'null']
+          format: uuid
+          description: The website; null (platform only) blocks a URL on every website serving its host.
+        match:
+          type: string
+          enum: [url, url_prefix, path, path_prefix]
+          description: >-
+            url: the URL exactly; url_prefix: every URL starting with it;
+            path: the path on any of the website's domains; path_prefix:
+            every path starting with it. The query string is not compared.
+        target:
+          type: string
+          maxLength: 4096
+          description: A URL (url, url_prefix; scheme optional) or a path starting with / (path, path_prefix).
+        resource_type:
+          type: string
+          enum: ['', image, video, audio]
+          description: Only images, videos or audio (by extension or response Content-Type); '' any content.
+        reason: {type: string, minLength: 1, maxLength: 512}
+    ContentBlock:
+      type: object
+      required: [id, site_id, match, host, path, resource_type, reason, status, platform, created_by, created_at, updated_at, read_only]
+      properties:
+        id: {type: string, format: uuid}
+        site_id: {type: [string, 'null'], format: uuid}
+        site_domain: {type: string}
+        match: {type: string, enum: [url, url_prefix, path, path_prefix]}
+        host: {type: string, description: The URL's host ('' for path matches).}
+        path: {type: string}
+        resource_type: {type: string, enum: ['', image, video, audio]}
+        reason: {type: string}
+        status: {type: string, enum: [active, lifted]}
+        platform: {type: boolean, description: Set by a platform administrator.}
+        created_by: {type: string}
+        created_at: {type: string, format: date-time}
+        lifted_by: {type: string}
+        lifted_at: {type: [string, 'null'], format: date-time}
+        lift_reason: {type: string}
+        updated_at: {type: string, format: date-time}
+        republished_sites: {type: integer, minimum: 0, description: Websites whose next release the write changed.}
+        read_only: {type: boolean, description: This account cannot lift or delete it.}

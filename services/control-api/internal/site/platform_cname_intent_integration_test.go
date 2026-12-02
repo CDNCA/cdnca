@@ -463,7 +463,7 @@ func TestPlatformCNAMEIntentAuthorization(t *testing.T) {
 		}
 		listed := func(t *testing.T, owner string) bool {
 			t.Helper()
-			targets, err := repair.RepairTargets(t.Context(), tenant.scopeID, providerID)
+			targets, err := repair.RepairTargets(t.Context(), tenant.scopeID, []uuid.UUID{providerID})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -497,7 +497,7 @@ func TestPlatformCNAMEIntentAuthorization(t *testing.T) {
 		if listed(t, allocation.Hostname) {
 			t.Fatalf("deleted site owner %s is still a repair target", allocation.Hostname)
 		}
-		if _, err := repair.RepairTarget(t.Context(), tenant.scopeID, providerID, allocation.Hostname); !errors.Is(err, pgx.ErrNoRows) {
+		if _, err := repair.RepairTarget(t.Context(), tenant.scopeID, []uuid.UUID{providerID}, allocation.Hostname); !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("repair target of deleted site owner err=%v, want ErrNoRows", err)
 		}
 	})

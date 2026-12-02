@@ -263,8 +263,13 @@ end
 -- holds it); never NUL, ngx_strncasecmp stops at NUL.
 function _M.key(site, pool, endpoint)
     local identity = auth_identity(site, pool.id)
-    if endpoint.scheme == "https" then
-        return "https|" .. (_M.name(endpoint) or "") .. "|" .. endpoint.trust_anchor .. "|" .. identity
+    -- grpcs / grpc keep their own scheme: a gRPC connection is never
+    -- reused by proxy_pass or back (edgesite.KeepaliveKey)
+    if endpoint.scheme == "https" or endpoint.scheme == "grpcs" then
+        return endpoint.scheme .. "|" .. (_M.name(endpoint) or "") .. "|" .. endpoint.trust_anchor .. "|" .. identity
+    end
+    if endpoint.scheme == "grpc" then
+        return "grpc||-|" .. identity
     end
     return "http||-|" .. identity
 end
@@ -272,7 +277,7 @@ end
 -- peer(site, pool, endpoint, address): see the header. Returns true or
 -- nil, err (the caller fails the attempt).
 function _M.peer(site, pool, endpoint, address)
-    local tls = endpoint.scheme == "https"
+    local tls = endpoint.scheme == "https" or endpoint.scheme == "grpcs"
     if tls then
         local name = _M.name(endpoint)
         if not name or not valid_anchor(endpoint.trust_anchor) then

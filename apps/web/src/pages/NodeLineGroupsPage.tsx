@@ -911,6 +911,7 @@ function NodeLineGroupsContent({
         pending={writeMutation.isPending}
         regionOptions={createRegionOptions}
         l2ConfigOptions={l2ConfigOptions}
+        peerCache={scope ? { scope, accessToken: currentSessionAccess, canManage: canManageCurrentScope } : undefined}
         submitError={modalOpen ? fieldError : null}
         onCancel={() => { if (!writeMutation.isPending) { setModalOpen(false); setFieldError(null) } }}
         onSubmit={submitSnapshot}

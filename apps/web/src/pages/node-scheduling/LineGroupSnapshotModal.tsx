@@ -7,7 +7,8 @@ import CnameLabelEditor from '../../components/CnameLabelEditor'
 
 import { useFormSubmitError } from '@cdnca/ui'
 
-import type { NodeLineGroup, NodeLineGroupSnapshotInput } from '../../api/nodeScheduling'
+import type { NodeLineGroup, NodeLineGroupSnapshotInput, NodeSchedulingScope } from '../../api/nodeScheduling'
+import LineGroupPeerCacheField from './LineGroupPeerCacheField'
 import { snapshotFromGroup, uuidPattern, validCodePointLength, validIPAddress } from './shared'
 
 type SnapshotFormValues = NodeLineGroupSnapshotInput
@@ -52,6 +53,7 @@ export default function LineGroupSnapshotModal({
   titleKey,
   regionOptions = [],
   l2ConfigOptions = [],
+  peerCache,
   submitError = null,
   onCancel,
   onSubmit,
@@ -62,6 +64,8 @@ export default function LineGroupSnapshotModal({
   titleKey?: 'titles.createGroup' | 'titles.createTopology'
   regionOptions?: string[]
   l2ConfigOptions?: Array<{ value: string; label: string }>
+  /** 节点共享缓存设置块（ADR 0035，编辑已有线路组时显示，单独保存）。 */
+  peerCache?: { scope: NodeSchedulingScope; accessToken: (permission: 'read' | 'manage') => string | null; canManage: boolean }
   /** A server refusal naming a field (endpoints[n].port, name …): marked on that field. */
   submitError?: unknown
   onCancel: () => void
@@ -249,6 +253,7 @@ export default function LineGroupSnapshotModal({
                     <Radio.Button value="online_less_than_backup_count">{t('values.failoverOnlineLessThanBackup')}</Radio.Button>
                   </Radio.Group>
                 </Form.Item>
+                {peerCache ? <LineGroupPeerCacheField groupID={item.id} {...peerCache} /> : null}
               </>
             ) : null}
           </>

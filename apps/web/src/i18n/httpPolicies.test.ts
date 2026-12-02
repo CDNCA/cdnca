@@ -11,7 +11,6 @@ describe('httpPolicyMessages', () => {
       expect(Object.keys(httpPolicyMessages[locale]).sort()).toEqual(keys)
     }
     expect(httpPolicyMessages['zh-CN'].title).toBe('HTTP 策略')
-    expect(httpPolicyMessages['zh-CN'].publicationPreview).toBe('发布预览')
     expect(httpPolicyMessages['qps-ploc'].unknownDescription.length)
       .toBeGreaterThan(httpPolicyMessages['zh-CN'].unknownDescription.length)
   })

@@ -127,12 +127,19 @@ func (s *Service) TestPlatformConnection(ctx context.Context, actor Actor, provi
 	if !platformActor(actor) {
 		return PlatformConnection{}, ErrPlatformOnly
 	}
+	return s.testPlatformSource(ctx, uuid.Nil, providerType, credentials)
+}
+
+// testPlatformSource verifies one DNS account's entered (or saved)
+// credentials and checks the CNAME domains of that account.
+func (s *Service) testPlatformSource(ctx context.Context, accountID uuid.UUID, providerType string,
+	credentials map[string]string) (PlatformConnection, error) {
 	providerType = strings.ToLower(strings.TrimSpace(providerType))
 	if !supportedProvider(providerType) {
 		return PlatformConnection{}, ErrInvalidInput
 	}
 	if credentials == nil {
-		savedType, saved, err := s.PlatformCredentials(ctx)
+		savedType, saved, err := s.PlatformAccountCredentials(ctx, accountID)
 		if err != nil {
 			return PlatformConnection{}, err
 		}
@@ -153,8 +160,15 @@ func (s *Service) TestPlatformConnection(ctx context.Context, actor Actor, provi
 	if err != nil {
 		return PlatformConnection{}, err
 	}
+	accounts, err := s.PlatformZoneAccounts(ctx)
+	if err != nil {
+		return PlatformConnection{}, err
+	}
 	result := PlatformConnection{ProviderType: providerType, Zones: make([]PlatformConnectionZone, 0, len(zones))}
-	for _, name := range zones {
+	for id, name := range zones {
+		if accounts[id] != accountID {
+			continue
+		}
 		zone := PlatformConnectionZone{Name: name, Status: PlatformZoneUnchecked}
 		if providerType == dnscustomhttp.ProviderType || providerType == ProviderTypePlugin {
 			result.Zones = append(result.Zones, zone) // no domain list to check against
@@ -202,10 +216,11 @@ func (s *Service) CreatePlatformZone(ctx context.Context, actor Actor, request P
 		return PlatformZone{}, err
 	}
 	digest, _ := digestRequest(struct {
-		Name             string `json:"name"`
-		Remark           string `json:"remark"`
-		RandomAllocation *bool  `json:"random_allocation"`
-	}{request.Name, request.Remark, request.RandomAllocation})
+		Name             string     `json:"name"`
+		Remark           string     `json:"remark"`
+		RandomAllocation *bool      `json:"random_allocation"`
+		AccountID        *uuid.UUID `json:"account_id,omitempty"`
+	}{request.Name, request.Remark, request.RandomAllocation, request.AccountID})
 	result, err := s.store.CreatePlatformZone(ctx, actor, request, digest)
 	if err == nil {
 		_, _ = s.SyncPlatformTenants(ctx)
@@ -225,8 +240,9 @@ func (s *Service) UpdatePlatformZone(ctx context.Context, actor Actor, request P
 		Revision         int64     `json:"revision"`
 		Name             string    `json:"name"`
 		Remark           string    `json:"remark"`
-		RandomAllocation *bool     `json:"random_allocation"`
-	}{request.ID, request.ExpectedRevision, request.Name, request.Remark, request.RandomAllocation})
+		RandomAllocation *bool      `json:"random_allocation"`
+		AccountID        *uuid.UUID `json:"account_id,omitempty"`
+	}{request.ID, request.ExpectedRevision, request.Name, request.Remark, request.RandomAllocation, request.AccountID})
 	result, err := s.store.UpdatePlatformZone(ctx, actor, request, digest)
 	if err == nil {
 		_, _ = s.SyncPlatformTenants(ctx)
@@ -268,15 +284,26 @@ func (s *Service) normalizePlatformZone(actor Actor, request *PlatformZoneReques
 	return nil
 }
 
-// platformZoneApex finds the domain the platform DNS account hosts for the
-// CNAME domain (migration 473): saving fails with ErrZoneNotHosted when the
-// account hosts neither the name nor a parent of it. A platform without DNS
-// credentials yet stores no apex; the first use looks it up.
+// platformZoneApex finds the domain the CNAME domain's DNS account hosts for
+// it (migration 473): saving fails with ErrZoneNotHosted when the account
+// hosts neither the name nor a parent of it. An account without credentials
+// (or an unknown one, refused by the store) stores no apex; the first use
+// looks it up.
 func (s *Service) platformZoneApex(ctx context.Context, request *PlatformZoneRequest) error {
 	if s.apex == nil {
 		return nil
 	}
-	providerType, credentials, err := s.PlatformCredentials(ctx)
+	accountID := uuid.Nil
+	if request.AccountID != nil {
+		accountID = *request.AccountID
+	} else if request.ID != uuid.Nil {
+		accounts, err := s.PlatformZoneAccounts(ctx)
+		if err != nil {
+			return err
+		}
+		accountID = accounts[request.ID]
+	}
+	providerType, credentials, err := s.PlatformAccountCredentials(ctx, accountID)
 	if errors.Is(err, ErrPlatformNotConfigured) {
 		return nil
 	}

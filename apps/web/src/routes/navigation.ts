@@ -195,6 +195,8 @@ const adminNavigation: NavigationDefinition[] = [
       { key: '/site/cache-clean', labelKey: 'navigation:cacheRefresh', implemented: true, requiredPermission: 'sites.read', requiredRuntime: 'cache_control' },
       // 内容改写
       { key: '/site/content-rewrite', labelKey: 'navigation:contentRewrite', implemented: true, requiredPermission: 'sites.read' },
+      // 内容封禁
+      { key: '/site/content-block', labelKey: 'navigation:contentBlock', implemented: true, requiredPermission: 'security_policies.read' },
       { key: '/site/cc-rule', labelKey: 'navigation:ccRules', implemented: true, requiredPermission: 'security_policies.read' },
       { key: '/site/waf-rule', labelKey: 'navigation:wafRules', implemented: true, requiredPermission: 'security_policies.read' },
       { key: '/site/rule-packs', labelKey: 'navigation:rulePacks', implemented: true, requiredPermission: 'security_policies.read' },
@@ -301,6 +303,8 @@ const userNavigation: NavigationDefinition[] = [
       { key: '/site/cache-clean', labelKey: 'navigation:cacheRefresh', implemented: true, requiredPermission: 'sites.read', requiredRuntime: 'cache_control' },
       // 内容改写
       { key: '/site/content-rewrite', labelKey: 'navigation:contentRewrite', implemented: true, requiredPermission: 'sites.read' },
+      // 内容封禁
+      { key: '/site/content-block', labelKey: 'navigation:contentBlock', implemented: true, requiredPermission: 'security_policies.read' },
       { key: '/site/cc-rule', labelKey: 'navigation:ccRules', implemented: true, requiredPermission: 'security_policies.read' },
       { key: '/site/waf-rule', labelKey: 'navigation:wafRules', implemented: true, requiredPermission: 'security_policies.read' },
       { key: '/site/rule-packs', labelKey: 'navigation:rulePacks', implemented: true, requiredPermission: 'security_policies.read' },

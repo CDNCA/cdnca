@@ -119,6 +119,7 @@ const L4LiveConnectionsPage = lazy(() => import('./pages/L4SessionPanels').then(
 const SiteAnalysisPage = lazy(() => import('./pages/SiteAnalysisPage'))
 const RumReportPage = lazy(() => import('./pages/RumReportPage'))
 const ContentRewritePage = lazy(() => import('./pages/ContentRewritePage'))
+const ContentBlockPage = lazy(() => import('./pages/ContentBlockPage'))
 const JA4BlockWorkflowsPage = lazy(() => import('./pages/JA4BlockWorkflowsPage'))
 const SiteAccessLogPage = lazy(() => import('./pages/SiteAccessLogPage'))
 const SiteBlockLogPage = lazy(() => import('./pages/SiteBlockLogPage'))
@@ -1068,6 +1069,16 @@ const appRouteTree = (
               <PermissionRoute permission="sites.read">
                 <Suspense fallback={<RouteFallback />}>
                   <ContentRewritePage />
+                </Suspense>
+              </PermissionRoute>
+            }
+          />
+          <Route
+            path="/site/content-block"
+            element={
+              <PermissionRoute permission="security_policies.read">
+                <Suspense fallback={<RouteFallback />}>
+                  <ContentBlockPage />
                 </Suspense>
               </PermissionRoute>
             }

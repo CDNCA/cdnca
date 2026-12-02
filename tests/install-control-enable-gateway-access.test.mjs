@@ -206,3 +206,35 @@ test('--domain overrides the domain from control.env, IPv6 brackets are stripped
     assert.match(read(v6, 'etc/gateway-access.env'), /^CDNCA_GATEWAY_REMOTE_CONTROL_ADDRESS=\[2001:db8::5\]:9446$/m)
   } finally { rmSync(v6, { recursive: true, force: true }) }
 })
+
+// A community control.env keeps only CONTROL_ORIGIN (no payment callback base): the
+// Gateway address and server name come from it, and it wins over the legacy field.
+test('the domain comes from CONTROL_ORIGIN in a community control.env, ahead of the legacy field', () => {
+  const community = host()
+  try {
+    writeFileSync(join(community, 'etc/control.env'), read(community, 'etc/control.env').replace('PAYMENT_CHANNELS_NOTIFY_BASE=', 'CONTROL_ORIGIN='))
+    assert.doesNotMatch(read(community, 'etc/control.env'), /PAYMENT_CHANNELS_NOTIFY_BASE/)
+    const result = run(community)
+    assert.equal(result.status, 0, result.stderr)
+    const env = read(community, 'etc/gateway-access.env')
+    assert.match(env, /^CDNCA_GATEWAY_REMOTE_CONTROL_ADDRESS=control\.example\.com:9446$/m)
+    assert.match(env, /^CDNCA_GATEWAY_REMOTE_CONTROL_SERVER_NAME=control\.example\.com$/m)
+    assert.match(env, /^CDNCA_GATEWAY_REMOTE_NATS_URL=.*@control\.example\.com:4223$/m)
+  } finally { rmSync(community, { recursive: true, force: true }) }
+  const both = host()
+  try {
+    writeFileSync(join(both, 'etc/control.env'), `${read(both, 'etc/control.env')}CONTROL_ORIGIN=https://console.example.org\n`)
+    const result = run(both)
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(read(both, 'etc/gateway-access.env'), /^CDNCA_GATEWAY_REMOTE_CONTROL_SERVER_NAME=console\.example\.org$/m)
+  } finally { rmSync(both, { recursive: true, force: true }) }
+  const empty = host()
+  try {
+    writeFileSync(join(empty, 'etc/control.env'), read(empty, 'etc/control.env').replace('PAYMENT_CHANNELS_NOTIFY_BASE=https://control.example.com:8443', 'CONTROL_ORIGIN='))
+    const result = run(empty)
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /pass --domain/)
+    assert.equal(existsSync(join(empty, 'etc/gateway-access.env')), false)
+    assert.equal(read(empty, 'calls'), null)
+  } finally { rmSync(empty, { recursive: true, force: true }) }
+})

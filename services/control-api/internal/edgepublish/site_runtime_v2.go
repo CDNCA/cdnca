@@ -454,6 +454,9 @@ func (s *Service) compileSiteRuntimeV2FactsWith(
 	if err := requireServerTimingCapability(ctx, tx, scopeID, &document); err != nil {
 		return nil, [sha256.Size]byte{}, edgeconfig.Bundle{}, [sha256.Size]byte{}, nil, nil, err
 	}
+	if err := requireContentBlockCapability(ctx, tx, scopeID, &document); err != nil {
+		return nil, [sha256.Size]byte{}, edgeconfig.Bundle{}, [sha256.Size]byte{}, nil, nil, err
+	}
 	if err := requireRUMCapability(ctx, tx, scopeID, &document); err != nil {
 		return nil, [sha256.Size]byte{}, edgeconfig.Bundle{}, [sha256.Size]byte{}, nil, nil, err
 	}
@@ -687,6 +690,9 @@ func compileSiteRuntimeV2Source(
 		if siteRuntimeV2UsesOriginTLSNoVerify(site) {
 			required[edgeconfig.OriginTLSNoVerifyCapability] = edgeconfig.OriginTLSNoVerifyAPIVersion
 		}
+		if siteRuntimeV2UsesOriginGRPC(site) {
+			required[edgeconfig.SiteOriginGRPCCapability] = edgeconfig.SiteOriginGRPCAPIVersion
+		}
 		if site.Forwarding.usesEdgeOptions() {
 			required[edgeconfig.SiteEdgeOptionsCapability] = edgeconfig.SiteEdgeOptionsAPIVersion
 		}
@@ -859,6 +865,11 @@ func compileSiteRuntimeV2SiteFactWith(
 	topology, err = siteL2Topology(topology, fact)
 	if err != nil {
 		return siteRuntimeV2Site{}, false, err
+	}
+	if fact.forwarding != nil && (fact.forwarding.scheme == "grpc" || fact.forwarding.scheme == "grpcs") {
+		// gRPC 回源 goes straight to the origin: the L2 tier is an
+		// HTTP cache hop (edgesite gRPC rules)
+		topology = nil
 	}
 	if topology != nil {
 		if topology.Revision < 1 || topology.SourceLineGroupID == uuid.Nil && !topology.Passthrough || topology.SourceRevision < 1 ||
@@ -1687,6 +1698,9 @@ func validateSiteRuntimeV2Site(site siteRuntimeV2Site, inferred map[string]uint3
 	if siteRuntimeV2UsesOriginTLSNoVerify(site) {
 		inferred[edgeconfig.OriginTLSNoVerifyCapability] = edgeconfig.OriginTLSNoVerifyAPIVersion
 	}
+	if siteRuntimeV2UsesOriginGRPC(site) {
+		inferred[edgeconfig.SiteOriginGRPCCapability] = edgeconfig.SiteOriginGRPCAPIVersion
+	}
 	if site.Forwarding.usesEdgeOptions() {
 		inferred[edgeconfig.SiteEdgeOptionsCapability] = edgeconfig.SiteEdgeOptionsAPIVersion
 	}
@@ -1744,7 +1758,7 @@ func validateSiteRuntimeV2Pool(
 		if !siteRuntimeV2IdentifierPattern.MatchString(origin.ID) || origin.Position < 0 || origin.Position > 65535 ||
 			originIndex > 0 && pool.Origins[originIndex-1].Position >= origin.Position || origin.Port < 1 || origin.Port > 65535 ||
 			origin.Weight < 1 || origin.Weight > 100 || origin.Tier != pool.Kind ||
-			(origin.Scheme != "http" && origin.Scheme != "https") || !validSiteRuntimeV2Host(origin.Host) {
+			!siteRuntimeV2OriginScheme(origin.Scheme, pool.Kind) || !validSiteRuntimeV2Host(origin.Host) {
 			return ErrInvalidInput
 		}
 		if _, duplicate := seenOrigins[origin.ID]; duplicate {
@@ -1769,8 +1783,8 @@ func validateSiteRuntimeV2Pool(
 		validTrust := origin.TrustRef != nil &&
 			(*origin.TrustRef == siteRuntimeV2SystemTrust || *origin.TrustRef == siteRuntimeV2NoVerifyTrust ||
 				siteRuntimeV2TrustPattern.MatchString(*origin.TrustRef))
-		if origin.Scheme == "https" && (!validTrust || pool.Kind != "origin") ||
-			origin.Scheme == "http" && (origin.SNI != nil || origin.TrustRef != nil) ||
+		if (origin.Scheme == "https" || origin.Scheme == "grpcs") && (!validTrust || pool.Kind != "origin") ||
+			(origin.Scheme == "http" || origin.Scheme == "grpc") && (origin.SNI != nil || origin.TrustRef != nil) ||
 			origin.SNI != nil && !validSiteRuntimeV2Host(*origin.SNI) {
 			return ErrInvalidInput
 		}

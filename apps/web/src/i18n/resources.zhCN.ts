@@ -19,6 +19,7 @@ export const zhCN = {
     dataAnalysis: '数据分析',
     rum: '真实用户体验',
     contentRewrite: '内容改写',
+    contentBlock: '内容封禁',
     blockLog: '拉黑日志',
     blockEventLog: '拦截事件明细',
     ccCoordination: '跨节点 CC 状态',
@@ -468,7 +469,7 @@ export const zhCN = {
     },
     values: {
       microseconds: '{{value}} 微秒', unknown: '未知', notToOrigin: '未回源',
-      eventType: { waf: 'Web 应用防火墙', cc: 'CC 防护', acl: '访问控制' },
+      eventType: { waf: 'Web 应用防火墙', cc: 'CC 防护', acl: '访问控制', content_block: '内容封禁' },
       action: { block: '拦截', deny: '拒绝', log: '观察', challenge: '人机验证', temporary_ban: '自动封禁' },
       severity: { info: '信息', low: '低', medium: '中', high: '高', critical: '严重' },
     },

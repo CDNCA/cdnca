@@ -197,6 +197,22 @@ func (service *Service) ValidateSiteRule(rule SiteRule) error {
 	return nil
 }
 
+// EgressPolicyFor is the configured egress policy reference that allows a
+// non-AWS S3 endpoint host ("" none): the object storage origin names
+// it on its rule as a tenant would.
+func (service *Service) EgressPolicyFor(host string) string {
+	if service == nil {
+		return ""
+	}
+	best := ""
+	for reference, hosts := range service.egressPolicies {
+		if _, found := hosts[host]; found && (best == "" || reference < best) {
+			best = reference
+		}
+	}
+	return best
+}
+
 // SystemSiteWrite is the rules wanted on a site: its live rules become
 // exactly Rules (RuleID is the sender's; a key is reused by its sender
 // RevisionRef). PruneOnly only deletes the rules no wanted rule keeps at the
@@ -209,10 +225,30 @@ type SystemSiteWrite struct {
 	// RequestID ties the audit events to the caller; ActorRef names the
 	// system actor ("job:<name>").
 	RequestID, ActorRef string
+	// Source names the writer in the audit payloads and CredentialPrefix the
+	// credentials it stores ("<prefix> <key ref>"); empty: the market leaf
+	// sync's ("market_leaf_sync", "market"). The site's object storage origin
+	// (originstorage) writes as "site_object_storage" / "object-storage".
+	Source, CredentialPrefix string
 }
 
 // marketCredentialName names the leaf credential holding a sender key.
 func marketCredentialName(ref uuid.UUID) string { return "market " + ref.String() }
+
+// credentialName names the credential holding key ref for request.
+func (request SystemSiteWrite) credentialName(ref uuid.UUID) string {
+	if request.CredentialPrefix == "" {
+		return marketCredentialName(ref)
+	}
+	return request.CredentialPrefix + " " + ref.String()
+}
+
+func (request SystemSiteWrite) source() string {
+	if request.Source == "" {
+		return "market_leaf_sync"
+	}
+	return request.Source
+}
 
 type liveSiteRule struct {
 	Rule
@@ -262,7 +298,7 @@ func (service *Service) SetSiteSystem(ctx context.Context, request SystemSiteWri
 		kept := map[int]bool{}
 		for _, rule := range live {
 			want, found := wanted[rule.SourcePosition]
-			keep := found && (request.PruneOnly && want.Endpoint == rule.Endpoint || !request.PruneOnly && sameSiteRule(rule, want))
+			keep := found && (request.PruneOnly && want.Endpoint == rule.Endpoint || !request.PruneOnly && sameSiteRule(request, rule, want))
 			if keep {
 				kept[rule.SourcePosition] = true
 				continue
@@ -294,14 +330,14 @@ func (service *Service) SetSiteSystem(ctx context.Context, request SystemSiteWri
 	return changed, nil
 }
 
-func sameSiteRule(live liveSiteRule, want SiteRule) bool {
+func sameSiteRule(request SystemSiteWrite, live liveSiteRule, want SiteRule) bool {
 	previousSame := live.previousName == nil && want.Previous == nil ||
-		live.previousName != nil && want.Previous != nil && *live.previousName == marketCredentialName(want.Previous.RevisionRef)
+		live.previousName != nil && want.Previous != nil && *live.previousName == request.credentialName(want.Previous.RevisionRef)
 	return live.Enabled && live.Provider == want.Provider && live.Algorithm == want.Algorithm &&
 		live.Endpoint == want.Endpoint && live.Bucket == want.Bucket && live.PathPrefix == want.PathPrefix &&
 		live.Region == want.Region && live.Service == want.Service && live.SignatureTTLSeconds == want.SignatureTTLSeconds &&
 		live.EgressPolicyReference == want.EgressPolicyReference &&
-		live.currentName == marketCredentialName(want.Current.RevisionRef) && previousSame &&
+		live.currentName == request.credentialName(want.Current.RevisionRef) && previousSame &&
 		sameTime(live.ActivateCurrentAt, want.ActivateCurrentAt)
 }
 
@@ -367,7 +403,7 @@ func (w systemWriter) fact(ctx context.Context, operation, resourceType string, 
 	if payload == nil {
 		payload = map[string]any{}
 	}
-	payload["trace_id"], payload["source"] = metadata.TraceID, "market_leaf_sync"
+	payload["trace_id"], payload["source"] = metadata.TraceID, w.request.source()
 	if err := w.service.auditor.Append(ctx, w.tx, audit.Event{
 		ScopeID: w.actor.ScopeID, ActorUserID: &w.actor.UserID, ActorKind: audit.ActorSystem, ActorRef: w.request.ActorRef,
 		Action: operation, ResourceType: resourceType, ResourceID: resourceID.String(), RequestID: metadata.RequestID,
@@ -379,9 +415,9 @@ func (w systemWriter) fact(ctx context.Context, operation, resourceType string, 
 		return err
 	}
 	_, err := w.tx.Exec(ctx, `UPDATE origin_auth_write_requests SET resource_id=$4,response_status=201,
-		response_body='{"source":"market_leaf_sync"}',completed_at=$5
+		response_body=jsonb_build_object('source',$7::text),completed_at=$5
 		WHERE actor_scope_id=$1 AND actor_user_id=$2 AND operation=$3 AND idempotency_key=$6 AND completed_at IS NULL`,
-		w.actor.ScopeID, w.actor.UserID, operation, resourceID, w.now, metadata.IdempotencyKey)
+		w.actor.ScopeID, w.actor.UserID, operation, resourceID, w.now, metadata.IdempotencyKey, w.request.source())
 	return err
 }
 
@@ -435,7 +471,7 @@ type leafCredential struct {
 // on first use under this controller's keyring (create, then verify without
 // the cloud verifier).
 func (w systemWriter) ensureCredential(ctx context.Context, provider string, key SiteKey) (leafCredential, error) {
-	name := marketCredentialName(key.RevisionRef)
+	name := w.request.credentialName(key.RevisionRef)
 	var found leafCredential
 	var status string
 	err := w.tx.QueryRow(ctx, `SELECT identity.id,latest.revision,latest.revision_ref,latest.status

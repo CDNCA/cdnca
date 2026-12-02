@@ -61,7 +61,7 @@ func (runtime *Runtime) Recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	runtime.zones.Root, runtime.zones.Count = runtime.cacheRoot(), pool.Zones
+	runtime.zones = runtime.zonesOf(pool)
 	waitCtx, cancel := context.WithTimeout(ctx, runtime.config.HealthTimeout)
 	defer cancel()
 	if err := runtime.activator.WaitGeneration(waitCtx, index.Generation); err != nil {

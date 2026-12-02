@@ -19,6 +19,7 @@ export const enUS = {
     dataAnalysis: 'Data analysis',
     rum: 'Real user monitoring',
     contentRewrite: 'Content rewrite',
+    contentBlock: 'Content blocks',
     blockLog: 'Block log',
     blockEventLog: 'Blocked event details',
     ccCoordination: 'Cross-node CC state',
@@ -468,7 +469,7 @@ export const enUS = {
     },
     values: {
       microseconds: '{{value}} microseconds', unknown: 'Unknown', notToOrigin: 'Not sent to origin',
-      eventType: { waf: 'Web application firewall', cc: 'CC protection', acl: 'Access control' },
+      eventType: { waf: 'Web application firewall', cc: 'CC protection', acl: 'Access control', content_block: 'Content block' },
       action: { block: 'Block', deny: 'Deny', log: 'Observe', challenge: 'Challenge', temporary_ban: 'Auto block' },
       severity: { info: 'Info', low: 'Low', medium: 'Medium', high: 'High', critical: 'Critical' },
     },

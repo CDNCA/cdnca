@@ -51,6 +51,8 @@ export interface PlatformDNSZone {
   in_use: boolean
   // 参与随机分配: new sites without a CNAME domain draw one of the marked domains.
   random_allocation: boolean
+  // The DNS account hosting the domain; null = the default account (DNS配置).
+  account_id: string | null
   version: number
   created_at: string
   updated_at: string
@@ -60,12 +62,39 @@ export interface PlatformDNSZoneInput {
   name: string
   remark: string
   random_allocation: boolean
+  // '' = the default account.
+  account_id: string
+}
+
+// 其他 DNS 账号: DNS accounts besides the default one (/v1/dns/platform-accounts).
+export interface PlatformDNSAccount {
+  id: string
+  display_id: number
+  name: string
+  provider_type: string
+  identifiers: Record<string, string>
+  secret_saved: boolean
+  // Number of CNAME domains using the account.
+  zones: number
+  version: number
+  created_at: string
+  updated_at: string
+}
+
+export interface PlatformDNSAccountInput {
+  name: string
+  provider_type: string
+  // Required on create; omitted on update keeps the stored credentials.
+  credentials?: Record<string, string>
 }
 
 export interface PlatformDNSZonePage {
   items: PlatformDNSZone[]
   total: number
 }
+
+// Query key of 其他 DNS 账号 (the DNS配置 tab lists them, CNAME域名 picks one).
+export const platformDNSAccountsKey = (owner: string[]) => ['dns-platform-accounts', ...owner]
 
 const apiRoot = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
 
@@ -131,6 +160,28 @@ export const dnsPlatformApi = {
   deleteZone(accessToken: string, zone: PlatformDNSZone, idempotencyKey: string): Promise<void> {
     return request(accessToken, `/v1/dns/platform-zones/${encodeURIComponent(zone.id)}`, {
       method: 'DELETE', headers: writeHeaders(idempotencyKey, zone.version),
+    })
+  },
+  async accounts(accessToken: string): Promise<PlatformDNSAccount[]> {
+    return (await request<{ items: PlatformDNSAccount[] }>(accessToken, '/v1/dns/platform-accounts')).items
+  },
+  createAccount(accessToken: string, input: PlatformDNSAccountInput, idempotencyKey: string): Promise<PlatformDNSAccount> {
+    return request(accessToken, '/v1/dns/platform-accounts', { method: 'POST', headers: writeHeaders(idempotencyKey), body: JSON.stringify(input) })
+  },
+  updateAccount(accessToken: string, account: PlatformDNSAccount, input: PlatformDNSAccountInput, idempotencyKey: string): Promise<PlatformDNSAccount> {
+    return request(accessToken, `/v1/dns/platform-accounts/${encodeURIComponent(account.id)}`, {
+      method: 'PATCH', headers: writeHeaders(idempotencyKey, account.version), body: JSON.stringify(input),
+    })
+  },
+  deleteAccount(accessToken: string, account: PlatformDNSAccount, idempotencyKey: string): Promise<void> {
+    return request(accessToken, `/v1/dns/platform-accounts/${encodeURIComponent(account.id)}`, {
+      method: 'DELETE', headers: writeHeaders(idempotencyKey, account.version),
+    })
+  },
+  // 连接测试 of an additional account: read-only; without credentials the saved ones are tested.
+  testAccount(accessToken: string, account: { id: string }, input: { provider_type: string; credentials?: Record<string, string> }): Promise<PlatformDNSConnection> {
+    return request(accessToken, `/v1/dns/platform-accounts/${encodeURIComponent(account.id)}/connection-test`, {
+      method: 'POST', body: JSON.stringify(input),
     })
   },
 }

@@ -2375,6 +2375,7 @@ func runServer() error {
 		defer ja4BlockRuntime.Close()
 	}
 	var originAuthPublicationHandlerFactory httpapi.MountedHandlerFactory
+	var siteObjectStorageSigner site.ObjectStorageSigner // private object storage origins
 	if originAuthRuntime.Source != nil && sitePublicationRuntime.Publisher != nil {
 		producer, producerErr := edgepublish.NewOriginAuthArtifactProducer(edgePublishSigner)
 		if producerErr != nil {
@@ -2392,6 +2393,12 @@ func runServer() error {
 			originAuthRuntime.Source, producer); err != nil {
 			return runtimeStageError{stage: "initialize market origin authentication delivery", err: err}
 		}
+		signer, signerErr := buildSiteObjectStorageSigner(pool, originAuthRuntime.Service,
+			sitePublicationRuntime.Publisher.RolloutCommands(), originAuthRuntime.Source, producer)
+		if signerErr != nil {
+			return runtimeStageError{stage: "initialize site object storage origin signing", err: signerErr}
+		}
+		siteObjectStorageSigner = signer
 	}
 	var errorPagePublicationHandlerFactory httpapi.MountedHandlerFactory
 	var errorPageSnapshotSource edgepublish.ErrorPageProductionSource
@@ -3057,6 +3064,7 @@ func runServer() error {
 	}
 	api := httpapi.New(pool, identityService, httpapi.Config{
 		SiteTransferCertificates:            siteTransferCertificates,
+		SiteObjectStorageSigner:             siteObjectStorageSigner,
 		CookieSecure:                        cfg.CookieSecure,
 		CookieDomain:                        cfg.CookieDomain,
 		Logger:                              slog.Default(),

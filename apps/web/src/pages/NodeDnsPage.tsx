@@ -23,6 +23,7 @@ import { useSessionStore } from '../auth/session'
 import { localizedUnknownApiError } from '../i18n/apiError'
 import '../i18n/dnsProviders'
 import '../i18n/dnsConfig'
+import DnsAccountsPanel from './dns/DnsAccountsPanel'
 import CnameDomainPanel from './dns/CnameDomainPanel'
 import DnsConfigForm from './dns/DnsConfigForm'
 import { useConfirmUnconfirmedClose } from '../hooks/useConfirmUnconfirmedClose'
@@ -379,7 +380,10 @@ export default function NodeDnsPage() {
       <div className="dns-card">
         <Tabs className="dns-tabs" activeKey={tab} onChange={setTab} animated={false} destroyOnHidden items={[
           { key: 'config', label: t('tabs.config'),
-            children: <DnsConfigForm key={owner.join('/')} accessToken={accessToken} owner={owner} canManage={canManage} /> },
+            children: <>
+              <DnsConfigForm key={owner.join('/')} accessToken={accessToken} owner={owner} canManage={canManage} />
+              <DnsAccountsPanel key={`accounts/${owner.join('/')}`} accessToken={accessToken} owner={owner} canManage={canManage} />
+            </> },
           { key: 'cname', label: t('tabs.cname'),
             children: <CnameDomainPanel key={owner.join('/')} accessToken={accessToken} owner={owner} canManage={canManage} /> },
         ]} />

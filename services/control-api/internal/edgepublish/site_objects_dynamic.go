@@ -60,6 +60,10 @@ func (s *Service) dynamicRoutingPublication(ctx context.Context, tx pgx.Tx, scop
 		return siteobject.Publication{}, nil, err
 	}
 	withoutContentRewriteCapability(source, facts)
+	if err := loadSiteContentBlocks(ctx, tx, scopeID, facts); err != nil {
+		return siteobject.Publication{}, nil, err
+	}
+	withoutContentBlockCapability(source, facts)
 	var nodePages []siteobject.NodePageV2
 	nodeAssets := map[string][]byte{}
 	if pages != nil {

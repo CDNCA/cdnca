@@ -523,6 +523,9 @@ func assembleClient(config fileConfig, timeouts parsedTimeouts, bootID string) (
 	clientConfig.Capabilities.Features = append(clientConfig.Capabilities.Features,
 		&agentv1.Capability{Name: agentv1.CapabilityName_CAPABILITY_NAME_CACHE_RULE_MATCH, ApiVersion: edgeconfig.CacheRuleMatchAPIVersion},
 		&agentv1.Capability{Name: agentv1.CapabilityName_CAPABILITY_NAME_ORIGIN_FOLLOW_REDIRECT, ApiVersion: edgeconfig.OriginFollowRedirectAPIVersion},
+		// gRPC pass locations (skeleton) and the grpc/grpcs
+		// dispatch in cdnca_origin / cdnca_dynroute
+		&agentv1.Capability{Name: agentv1.CapabilityName_CAPABILITY_NAME_SITE_ORIGIN_GRPC, ApiVersion: edgeconfig.SiteOriginGRPCAPIVersion},
 		// site-backend6: default site, search engine origin, ACME pass-through,
 		// unbuffered proxying (cdnca_site, cdnca_origin, cdnca_cache, skeleton)
 		&agentv1.Capability{Name: agentv1.CapabilityName_CAPABILITY_NAME_SITE_EDGE_OPTIONS, ApiVersion: edgeconfig.SiteEdgeOptionsAPIVersion},
@@ -553,6 +556,7 @@ func assembleClient(config fileConfig, timeouts parsedTimeouts, bootID string) (
 		&agentv1.Capability{Name: agentv1.CapabilityName_CAPABILITY_NAME_SITE_RUM, ApiVersion: siteobject.RUMAPIVersion},
 		// Site objects with content_rewrite (cdnca_rewrite)
 		&agentv1.Capability{Name: agentv1.CapabilityName_CAPABILITY_NAME_SITE_CONTENT_REWRITE, ApiVersion: siteobject.ContentRewriteAPIVersion},
+		&agentv1.Capability{Name: agentv1.CapabilityName_CAPABILITY_NAME_SITE_CONTENT_BLOCK, ApiVersion: siteobject.ContentBlockAPIVersion},
 		// fz-x12: the node's region is the key document's node_region
 		// (dynroute.Input.NodeRegion); the agent has no region setting.
 		&agentv1.Capability{Name: agentv1.CapabilityName_CAPABILITY_NAME_NODE_REGION, ApiVersion: siteobject.NodeRegionAPIVersion},
@@ -561,7 +565,12 @@ func assembleClient(config fileConfig, timeouts parsedTimeouts, bootID string) (
 		// node telemetry reports what runs (NodeTelemetryV1.storage). v2: the
 		// key document's node_facts_at picks the release the node region and
 		// storage come from (nodeFactsOf).
-		&agentv1.Capability{Name: agentv1.CapabilityName_CAPABILITY_NAME_NODE_STORAGE, ApiVersion: siteobject.NodeStorageNodeFactsAPIVersion})
+		&agentv1.Capability{Name: agentv1.CapabilityName_CAPABILITY_NAME_NODE_STORAGE, ApiVersion: siteobject.NodeStorageNodeFactsAPIVersion},
+		// node_storage.cache_directories spreads the cache zone pool over
+		// several directories (dynroute cachePool).
+		&agentv1.Capability{Name: agentv1.CapabilityName_CAPABILITY_NAME_NODE_MULTI_CACHE_DIRECTORY, ApiVersion: siteobject.MultiCacheDirectoryAPIVersion},
+		// ADR 0035: the key document's peer_cache rings (cdnca_peer)
+		&agentv1.Capability{Name: agentv1.CapabilityName_CAPABILITY_NAME_PEER_CACHE, ApiVersion: siteobject.PeerCacheAPIVersion})
 	if drain != nil {
 		clientConfig.Capabilities.Features = append(clientConfig.Capabilities.Features, &agentv1.Capability{
 			Name: agentv1.CapabilityName_CAPABILITY_NAME_DRAIN_CONTROL, ApiVersion: 1,

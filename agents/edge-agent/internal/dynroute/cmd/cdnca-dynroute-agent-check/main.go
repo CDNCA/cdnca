@@ -87,7 +87,7 @@ var (
 	official    = flag.String("official", "", "official rule pack sources (scripts/security/datasets/rulepacks; \"\" = skip)")
 	workers     = flag.Int("workers", 2, "worker_processes")
 	binary      = flag.String("openresty", "/usr/local/openresty/bin/openresty", "OpenResty binary")
-	suite       = flag.String("suite", "", "\"\" = every check; node-storage = only the node storage checks (nodestorage.go); node-locations = only the node location checks (nodelocations.go)")
+	suite       = flag.String("suite", "", "\"\" = every check; node-storage = only the node storage checks (nodestorage.go); node-cache-directories = only the multiple cache directory checks (nodecachedirs.go); node-locations = only the node location checks (nodelocations.go)")
 )
 
 const (
@@ -436,6 +436,10 @@ func main() {
 	}()
 	if *suite == "node-storage" {
 		runNodeStorage(ctx)
+		return
+	}
+	if *suite == "node-cache-directories" {
+		runNodeCacheDirectories(ctx)
 		return
 	}
 	_ = os.RemoveAll(*state)

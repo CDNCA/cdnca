@@ -179,6 +179,7 @@ type Indexes struct {
 	root     string
 	count    int
 	zoneSize int64
+	dirs     []string          // Zones.Dirs of the configured layout
 	prefixes map[string]string // site ID -> key prefix (key_prefix_changed)
 	zones    map[int]*zoneEntry
 	retired  []*zoneEntry
@@ -223,10 +224,17 @@ func layoutValue(root string, count, zone int) []byte {
 // in other zones now); a site whose key prefix changed rebuilds the zones
 // of its old and new prefix. Configure does no I/O: Maintain (Run) builds.
 func (indexes *Indexes) Configure(root string, count int, zoneBytes int64, prefixes map[string]string) {
+	indexes.ConfigureZones(Zones{Root: root, Count: count}, zoneBytes, prefixes)
+}
+
+// ConfigureZones is Configure for a pool whose zones may lie in several
+// cache directories (Zones.Dirs); a change of those is a layout change.
+func (indexes *Indexes) ConfigureZones(layout Zones, zoneBytes int64, prefixes map[string]string) {
+	root, count := layout.Root, layout.Count
 	indexes.mu.Lock()
 	defer indexes.mu.Unlock()
 	indexes.zoneSize = zoneBytes
-	if root != indexes.root || count != indexes.count {
+	if root != indexes.root || count != indexes.count || !slices.Equal(layout.Dirs, indexes.dirs) {
 		for _, entry := range indexes.zones {
 			indexes.retired = append(indexes.retired, entry)
 		}
@@ -235,8 +243,8 @@ func (indexes *Indexes) Configure(root string, count int, zoneBytes int64, prefi
 		if indexes.root != "" || indexes.count != 0 {
 			reason = ReasonLayoutChanged
 		}
-		indexes.root, indexes.count = root, count
-		zones := Zones{Root: root, Count: count}
+		indexes.root, indexes.count, indexes.dirs = root, count, slices.Clone(layout.Dirs)
+		zones := Zones{Root: root, Count: count, Dirs: layout.Dirs}
 		for number := range count {
 			indexes.zones[number] = &zoneEntry{number: number, dir: zones.dir(number),
 				file:   filepath.Join(indexes.Dir, "cdnca-"+strconv.Itoa(number)+".db"),
@@ -244,7 +252,7 @@ func (indexes *Indexes) Configure(root string, count int, zoneBytes int64, prefi
 		}
 		indexes.signal()
 	}
-	zones := Zones{Root: root, Count: count}
+	zones := Zones{Root: root, Count: count, Dirs: layout.Dirs}
 	for site, prefix := range prefixes {
 		old, known := indexes.prefixes[site]
 		if !known || old == prefix {
@@ -418,7 +426,11 @@ func (indexes *Indexes) build(ctx context.Context, root string, entry *zoneEntry
 		return
 	}
 	index.Settle, index.Now = indexes.settings.Settle, indexes.settings.Now
-	layout := layoutValue(root, count, entry.number)
+	zoneRoot := root
+	if dir := filepath.Dir(entry.dir); dir != root { // a spread pool's zone (Zones.Dirs)
+		zoneRoot = dir
+	}
+	layout := layoutValue(zoneRoot, count, entry.number)
 	if !bytes.Equal(index.Meta("layout"), layout) {
 		// not this layout's (or new): start empty
 		_ = index.Close()
@@ -540,7 +552,7 @@ func (indexes *Indexes) use(zones Zones, prefix string, whole bool) (*zoneEntry,
 	}
 	indexes.mu.Lock()
 	entry := indexes.zones[number]
-	if zones.Root != indexes.root || zones.Count != indexes.count || entry == nil {
+	if !zones.sameLayout(indexes.root, indexes.count, indexes.dirs) || entry == nil {
 		indexes.mu.Unlock()
 		return nil, "", ReasonLayoutChanged
 	}
@@ -654,7 +666,7 @@ func (indexes *Indexes) record(zones Zones, prefix string, trace PurgeTrace, sta
 	trace.Millis, trace.Affected, trace.At = now.Sub(started).Milliseconds(), result.Affected, now.UTC()
 	indexes.mu.Lock()
 	entry := indexes.zones[number]
-	if entry != nil && zones.Root == indexes.root && zones.Count == indexes.count {
+	if entry != nil && zones.sameLayout(indexes.root, indexes.count, indexes.dirs) {
 		entry.status.LastPurge = &trace
 	}
 	indexes.mu.Unlock()
@@ -718,6 +730,7 @@ func DisableIndexes(dir, reason string) {
 type IndexLayout struct {
 	Root      string
 	Zones     int
+	Dirs      []string // Zones.Dirs
 	ZoneBytes int64
 	Prefixes  map[string]string // site ID -> key prefix
 }
@@ -731,7 +744,7 @@ func (indexes *Indexes) Run(ctx context.Context, layout func() IndexLayout) {
 	defer indexes.Close()
 	for {
 		value := layout()
-		indexes.Configure(value.Root, value.Zones, value.ZoneBytes, value.Prefixes)
+		indexes.ConfigureZones(Zones{Root: value.Root, Count: value.Zones, Dirs: value.Dirs}, value.ZoneBytes, value.Prefixes)
 		indexes.Maintain(ctx)
 		select {
 		case <-ctx.Done():

@@ -3,6 +3,7 @@
 				SNI: endpoint.SNI, TrustAnchor: endpoint.TrustRef, Level: backupLevel(endpoint.Backup), MaxConns: endpoint.MaxConns}
 			Host: fmt.Sprintf("origin%02d.example.test", index), Port: 443, Weight: 100, SNI: "origin.example.test", TrustAnchor: "sha256:" + digestB})
 			TrustAnchor: "sha256:" + anchor}}}}
+			case endpoint.Scheme == "grpcs" && (endpoint.TrustAnchor == "system" || endpoint.TrustAnchor == TrustNone):
 			for _, digest := range site.TrustAnchors() {
 			if digest := TrustAnchorDigest(endpoint.TrustAnchor); digest != "" && !seen[digest] {
 			if endpoint.SNI != "" || endpoint.SNIMode != "" || endpoint.TrustAnchor != "" {
@@ -16,14 +17,17 @@
 		Endpoint{ID: "origin-4", Scheme: "https", Host: "192.0.2.13", Port: 443, Weight: 1, SNI: "o.example.test", TrustAnchor: "sha256:" + digestB},
 		Endpoint{ID: "origin-5", Scheme: "https", Host: "192.0.2.14", Port: 443, Weight: 1, SNI: "o.example.test", TrustAnchor: TrustNone})
 		TrustAnchor: "sha256:" + anchor}
+		endpoint.TrustAnchor = trust
 		if ValidTrustAnchor(anchor) != valid {
 		if tlsEndpoint.Scheme != "https" || tlsEndpoint.SNI != "origin.example.test" || !strings.HasPrefix(tlsEndpoint.TrustAnchor, "sha256:") {
 		result.TrustAnchor = *endpoint.TrustRef
 		return "https|" + endpoint.SNI + "|" + endpoint.TrustAnchor + "|" + identity
 		return FeatureDecision{}, g.denyFeature(ctx, tx, decision, ErrUnavailable, StatusInvalid, "trust_anchor_unavailable")
+		return endpoint.Scheme + "|" + endpoint.SNI + "|" + endpoint.TrustAnchor + "|" + identity
 		return g.deny(ctx, tx, check, ErrUnavailable, StatusInvalid, uint64(*serial), current, -1, "trust_anchor_unavailable")
 		t.Fatal("TrustAnchorDigest")
 		t.Fatalf("TrustAnchors = %s", got)
+		{Scheme: "https", SNI: "o.test", TrustAnchor: "system"}, {Scheme: "grpcs", SNI: "o.test", TrustAnchor: "system"},
 		{name: "missing trust", want: ErrUnavailable, reason: "trust_anchor_unavailable"},
 	"origin_pools[].origins[].trust_ref":                           "-> origin.pools[].endpoints[].trust_anchor (the CA set: a referenced object, its digest)",
 	Keys    []trustAnchorEntry `json:"keys"`
@@ -37,6 +41,8 @@
 	if TrustAnchorDigest("sha256:"+digestA) != digestA || TrustAnchorDigest(TrustSystem) != "" || TrustAnchorDigest(TrustNone) != "" {
 	if anchors := site.TrustAnchors(); len(anchors) != 1 || anchors[0] != digest {
 	if got := strings.Join(site.TrustAnchors(), ","); got != digestA+","+digestB {
+	pool.Endpoints = []edgesite.Endpoint{{ID: "o", Scheme: "https", Host: b.host, Port: 443, Weight: 1, TrustAnchor: "system"}}
+	pool.Endpoints = []edgesite.Endpoint{{ID: "o", Scheme: scheme, Host: "127.0.0.1", Port: port, Weight: 1, TrustAnchor: trust}}
 	rhelTrustAnchor   = "/etc/pki/ca-trust/source/anchors/cdnca-objectstore.crt"
 	system.TrustAnchor = TrustSystem
 	var document trustAnchorFile
@@ -51,6 +57,7 @@
         ngx.var.cdnca_origin_trust = endpoint.trust_anchor
         ngx_var.cdnca_origin_trust = view.trust_anchor or ""
         return "https|" .. (_M.name(endpoint) or "") .. "|" .. endpoint.trust_anchor .. "|" .. identity
+        return endpoint.scheme .. "|" .. (_M.name(endpoint) or "") .. "|" .. endpoint.trust_anchor .. "|" .. identity
         sni = tls and tls_name(pool, endpoint) or nil, trust_anchor = endpoint.trust }
         trust_anchor = pool.endpoints[last.index].trust, auth = ctx.plan.auth[pool.id],
       sni = scheme ~= "http" and sni or nil, trust_anchor = scheme ~= "http" and (anchor or ANCHOR) or nil } } }

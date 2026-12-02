@@ -28,7 +28,7 @@ const findDialog = (name: string | RegExp, options?: { timeout?: number }) => wa
 const at = '2026-10-14T00:00:00Z'
 const zone = (displayID: number, name: string, remark = '', inUse = false, random = false) => ({
   id: `00000000-0000-4000-8000-00000000000${displayID}`, display_id: displayID, name, remark, in_use: inUse,
-  random_allocation: random, version: 1, created_at: at, updated_at: at,
+  random_allocation: random, account_id: null as string | null, version: 1, created_at: at, updated_at: at,
 })
 const json = (body: unknown, status = 200) => Promise.resolve(body === null ? new Response(null, { status })
   : new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }))
@@ -38,7 +38,10 @@ function authenticate(permissions = ['dns.read', 'dns.manage']) {
   useSessionStore.getState().setSession(authResponse(actor), actor)
 }
 
-function mockAPI(state: { zones: ReturnType<typeof zone>[] }) {
+type Account = { id: string; display_id: number; name: string; provider_type: string; identifiers: Record<string, string>;
+  secret_saved: boolean; zones: number; version: number; created_at: string; updated_at: string }
+
+function mockAPI(state: { zones: ReturnType<typeof zone>[]; accounts?: Account[] }) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
     const url = new URL(String(input), 'https://test.invalid')
     const method = init?.method ?? 'GET'
@@ -46,6 +49,7 @@ function mockAPI(state: { zones: ReturnType<typeof zone>[] }) {
       return json({ identifiers: {}, secret_saved: false, ttl: 600, ip_weight: false, weight_supported: false, version: 1,
         sync: { tenants: 0 }, last_error: null })
     }
+    if (url.pathname === '/v1/dns/platform-accounts') return json({ items: state.accounts ?? [] })
     if (url.pathname === '/v1/dns/platform-zones' && method === 'POST') {
       const body = JSON.parse(String(init!.body))
       const created = zone(state.zones.length + 1, body.name, body.remark, false, body.random_allocation === true)
@@ -89,7 +93,7 @@ describe('节点管理 DNS配置 CNAME域名 tab', () => {
     await openCnameTab()
     expect(await screen.findByText('example.com')).toBeInTheDocument()
     const headers = screen.getAllByRole('columnheader').map((header) => header.textContent)
-    expect(headers.slice(1)).toEqual(['ID', '域名', '备注', '参与随机分配', '操作'])
+    expect(headers.slice(1)).toEqual(['ID', '域名', 'DNS账号', '备注', '参与随机分配', '操作'])
     // 列表上方不再常驻说明块。
     expect(document.querySelector('.dns-cname-panel [role="alert"]')).toBeNull()
     expect(screen.queryByText(/须与套餐里的 CNAME 域名一致/)).not.toBeInTheDocument()
@@ -164,7 +168,7 @@ describe('节点管理 DNS配置 CNAME域名 tab', () => {
     await user.click(within(dialog).getByRole('button', { name: /确\s*定/ }))
     expect(await screen.findByText('cdn2.example.com', undefined, { timeout: 5000 })).toBeInTheDocument()
     const create = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')!
-    expect(JSON.parse(String(create[1]!.body))).toEqual({ name: 'cdn2.example.com', remark: '备用', random_allocation: false })
+    expect(JSON.parse(String(create[1]!.body))).toEqual({ name: 'cdn2.example.com', remark: '备用', random_allocation: false, account_id: '' })
     const row = screen.getByText('cdn2.example.com').closest('tr')!
     await user.click(within(row).getByText('编辑'))
     dialog = await findDialog('编辑域名')
@@ -257,7 +261,7 @@ describe('节点管理 DNS配置 CNAME域名 tab', () => {
     await user.click(switchA)
     await waitFor(() => expect(state.zones[0].random_allocation).toBe(true))
     const patch = fetchMock.mock.calls.find(([, init]) => init?.method === 'PATCH')!
-    expect(JSON.parse(String(patch[1]!.body))).toEqual({ name: 'a.example.com', remark: '', random_allocation: true })
+    expect(JSON.parse(String(patch[1]!.body))).toEqual({ name: 'a.example.com', remark: '', random_allocation: true, account_id: '' })
     expect(new Headers(patch[1]!.headers).get('If-Match')).toBe('"1"')
     await waitFor(() => expect(within(screen.getByText('a.example.com').closest('tr')!).getByRole('switch')).toBeChecked())
     // The edit dialog shows the mark and sends it back unchanged.
@@ -267,7 +271,7 @@ describe('节点管理 DNS配置 CNAME域名 tab', () => {
     await user.click(within(dialog).getByRole('button', { name: /确\s*定/ }))
     await waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toHaveLength(2))
     const second = fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH')[1]
-    expect(JSON.parse(String(second[1]!.body))).toEqual({ name: 'b.example.com', remark: '', random_allocation: true })
+    expect(JSON.parse(String(second[1]!.body))).toEqual({ name: 'b.example.com', remark: '', random_allocation: true, account_id: '' })
   })
 
   it('cannot toggle random allocation without dns.manage', async () => {
@@ -276,5 +280,25 @@ describe('节点管理 DNS配置 CNAME域名 tab', () => {
     await openCnameTab()
     const row = (await screen.findByText('a.example.com')).closest('tr')!
     expect(within(row).getByRole('switch')).toBeDisabled()
+  })
+  it('saves a domain on another DNS account and shows the account in the list', async () => {
+    authenticate()
+    const accountID = 'a0000000-0000-4000-8000-000000000001'
+    const state = { zones: [zone(1, 'vip1.cname-one.com')], accounts: [{ id: accountID, display_id: 1, name: 'DNSPod 主账号',
+      provider_type: 'dnspod_cn', identifiers: { dp_id: '1' }, secret_saved: true, zones: 0, version: 1, created_at: at, updated_at: at }] }
+    const fetchMock = mockAPI(state)
+    const user = userEvent.setup()
+    await openCnameTab()
+    expect(await screen.findByText('vip1.cname-one.com')).toBeInTheDocument()
+    expect(within(screen.getByText('vip1.cname-one.com').closest('tr')!).getByText('默认账号（未配置）')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /新增域名/ }))
+    const dialog = await findDialog('新增域名')
+    await user.type(within(dialog).getByPlaceholderText('请输入域名'), 'cdn.example.net')
+    await user.click(within(dialog).getByRole('combobox', { name: 'DNS账号' }))
+    await user.click(await screen.findByTitle('DNSPod 主账号（DNSPod (dnspod.cn)）'))
+    await user.click(within(dialog).getByRole('button', { name: /确\s*定/ }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
+    const create = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')!
+    expect(JSON.parse(String(create[1]!.body))).toEqual({ name: 'cdn.example.net', remark: '', random_allocation: false, account_id: accountID })
   })
 })

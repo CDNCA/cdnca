@@ -62,6 +62,8 @@ type siteObjectV2Facts struct {
 	// ContentRewrite: the site's 内容改写 settings with an enabled rule
 	// (loadSiteContentRewrite), compiled against the site's domains.
 	ContentRewrite *contentrewrite.Settings
+	// ContentBlocks: the site's active 内容封禁 items (loadSiteContentBlocks).
+	ContentBlocks []edgesite.ContentBlockRule
 }
 
 // siteRuleMounts is site_security_mounts.security (rulepack.Security).
@@ -329,6 +331,9 @@ func convertSiteObjectV2(entry siteObjectsV2SourceSite, scopeID, tenantID string
 		}
 		site.ContentRewrite = node
 	}
+	if facts.ContentBlocks != nil {
+		site.ContentBlock = siteContentBlock(facts.ContentBlocks, runtime.Domains)
+	}
 	return site, nil
 }
 
@@ -446,7 +451,8 @@ func convertSiteOriginV2(runtime siteRuntimeV2Site, route json.RawMessage, auth 
 				converted := edgesite.Endpoint{ID: endpoint.ID, Scheme: "http", Host: endpoint.Host, Port: endpoint.Port,
 					Weight: endpoint.Weight, NodeID: endpoint.NodeID, MTLSIdentitySHA256: endpoint.MTLSIdentitySHA256,
 					TopologyRevision: endpoint.TopologyRevision}
-				if previous, ok := runtimeEndpoints[routePool.ID][endpoint.ID]; ok && previous.Scheme == "https" {
+				if previous, ok := runtimeEndpoints[routePool.ID][endpoint.ID]; ok && previous.Scheme != "http" {
+					// https, grpc, grpcs: the route keeps the endpoint's scheme
 					if previous.Host != endpoint.Host || previous.Port != int64(endpoint.Port) {
 						return edgesite.Origin{}, fmt.Errorf("origin route cannot replace TLS endpoint %s", endpoint.ID)
 					}

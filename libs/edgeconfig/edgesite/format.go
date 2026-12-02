@@ -112,6 +112,8 @@ type Site struct {
 	// no rule is enabled; a site with it requires
 	// siteobject.ContentRewriteCapability (CAPABILITY_NAME_SITE_CONTENT_REWRITE).
 	ContentRewrite *contentrewrite.Node `json:"content_rewrite,omitempty"`
+	// ContentBlock (内容封禁): see ContentBlock. Omitted when none.
+	ContentBlock *ContentBlock `json:"content_block,omitempty"`
 
 	Origin   Origin      `json:"origin"`
 	Cache    *Cache      `json:"cache,omitempty"`

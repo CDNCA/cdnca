@@ -104,6 +104,9 @@ func Validate(site Site) error {
 	if site.ContentRewrite != nil && !site.ContentRewrite.Valid() {
 		return fmt.Errorf("%w: content_rewrite", ErrInvalid)
 	}
+	if site.ContentBlock != nil && !site.ContentBlock.Valid() {
+		return fmt.Errorf("%w: content_block", ErrInvalid)
+	}
 	if site.Schedule302 != nil && (!sched302.ValidSite(*site.Schedule302) || !hasPlainListener(site.Listeners)) {
 		return fmt.Errorf("%w: schedule302", ErrInvalid)
 	}
@@ -346,11 +349,11 @@ func validatePool(pool Pool) error {
 		}
 		ids[endpoint.ID] = true
 		switch endpoint.Scheme {
-		case "http":
+		case "http", "grpc":
 			if endpoint.SNI != "" || endpoint.SNIMode != "" || endpoint.TrustAnchor != "" {
 				return fmt.Errorf("%w: plain endpoint %q with TLS settings", ErrInvalid, endpoint.ID)
 			}
-		case "https":
+		case "https", "grpcs":
 			if pool.Kind != PoolOrigin || endpoint.SNI != "" && !validOriginHost(endpoint.SNI) || !ValidTrustAnchor(endpoint.TrustAnchor) {
 				return fmt.Errorf("%w: TLS endpoint %q needs a trust anchor", ErrInvalid, endpoint.ID)
 			}

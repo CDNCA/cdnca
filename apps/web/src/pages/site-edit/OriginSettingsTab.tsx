@@ -14,6 +14,7 @@ import {
 import { useSessionStore } from '../../auth/session'
 import { useRuntimeFeatureOff } from '../../components/useRuntimeFeatures'
 import '../../i18n/siteOriginForwarding'
+import ObjectStorageOriginFields, { defaultObjectStorage } from './ObjectStorageOriginFields'
 import { FormRow } from './SiteEditFields'
 import { SiteTabSummary } from './SiteTabSummary'
 
@@ -35,10 +36,12 @@ export interface OriginSettingsTabProps {
   onChange: (value: SiteOriginPool) => void
 }
 
-// The four 回源协议 cards; follow_port is 跟随协议和端口 (follow
-// on the visitor's port), so the port follow switch has no row of its own.
+// The four 回源协议 cards and gRPC/gRPCS; follow_port is 跟随协议和端口
+// (follow on the visitor's port), so the port follow switch has no row of
+// its own.
 type OriginProtocolChoice = OriginScheme | 'follow_port'
-const protocolChoices: OriginProtocolChoice[] = ['http', 'https', 'follow', 'follow_port']
+const protocolChoices: OriginProtocolChoice[] = ['http', 'https', 'follow', 'follow_port', 'grpc', 'grpcs']
+const plainChoices: OriginProtocolChoice[] = ['http', 'grpc']
 
 function lines(value: string): string[] {
   return value.split(/[\s,]+/u).map((item) => item.trim()).filter(Boolean)
@@ -58,7 +61,8 @@ export default function OriginSettingsTab({
   const tls = forwarding.tls
   const redirect = forwarding.follow_redirect
   const keepalive = originKeepalive(pool)
-  const https = forwarding.scheme !== 'http'
+  const https = !plainChoices.includes(forwarding.scheme)
+  const grpc = forwarding.scheme === 'grpc' || forwarding.scheme === 'grpcs'
   // the site switch is stored either way, but nothing is signed
   // while the platform's origin_auth runtime is off (the rules pages are blocked too), so say so and drop the link.
   const accessToken = useSessionStore((state) => state.accessToken)
@@ -71,21 +75,35 @@ export default function OriginSettingsTab({
   // HTTP 80 / HTTPS 443 when unused; 跟随协议和端口 uses neither.
   const changeProtocol = (choice: OriginProtocolChoice) => {
     const scheme: OriginScheme = choice === 'follow_port' ? 'follow' : choice
-    const httpPort = choice === 'http' || choice === 'follow' ? forwarding.http_port : 80
-    const httpsPort = choice === 'https' || choice === 'follow' ? forwarding.https_port : 443
+    const httpPort = choice === 'http' || choice === 'follow' || choice === 'grpc' ? forwarding.http_port : 80
+    const httpsPort = choice === 'https' || choice === 'follow' || choice === 'grpcs' ? forwarding.https_port : 443
     update({
       scheme, follow_port: choice === 'follow_port', http_port: httpPort, https_port: httpsPort,
-      ...(scheme === 'http' ? { tls: { trust: 'system' as const } } : {}),
+      ...(plainChoices.includes(scheme) ? { tls: { trust: 'system' as const } } : {}),
+      // gRPC calls go to the origin as they are: no redirect following, no
+      // search engine origin, and grpcs trusts the system CAs or none
+      ...(scheme === 'grpc' || scheme === 'grpcs' ? {
+        follow_redirect: { ...redirect, enabled: false, cross_origin: false }, search_engine_origin: '',
+        ...(scheme === 'grpcs' && tls.trust === 'custom' ? { tls: { sni: tls.sni, trust: 'system' as const } } : {}),
+      } : {}),
     })
   }
-  const showHTTPPort = protocol === 'http' || protocol === 'follow'
-  const showHTTPSPort = protocol === 'https' || protocol === 'follow'
+  const showHTTPPort = protocol === 'http' || protocol === 'follow' || protocol === 'grpc'
+  const showHTTPSPort = protocol === 'https' || protocol === 'follow' || protocol === 'grpcs'
+  // 源站类型: an object storage origin's protocol, port and Host are
+  // the bucket's (the server sets them), so those sections step aside
+  const objectStorage = pool.origin_type === 'object_storage'
+  const changeOriginType = (type: 'server' | 'object_storage') => update(type === 'object_storage'
+    ? { origin_type: type, object_storage: pool.object_storage ?? defaultObjectStorage() }
+    : { origin_type: type, object_storage: null })
   const changeHost = (mode: OriginRequestHostMode) =>
     update({ request_host: { mode, value: mode === 'custom' ? forwarding.request_host.value ?? '' : '' } })
 
   // 本页摘要: protocol:port, Host, timeouts, reuse, auth (DESIGN-site-edit.md §2).
   const protocolPort = protocol === 'http' ? `HTTP:${forwarding.http_port}`
     : protocol === 'https' ? `HTTPS:${forwarding.https_port}`
+      : protocol === 'grpc' ? `gRPC:${forwarding.http_port}`
+      : protocol === 'grpcs' ? `gRPCS:${forwarding.https_port}`
       : protocol === 'follow' ? `${t('options.scheme.follow')} ${forwarding.http_port}/${forwarding.https_port}`
         : t('options.scheme.follow_port')
   const hostValue = forwarding.request_host.mode === 'custom' && forwarding.request_host.value
@@ -108,6 +126,26 @@ export default function OriginSettingsTab({
 
       {/* 分区按网格排，协议/Host 占整行，超时/复用/鉴权/其它为小卡并排 */}
       <div className="site-origin-grid">
+      <section className="site-basic-section is-wide" aria-labelledby="site-origin-type">
+        <h2 id="site-origin-type">{t('sections.originType')}</h2>
+        <div role="radiogroup" aria-labelledby="site-origin-type">
+          <Radio.Group className="site-origin-choice-grid is-two" name="site-origin-type" disabled={readOnly}
+            value={objectStorage ? 'object_storage' : 'server'} onChange={(event) => changeOriginType(event.target.value)}>
+            {(['server', 'object_storage'] as const).map((value) => (
+              <Radio key={value} value={value} className="site-origin-choice">
+                <strong>{t(`options.originType.${value}`)}</strong>
+                <span>{t(`choices.originType.${value}`)}</span>
+              </Radio>
+            ))}
+          </Radio.Group>
+        </div>
+        {objectStorage ? (
+          <ObjectStorageOriginFields value={pool.object_storage ?? defaultObjectStorage()} readOnly={readOnly}
+            onChange={(storage) => update({ object_storage: storage })} />
+        ) : null}
+      </section>
+
+      {objectStorage ? null : <>
       <section className="site-basic-section is-wide" aria-labelledby="site-origin-protocol">
         <h2 id="site-origin-protocol">{t('sections.protocol')}</h2>
         <div role="radiogroup" aria-labelledby="site-origin-protocol">
@@ -135,6 +173,7 @@ export default function OriginSettingsTab({
           </FormRow>
         ) : null}
         </div>
+        {grpc ? <Alert type="info" showIcon className="site-origin-grpc" message={t('help.grpc')} /> : null}
         {https ? (
           <>
             <Alert type="info" showIcon className="site-origin-visitor-certificate" message={t('visitorCertificate')}
@@ -148,7 +187,8 @@ export default function OriginSettingsTab({
             </FormRow>
             <FormRow label={t('fields.trust')} tip={t('help.trust')}>
               <Select aria-label={t('fields.trust')} disabled={readOnly} value={tls.trust}
-                options={(['system', 'custom', 'none'] as const).map((value) => ({ value, label: t(`options.trust.${value}`) }))}
+                options={(grpc ? ['system', 'none'] as const : ['system', 'custom', 'none'] as const)
+                  .map((value) => ({ value, label: t(`options.trust.${value}`) }))}
                 onChange={(trust) => update({ tls: trust === 'custom' ? { ...tls, trust } : { sni: tls.sni, trust } })} />
             </FormRow>
             </div>
@@ -186,6 +226,7 @@ export default function OriginSettingsTab({
           </FormRow>
         ) : null}
       </section>
+      </>}
 
       <section className="site-basic-section" id="site-origin-timeout">
         <h2>{t('sections.timeout')}</h2>

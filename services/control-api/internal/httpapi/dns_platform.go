@@ -29,6 +29,25 @@ type platformDNSZoneRequest struct {
 	Remark string `json:"remark"`
 	// RandomAllocation 参与随机分配; omitted keeps it.
 	RandomAllocation *bool `json:"random_allocation"`
+	// AccountID is the DNS account hosting the domain: "" = the
+	// default account, omitted (or null) keeps it (the default one on create).
+	AccountID *string `json:"account_id"`
+}
+
+// accountID reads account_id: nil when omitted, uuid.Nil for "".
+func (body platformDNSZoneRequest) accountID() (*uuid.UUID, bool) {
+	if body.AccountID == nil {
+		return nil, true
+	}
+	if *body.AccountID == "" {
+		id := uuid.Nil
+		return &id, true
+	}
+	id, err := uuid.Parse(*body.AccountID)
+	if err != nil || id == uuid.Nil {
+		return nil, false
+	}
+	return &id, true
 }
 
 type platformDNSOperationResponse struct {
@@ -246,8 +265,13 @@ func (s *Server) handleCreatePlatformDNSZone(w http.ResponseWriter, r *http.Requ
 		s.writeAPIError(w, r, http.StatusBadRequest, "invalid_request", "request body is invalid")
 		return
 	}
+	accountID, valid := body.accountID()
+	if !valid {
+		s.writeAPIError(w, r, http.StatusBadRequest, "validation_error", "account_id must be a DNS account ID")
+		return
+	}
 	result, err := s.dnsacme.CreatePlatformZone(r.Context(), dnsActor(principal), dnsacme.PlatformZoneRequest{
-		Name: body.Name, Remark: body.Remark, RandomAllocation: body.RandomAllocation,
+		Name: body.Name, Remark: body.Remark, RandomAllocation: body.RandomAllocation, AccountID: accountID,
 		IdempotencyKey: key, RequestID: requestID(r.Context()),
 	})
 	if err != nil {
@@ -267,7 +291,13 @@ func (s *Server) handleUpdatePlatformDNSZone(w http.ResponseWriter, r *http.Requ
 		s.writeAPIError(w, r, http.StatusBadRequest, "invalid_request", "request body is invalid")
 		return
 	}
+	accountID, valid := body.accountID()
+	if !valid {
+		s.writeAPIError(w, r, http.StatusBadRequest, "validation_error", "account_id must be a DNS account ID")
+		return
+	}
 	request.Name, request.Remark, request.RandomAllocation = body.Name, body.Remark, body.RandomAllocation
+	request.AccountID = accountID
 	result, err := s.dnsacme.UpdatePlatformZone(r.Context(), dnsActor(principal), request)
 	if err != nil {
 		s.writeError(w, r, err)

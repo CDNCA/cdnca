@@ -35,7 +35,7 @@ function summary({ lang = 'zh', env = 'plain', cert = 'self', mode = 'all', inte
   const publicCert = { self: '', own: join(dir, 'own.pem'), le: '/etc/letsencrypt/live/cdnca.com/fullchain.pem' }[cert]
   const publicKey = { self: '', own: join(dir, 'own-key.pem'), le: '/etc/letsencrypt/live/cdnca.com/privkey.pem' }[cert]
   const script = ['set -Eeuo pipefail', i18n,
-    ...['log', 'warn', 'fail', 'remote_gateway_access', 'public_certificate_lineage', 'summary_host_addresses', 'summary_certificate', 'gateway_direct_ports_hint', 'control_shell_quote', 'control_shell_word', 'control_rerun_command'].map(block),
+    ...['log', 'warn', 'fail', 'remote_gateway_access', 'public_certificate_lineage', 'summary_host_addresses', 'summary_certificate', 'gateway_direct_ports_hint', 'control_shell_quote', 'control_shell_word', 'release_artifact_base', 'control_rerun_command'].map(block),
     source.match(/^CONTROL_SUMMARY_FILE=.*$/m)[0], block('control_install_summary'),
     `ip() { printf '%s\\n' '2: eth0    inet 203.0.113.10/24 brd 203.0.113.255 scope global eth0' '3: eth1    inet 10.0.0.5/8 scope global eth1'; }`,
     `openssl() { printf 'notAfter=Jan 29 00:00:00 2027 GMT\\n'; }`,

@@ -368,7 +368,18 @@ func validateNodeStringSetOverBudget(sets []*agentv1.NodeStringSetOverBudgetV1) 
 // validateNodeStorage: NodeStorageV1 (NODE_STORAGE v1) is missing or a valid
 // report (siteobject.ValidNodeStorageReport).
 func validateNodeStorage(storage *agentv1.NodeStorageV1) bool {
-	return storage == nil || siteobject.ValidNodeStorageReport(storage.CacheDirectory, storage.LogDirectory, storage.State,
+	if storage == nil {
+		return true
+	}
+	if len(storage.CacheDirectories) > siteobject.MaxNodeCacheDirectories*2 { // in effect and refused
+		return false
+	}
+	for _, directory := range storage.CacheDirectories {
+		if directory == nil || !siteobject.ValidNodeCacheDirectoryReport(directory.Path, directory.State, directory.Reason, directory.MaxBytes) {
+			return false
+		}
+	}
+	return siteobject.ValidNodeStorageReport(storage.CacheDirectory, storage.LogDirectory, storage.State,
 		storage.Reason, storage.RequestedLogDirectory, storage.CacheMaxBytes)
 }
 

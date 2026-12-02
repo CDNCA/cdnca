@@ -395,6 +395,33 @@ enum CapabilityName {
   // known_capabilities, together with
   // AgentCapabilities.installed_release_sequence.
   CAPABILITY_NAME_SAME_VERSION_UPGRADE = 92;
+  // SITE_ORIGIN_GRPC v1 (93): the dynamic routing skeleton renders the gRPC
+  // pass locations on a TLS port with a gRPC site and cdnca_origin moves a
+  // request whose pool reaches the origin over grpc/grpcs there
+  // (grpc_pass). A site object with a grpc or grpcs endpoint requires it.
+  // 94 is left unused.
+  CAPABILITY_NAME_SITE_ORIGIN_GRPC = 93;
+  // NODE_MULTI_CACHE_DIRECTORY v1: the key document's
+  // node_storage.cache_directories spreads the cache zone pool over several
+  // directories (one per disk), each zone's max_size from its directory's
+  // limit or, unset, a share of the directory's file system; node telemetry
+  // reports each directory (NodeStorageV1.cache_directories). The control
+  // plane sends the list only to an Agent declaring this; others get the
+  // first directory as before.
+  CAPABILITY_NAME_NODE_MULTI_CACHE_DIRECTORY = 95;
+  // SITE_CONTENT_BLOCK v1: the site object field content_block
+  // (cdnca.edge.site/v2): the node answers a request whose URL or path an
+  // active item blocks (optionally only images / videos / audio) with the
+  // fixed 451 page (cdnca_content_block.lua). Older agents refuse the field,
+  // so a publication with a site that has it requires this capability (site
+  // object capability "site_content_block").
+  CAPABILITY_NAME_SITE_CONTENT_BLOCK = 96;
+  // PEER_CACHE v1 (ADR 0035): the key document field peer_cache
+  // (siteobject.PeerCache). The node sends a cacheable local miss to the
+  // key's owner in its line group's ring (cdnca_peer.lua) and serves a
+  // signed peer hop from its cache. Control writes the field and makes a
+  // node a ring member only when the node declares this capability.
+  CAPABILITY_NAME_PEER_CACHE = 97;
 }
 
 // Capability advertises the highest implementation version for one feature.
@@ -1650,6 +1677,25 @@ message NodeStorageV1 {
   string state = 4;
   string reason = 5;
   string requested_log_directory = 6;
+  // cache_directories: each cache directory the running OpenResty uses
+  // (NODE_MULTI_CACHE_DIRECTORY), in the control plane's order; empty for a
+  // node with one cache directory (cache_directory says it).
+  repeated NodeCacheDirectoryV1 cache_directories = 7;
+}
+
+// NodeCacheDirectoryV1 is one cache directory of a node: max_bytes is the
+// sum of its zones' max_size, total_bytes and used_bytes the size and the
+// bytes in use of the file system holding it (each directory is on its own
+// device).
+// state is applied (its zones run) or failed (reason says why; the zones
+// run from the previous settings).
+message NodeCacheDirectoryV1 {
+  string path = 1;
+  uint64 used_bytes = 2;
+  uint64 max_bytes = 3;
+  uint64 total_bytes = 4;
+  string state = 5;
+  string reason = 6;
 }
 
 // NodeMountV1 is one mount of /proc/self/mountinfo: device is major:minor,

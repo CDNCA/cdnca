@@ -130,12 +130,16 @@ func gatedFeature(capability *agentv1.Capability) (string, bool) {
 		return "per site HTTP/2 off or ssl_prefer_server_ciphers (网站关闭 HTTP/2 或单独设置服务端套件优先需要节点支持 SITE_TLS_OPTIONS（原生补丁 27）；请升级节点或恢复这些设置)", true
 	case capability.GetName() == agentv1.CapabilityName_CAPABILITY_NAME_ORIGIN_TLS_NO_VERIFY:
 		return "HTTPS origins that do not verify the origin certificate (回源 HTTPS 选了「不校验源站证书」，需要节点支持 ORIGIN_TLS_NO_VERIFY（原生补丁 29），节点版本过低；请升级节点或改回校验源站证书)", true
+	case capability.GetName() == agentv1.CapabilityName_CAPABILITY_NAME_SITE_ORIGIN_GRPC:
+		return "gRPC origins (回源协议 gRPC/gRPCS 需要节点支持 SITE_ORIGIN_GRPC；请升级节点或改回 HTTP/HTTPS 回源)", true
 	case capability.GetName() == agentv1.CapabilityName_CAPABILITY_NAME_ORIGIN_FOLLOW_REDIRECT:
 		return "following origin redirects (回源跟随跳转需要节点支持 ORIGIN_FOLLOW_REDIRECT；请升级节点或关闭该网站的回源跟随跳转)", true
 	case capability.GetName() == agentv1.CapabilityName_CAPABILITY_NAME_SITE_SERVER_TIMING:
 		return "the Server-Timing response header (Server-Timing 响应头需要节点支持 SITE_SERVER_TIMING；请升级节点或关闭该网站的 Server-Timing 响应头)", true
 	case capability.GetName() == agentv1.CapabilityName_CAPABILITY_NAME_SITE_CONTENT_REWRITE:
 		return "content rewrite (内容改写需要节点支持 SITE_CONTENT_REWRITE；请升级节点或停用该网站的内容改写规则)", true
+	case capability.GetName() == agentv1.CapabilityName_CAPABILITY_NAME_SITE_CONTENT_BLOCK:
+		return "content block (内容封禁需要节点支持 SITE_CONTENT_BLOCK；请升级节点)", true
 	case capability.GetName() == agentv1.CapabilityName_CAPABILITY_NAME_SITE_RUM:
 		return "real user monitoring (真实用户体验上报需要节点支持 SITE_RUM；请升级节点或关闭该网站的真实用户体验上报)", true
 	case capability.GetName() == agentv1.CapabilityName_CAPABILITY_NAME_SCHED302:

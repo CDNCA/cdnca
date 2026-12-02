@@ -14,7 +14,12 @@ import (
 // Platform is the 节点管理 > DNS配置 source (dnsacme.Service).
 type Platform interface {
 	PlatformTenantCopies(context.Context) ([]dnsacme.PlatformTenant, error)
-	PlatformCredentials(context.Context) (string, map[string]string, error)
+	// PlatformAccountCredentials: uuid.Nil is the default DNS account.
+	PlatformAccountCredentials(context.Context, uuid.UUID) (string, map[string]string, error)
+	// PlatformAccountIDs lists every DNS account (uuid.Nil first).
+	PlatformAccountIDs(context.Context) ([]uuid.UUID, error)
+	// PlatformZoneAccounts maps each CNAME domain to its DNS account.
+	PlatformZoneAccounts(context.Context) (map[uuid.UUID]uuid.UUID, error)
 	PlatformZoneNames(context.Context) (map[uuid.UUID]string, error)
 	// PlatformZoneApex is the hosted domain of a platform CNAME domain,
 	// looked up once for domains saved before migration 473.
@@ -33,7 +38,7 @@ type Job struct {
 
 // PlannerStore is the Store subset the planner uses (faked in tests).
 type PlannerStore interface {
-	RepairTargets(context.Context, uuid.UUID, uuid.UUID) ([]RepairTarget, error)
+	RepairTargets(context.Context, uuid.UUID, []uuid.UUID) ([]RepairTarget, error)
 	ServingValues(context.Context, RepairTarget) (cnameallocation.TargetValues, error)
 	ClaimedHostnames(context.Context, []uuid.UUID) (map[string]bool, error)
 }
@@ -62,9 +67,14 @@ func (planner *Planner) PlanRepair(ctx context.Context) ([]Job, error) {
 	if len(tenants) == 0 {
 		return nil, ErrNoTenant
 	}
+	accounts, err := planner.platform.PlatformAccountIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
 	jobs := make([]Job, 0, len(tenants))
 	for _, tenant := range tenants {
-		targets, err := planner.store.RepairTargets(ctx, tenant.ScopeID, dnsacme.PlatformProviderCopyID(tenant.ScopeID))
+		copies, _ := platformCopies(accounts, tenant.ScopeID)
+		targets, err := planner.store.RepairTargets(ctx, tenant.ScopeID, copies)
 		if err != nil {
 			return nil, err
 		}
@@ -103,17 +113,34 @@ func (planner *Planner) PlanCleanup(ctx context.Context) ([]Job, error) {
 		return nil, ErrNoTenant
 	}
 	host := tenants[0]
-	providerType, credentials, err := planner.platform.PlatformCredentials(ctx)
-	if errors.Is(err, dnsacme.ErrPlatformNotConfigured) {
-		return nil, ErrNotConfigured
-	}
-	if err != nil {
-		return nil, ErrProviderListed
-	}
-	defer clear(credentials)
 	zones, err := planner.platform.PlatformZoneNames(ctx)
 	if err != nil {
 		return nil, err
+	}
+	zoneAccounts, err := planner.platform.PlatformZoneAccounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	credentials := newAccountCredentials(planner.platform)
+	defer credentials.clear()
+	// Domains on an account without credentials are skipped; with no account
+	// configured at all there is nothing to list.
+	configured := false
+	for _, account := range zoneAccounts {
+		_, _, err := credentials.get(ctx, account)
+		if err == nil {
+			configured = true
+		} else if !errors.Is(err, dnsacme.ErrPlatformNotConfigured) {
+			return nil, ErrProviderListed
+		}
+	}
+	if len(zoneAccounts) > 0 && !configured {
+		return nil, ErrNotConfigured
+	}
+	if len(zoneAccounts) == 0 {
+		if _, _, err := credentials.get(ctx, uuid.Nil); errors.Is(err, dnsacme.ErrPlatformNotConfigured) {
+			return nil, ErrNotConfigured
+		}
 	}
 	ids := make([]uuid.UUID, 0, len(zones))
 	for id := range zones {
@@ -122,15 +149,23 @@ func (planner *Planner) PlanCleanup(ctx context.Context) ([]Job, error) {
 	sort.Slice(ids, func(i, j int) bool { return zones[ids[i]] < zones[ids[j]] })
 	items, planned := make([]string, 0), map[string]CleanupRecord{}
 	for _, zoneID := range ids {
+		account := zoneAccounts[zoneID]
+		providerType, accountCredentials, err := credentials.get(ctx, account)
+		if errors.Is(err, dnsacme.ErrPlatformNotConfigured) {
+			continue
+		}
+		if err != nil {
+			return nil, ErrProviderListed
+		}
 		claimed, err := planner.claimed(ctx, tenants, zoneID)
 		if err != nil {
 			return nil, err
 		}
-		apex, err := planner.platform.PlatformZoneApex(ctx, zoneID, providerType, credentials)
+		apex, err := planner.platform.PlatformZoneApex(ctx, zoneID, providerType, accountCredentials)
 		if err != nil {
 			return nil, ErrProviderListed
 		}
-		config := providerConfig(host, providerType, credentials, zoneID, zones[zoneID], apex)
+		config := providerConfig(host, account, providerType, accountCredentials, zoneID, zones[zoneID], apex)
 		records, err := planner.lister.ListZoneRecords(ctx, config, "")
 		if err != nil {
 			return nil, ErrProviderListed
@@ -163,14 +198,57 @@ func (planner *Planner) claimed(ctx context.Context, tenants []dnsacme.PlatformT
 	return planner.store.ClaimedHostnames(ctx, copies)
 }
 
-func providerConfig(tenant dnsacme.PlatformTenant, providerType string, credentials map[string]string,
+func providerConfig(tenant dnsacme.PlatformTenant, account uuid.UUID, providerType string, credentials map[string]string,
 	zoneID uuid.UUID, zoneName, apex string) dnsproviderremote.ProviderConfig {
 	scopeCopy := make(map[string]string, len(credentials))
 	for key, value := range credentials {
 		scopeCopy[key] = value
 	}
 	return dnsproviderremote.ProviderConfig{TenantID: tenant.TenantID, ScopeID: tenant.ScopeID, TenantScopeID: tenant.ScopeID,
-		ProviderID: dnsacme.PlatformProviderCopyID(tenant.ScopeID), ProviderType: providerType,
+		ProviderID: dnsacme.PlatformAccountCopyID(tenant.ScopeID, account), ProviderType: providerType,
 		ZoneID: dnsacme.PlatformZoneCopyID(tenant.ScopeID, zoneID), ZoneName: zoneName, ProviderZoneName: apex,
 		Credentials: scopeCopy}
+}
+
+// platformCopies is the scope's provider copy of every platform DNS account,
+// and the account of each copy.
+func platformCopies(accounts []uuid.UUID, scopeID uuid.UUID) ([]uuid.UUID, map[uuid.UUID]uuid.UUID) {
+	copies := make([]uuid.UUID, len(accounts))
+	byCopy := make(map[uuid.UUID]uuid.UUID, len(accounts))
+	for index, account := range accounts {
+		copies[index] = dnsacme.PlatformAccountCopyID(scopeID, account)
+		byCopy[copies[index]] = account
+	}
+	return copies, byCopy
+}
+
+// accountCredentials decrypts each DNS account's credentials once.
+type accountCredentials struct {
+	platform Platform
+	loaded   map[uuid.UUID]loadedCredentials
+}
+
+type loadedCredentials struct {
+	providerType string
+	credentials  map[string]string
+	err          error
+}
+
+func newAccountCredentials(platform Platform) *accountCredentials {
+	return &accountCredentials{platform: platform, loaded: map[uuid.UUID]loadedCredentials{}}
+}
+
+func (cache *accountCredentials) get(ctx context.Context, account uuid.UUID) (string, map[string]string, error) {
+	if value, ok := cache.loaded[account]; ok {
+		return value.providerType, value.credentials, value.err
+	}
+	providerType, credentials, err := cache.platform.PlatformAccountCredentials(ctx, account)
+	cache.loaded[account] = loadedCredentials{providerType: providerType, credentials: credentials, err: err}
+	return providerType, credentials, err
+}
+
+func (cache *accountCredentials) clear() {
+	for _, value := range cache.loaded {
+		clear(value.credentials)
+	}
 }

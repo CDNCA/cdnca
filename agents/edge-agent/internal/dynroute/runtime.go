@@ -194,6 +194,9 @@ type Input struct {
 	// NodeStorage is the node's storage settings as the control plane sent
 	// them (key document, NODE_STORAGE); nil = the node's defaults.
 	NodeStorage *siteobject.NodeStorage
+	// PeerRings are the scopes' node peer cache rings (key documents,
+	// PEER_CACHE v1, ADR 0035); nil = none (nothing rendered).
+	PeerRings []edgeskeleton.PeerRing
 }
 
 // Result is what Apply did.
@@ -232,6 +235,9 @@ type persisted struct {
 	NodePages []nodePageRecord `json:"node_pages,omitempty"`
 	// NodeRegion is the region the skeleton was rendered with (Input.NodeRegion).
 	NodeRegion string `json:"node_region,omitempty"`
+	// PeerRings are the peer cache rings the skeleton was rendered with
+	// (Input.PeerRings; state.json is 0600).
+	PeerRings []edgeskeleton.PeerRing `json:"peer_rings,omitempty"`
 	// Storage is the cache directory and limit the skeleton was rendered
 	// with; RequestedStorage the control plane's last accepted settings
 	// (its log directory is what the next New runs with).
@@ -277,6 +283,9 @@ type Runtime struct {
 	// region: the node's region code of the last Apply (Input.NodeRegion,
 	// kept in state.json for Rollback and the maintenance re-render).
 	region string
+	// peerRings: the peer cache rings of the last Apply (Input.PeerRings,
+	// kept in state.json)
+	peerRings []edgeskeleton.PeerRing
 
 	// storage: the cache directory and limit of the last render; logRoot the
 	// log directory of this process (fixed at New); storageError why the
@@ -421,6 +430,7 @@ func New(config Config) (*Runtime, error) {
 			return nil, fmt.Errorf("%w: state.json: %v", ErrInvalid, err)
 		}
 		runtime.region = runtime.state.NodeRegion
+		runtime.peerRings = runtime.state.PeerRings
 		runtime.storage = runtime.state.Storage
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err

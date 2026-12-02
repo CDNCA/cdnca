@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2153 # CDNCA_* come from the environment file the entrypoint writes
+# First boot (cdnca-docker-firstboot.service): runs the unmodified installer of
+# this image with the settings passed as CDNCA_* environment variables and the
+# secret files under /etc/cdnca-docker/secrets. Writes the installed marker only
+# after the installer succeeded; a failed run is retried on the next start or
+# with `systemctl restart cdnca-docker-firstboot`.
+set -Eeuo pipefail
+umask 077
+readonly SHARE=/usr/lib/cdnca-docker
+readonly RELEASE=$SHARE/release
+readonly SECRETS=/etc/cdnca-docker/secrets
+readonly ENV_FILE=/run/cdnca-docker/firstboot.env
+readonly DONE=/var/lib/cdnca-docker-state/installed
+fail() { printf '[cdnca-docker] error: %s\n' "$*" >&2; exit 1; }
+log() { printf '[cdnca-docker] %s\n' "$*"; }
+
+[ ! -e "$DONE" ] || exit 0
+# shellcheck disable=SC1090
+[ ! -f "$ENV_FILE" ] || . "$ENV_FILE"
+role=$(cat "$SHARE/role") edition=$(cat "$SHARE/edition")
+work=$(mktemp -d /run/cdnca-docker/firstboot.XXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+
+# Root-only copy of a mounted secret (host files keep the host owner and mode;
+# the installers accept only root-owned 0400/0600 files). Empty when absent.
+secret() {
+  [ -f "$SECRETS/$1" ] || return 0
+  install -m 0600 -o root -g root -- "$SECRETS/$1" "$work/$1"
+  printf '%s' "$work/$1"
+}
+need() { [ -n "${!1:-}" ] || fail "set $1"; }
+
+args=(-y --no-ssh-guard)
+[ -z "${CDNCA_LANG:-}" ] || args+=(--lang "$CDNCA_LANG")
+if [ "$role" = control ]; then
+  need CDNCA_MASTER_HOST; need CDNCA_CERTIFICATE_EMAIL; need CDNCA_ADMIN_USERNAME
+  password=$(secret admin_password)
+  [ -n "$password" ] || fail "put the administrator password in $SECRETS/admin_password"
+  args+=(--native-package-file "$RELEASE/cdnca-control-native.tar" --native-trust-file "$RELEASE/artifacts.json"
+    --master-host "$CDNCA_MASTER_HOST" --certificate-email "$CDNCA_CERTIFICATE_EMAIL"
+    --admin-username "$CDNCA_ADMIN_USERNAME" --admin-password-file "$password")
+  [ -z "${CDNCA_MASTER_PORT:-}" ] || args+=(--master-port "$CDNCA_MASTER_PORT")
+  [ -z "${CDNCA_DOMAIN:-}" ] || args+=(--domain "$CDNCA_DOMAIN")
+  [ -z "${CDNCA_GATEWAY_PORTS:-}" ] || args+=(--gateway-ports "$CDNCA_GATEWAY_PORTS")
+  args+=(--release-server "${CDNCA_RELEASE_SERVER:-https://www.cdnca.com/downloads/ce}")
+  installer=$RELEASE/install-control.sh
+else
+  need CDNCA_CONTROL_PLANE
+  args+=(--control-plane "$CDNCA_CONTROL_PLANE")
+  token=$(secret node_token) key=$(secret registration_key)
+  if [ -n "$token" ]; then args+=(--enrollment-token-stdin); input=$token
+  elif [ -n "$key" ]; then args+=(--registration-key-stdin); input=$key
+  else fail "put the registration key from the console install command in $SECRETS/registration_key"
+  fi
+  installer=$RELEASE/install-node.sh
+fi
+# Further installer options, split on white space (for example the gateway
+# addresses of the console node command, or --public-cert-file for the control plane).
+read -r -a extra <<<"${CDNCA_INSTALL_ARGS:-}"
+args+=(${extra[@]+"${extra[@]}"})
+
+# A node install that stopped half way continues with the same command plus --resume (the installer refuses a
+# second first install over its own install record, /var/lib/cdnca-node-install/state).
+[ "$role" != node ] || [ ! -e /var/lib/cdnca-node-install/state ] || args+=(--resume)
+
+log "installing $role ($edition) with $(basename "$installer")"
+rc=0
+if [ "$role" = control ]; then
+  bash "$installer" "${args[@]}" </dev/null || rc=$?
+else
+  bash "$installer" "${args[@]}" <"$input" || rc=$?
+  # A node started together with (or right after) its control plane can be refused at first (the Gateway
+  # not ready yet): retry by itself (with --resume once the installer kept its install record), backing
+  # off 30 s doubling to 5 min, 10 times (~35 min) before the unit fails and waits for a restart.
+  attempt=0 delay=30
+  while [ "$rc" != 0 ] && [ "$rc" != 3 ] && [ "$attempt" -lt 10 ]; do
+    attempt=$((attempt + 1))
+    log "node install failed (exit $rc); retrying in ${delay}s ($attempt/10)"
+    sleep "$delay"
+    delay=$(( delay * 2 > 300 ? 300 : delay * 2 ))
+    [ ! -e /var/lib/cdnca-node-install/state ] || case " ${args[*]} " in *" --resume "*) ;; *) args+=(--resume) ;; esac
+    rc=0
+    bash "$installer" "${args[@]}" <"$input" || rc=$?
+  done
+fi
+# Node exit 3 = installed_pending_initialization: the Agent runs and waits to be initialised in the console.
+# Keep finishing the install the installer's way (same command plus --resume, empty stdin: an enrolled node
+# needs no credential) every 30 s until it serves, so initialising the node in the console is the only step.
+if [ "$role" = node ] && [ "$rc" = 3 ]; then
+  log 'node installed, waiting for initialization: initialise it in the console (Nodes, pending tab)'
+  case " ${args[*]} " in *" --resume "*) ;; *) args+=(--resume) ;; esac
+  while [ "$rc" = 3 ]; do
+    sleep 30
+    rc=0
+    bash "$installer" "${args[@]}" </dev/null >>/var/log/cdnca-docker-firstboot-resume.log 2>&1 || rc=$?
+  done
+fi
+[ "$rc" = 0 ] || exit "$rc"
+install -d -m 0700 "$(dirname "$DONE")"
+date -u +%FT%TZ >"$DONE"
+if [ "$role" = control ]; then log 'control plane installed; summary: /root/cdnca-install-summary.txt'
+else log 'node installed and serving'; fi

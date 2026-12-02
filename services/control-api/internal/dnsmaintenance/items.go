@@ -27,7 +27,12 @@ func (worker *Worker) repair(ctx context.Context, claim jobstate.Claim, scopeID 
 	if !ok {
 		return CodeAllocationMissing
 	}
-	target, err := worker.targets.RepairTarget(ctx, scopeID, dnsacme.PlatformProviderCopyID(scopeID), owner)
+	accounts, err := worker.platform.PlatformAccountIDs(ctx)
+	if err != nil {
+		return CodeProviderUnavailable
+	}
+	copies, accountOf := platformCopies(accounts, scopeID)
+	target, err := worker.targets.RepairTarget(ctx, scopeID, copies, owner)
 	if err != nil {
 		return CodeAllocationMissing
 	}
@@ -42,7 +47,7 @@ func (worker *Worker) repair(ctx context.Context, claim jobstate.Claim, scopeID 
 	if err != nil {
 		return CodeReconcileFailed
 	}
-	providerType, credentials, err := worker.platform.PlatformCredentials(ctx)
+	providerType, credentials, err := worker.platform.PlatformAccountCredentials(ctx, accountOf[target.ProviderID])
 	if err != nil {
 		return credentialFailure(err)
 	}
@@ -169,7 +174,12 @@ func (worker *Worker) cleanup(ctx context.Context, claim jobstate.Claim, scopeID
 	if claimed[record.Name] || record.Name == canonicalOwner(zoneName) {
 		return CodeRecordChanged
 	}
-	providerType, credentials, err := worker.platform.PlatformCredentials(ctx)
+	zoneAccounts, err := worker.platform.PlatformZoneAccounts(ctx)
+	if err != nil {
+		return CodeProviderUnavailable
+	}
+	account := zoneAccounts[record.ZoneID]
+	providerType, credentials, err := worker.platform.PlatformAccountCredentials(ctx, account)
 	if err != nil {
 		return credentialFailure(err)
 	}
@@ -178,7 +188,7 @@ func (worker *Worker) cleanup(ctx context.Context, claim jobstate.Claim, scopeID
 	if err != nil {
 		return providerFailure(err)
 	}
-	config := providerConfig(dnsacme.PlatformTenant{TenantID: claim.Job.TenantID, ScopeID: scopeID}, providerType,
+	config := providerConfig(dnsacme.PlatformTenant{TenantID: claim.Job.TenantID, ScopeID: scopeID}, account, providerType,
 		credentials, record.ZoneID, zoneName, apex)
 	current, err := worker.remote.ListZoneRecords(ctx, config, record.Name)
 	if err != nil {

@@ -393,6 +393,15 @@ load_console_defaults() {
   # console on a private-CA or temporary self-signed certificate); the origin
   # is otherwise only set later by normalise_defaults.
   CONTROL_PLANE_ORIGIN=${CONTROL_PLANE_ORIGIN:-$(printf '%s' "${CONTROL_PLANE%/}" | sed -E 's#^(https?://[^/]+).*#\1#')}
+  # Only the pin was given (--control-plane-ca-sha256 without a CA file: the Docker node image, a hand-typed
+  # command): bootstrap the private CA now, against the pin, so these defaults are read over the pinned CA
+  # (normalise_defaults sets the same URLs; prepare_control_plane_ca later only re-verifies the file).
+  if [ -z "$CONTROL_PLANE_CA_FILE" ] && [ -n "$CONTROL_PLANE_CA_SHA256" ] && [ "${CONTROL_PLANE%%:*}" = https ] &&
+    command -v openssl >/dev/null 2>&1; then
+    CONTROL_PLANE_CA_URL=${CONTROL_PLANE_CA_URL:-${CONTROL_PLANE}/downloads/gateway-ca.pem}
+    CONTROL_PLANE_CA_FALLBACK_URL=${CONTROL_PLANE_CA_FALLBACK_URL:-${CONTROL_PLANE_CA_URL}}
+    prepare_control_plane_ca || fail 'management CA bootstrap failed: cannot download the management CA'
+  fi
   body=$(curl_download "${CONTROL_PLANE%/}/downloads/node-install-defaults" \
     -fsSL --connect-timeout 10 --max-time 30 --max-filesize 4096) ||
     fail 'cannot read node install defaults from the management console; copy a new install command from the management console'
@@ -2046,7 +2055,7 @@ REQUIRED_DATA = {
     'lua/share/cdnca/challenge/crypto.lua', 'lua/share/cdnca/challenge/ip.lua',
     'lua/l4geo/engine.lua', 'lua/l4geo/cdnca_l4_geo.lua',
     'lua/share/cdnca/security/cdnca_iplib.lua', 'lua/l4geo/cdnca_iplib.lua',
-    'lua/share/cdnca/httppolicy/engine.lua', 'lua/share/cdnca/firewallaction/engine.lua', 'lua/share/cdnca/siteaccess/engine.lua', 'lua/share/cdnca/errorpage/handler.lua', 'lua/share/cdnca/originauth/engine.lua', 'lua/share/cdnca/originauth/crypto.lua', 'lua/share/cdnca/dynroute/cdnca_dynroute.lua', 'lua/share/cdnca/sched302/cdnca_sched302.lua', 'lua/share/cdnca/dynroute/cdnca_telemetry.lua', 'lua/share/cdnca/dynroute/cdnca_webp.lua', 'lua/share/cdnca/dynroute/cdnca_rum.lua', 'lua/share/cdnca/dynroute/cdnca_rewrite.lua', 'lua/share/cdnca/dynroute/cdnca_webp_codec.lua', 'lua/share/cdnca/dynroute/cdnca_security.lua', 'lua/share/cdnca/dynroute/cdnca_managed_waf.lua', 'lua/share/cdnca/dynroute/cdnca_rule_plan.lua', 'lua/share/cdnca/dynroute/cdnca_bot.lua',
+    'lua/share/cdnca/httppolicy/engine.lua', 'lua/share/cdnca/firewallaction/engine.lua', 'lua/share/cdnca/siteaccess/engine.lua', 'lua/share/cdnca/errorpage/handler.lua', 'lua/share/cdnca/originauth/engine.lua', 'lua/share/cdnca/originauth/crypto.lua', 'lua/share/cdnca/dynroute/cdnca_dynroute.lua', 'lua/share/cdnca/sched302/cdnca_sched302.lua', 'lua/share/cdnca/dynroute/cdnca_telemetry.lua', 'lua/share/cdnca/dynroute/cdnca_webp.lua', 'lua/share/cdnca/dynroute/cdnca_rum.lua', 'lua/share/cdnca/dynroute/cdnca_rewrite.lua', 'lua/share/cdnca/dynroute/cdnca_content_block.lua', 'lua/share/cdnca/dynroute/cdnca_peer.lua', 'lua/share/cdnca/dynroute/cdnca_webp_codec.lua', 'lua/share/cdnca/dynroute/cdnca_security.lua', 'lua/share/cdnca/dynroute/cdnca_managed_waf.lua', 'lua/share/cdnca/dynroute/cdnca_rule_plan.lua', 'lua/share/cdnca/dynroute/cdnca_bot.lua',
 }
 
 def require(condition, reason):

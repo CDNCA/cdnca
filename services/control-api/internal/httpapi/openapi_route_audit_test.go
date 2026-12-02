@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/cdnca/cdnca/services/control-api/internal/contentblockhttp"
 )
 
 // TestOpenAPIRouteAudit verifies that every path in control.yaml has a
@@ -133,6 +135,10 @@ func TestOpenAPIRouteAudit(t *testing.T) {
 		"GET /v1/admin/market/plugin-library",
 		"POST /v1/admin/market/plugin-downloads",
 	} {
+		addPattern(p)
+	}
+	// contentblockhttp.Routes (mountContentBlocks).
+	for _, p := range contentblockhttp.Routes {
 		addPattern(p)
 	}
 

@@ -804,13 +804,30 @@ end
 -- node that is an endpoint of the site's L2 pool (l2_self), or for a
 -- request an L1 marked as an L2 hop (X-Cdnca-L2-Hop, the skeleton replaces
 -- a visitor's own), an L2 pool becomes the direct pool.
-local function select_route(plan)
+local function own_route(plan)
     local pool, fallback, route = route_of(plan)
     if pool.kind == "l2" and plan.default_fallback then
         if plan.l2_self then
             return plan.default_fallback, nil, "l2_self"
         elseif ngx_var.http_x_cdnca_l2_hop == "1" then
             return plan.default_fallback, nil, "l2_hop"
+        end
+    end
+    return pool, fallback, route
+end
+
+-- node peer cache (ADR 0035, cdnca_peer; nil without a ring): a visitor's
+-- cacheable request goes to its key's owner first, its own route (pool and
+-- fallback) after it: pool, fallback, route, second fallback.
+local peer_mod
+_M.peer_hook = function(module) peer_mod = module end
+
+local function select_route(plan)
+    local pool, fallback, route = own_route(plan)
+    if peer_mod then
+        local peer = peer_mod.route(plan)
+        if peer then
+            return peer, pool, "peer", fallback
         end
     end
     return pool, fallback, route
@@ -1287,10 +1304,18 @@ local function select_endpoint(phase, now)
 end
 _M._select_endpoint = select_endpoint
 
--- ngx_http_upstream_free_round_robin_peer
+-- ngx_http_upstream_free_round_robin_peer. A peer pool's (ADR 0035) outcome
+-- goes to the node's breaker (cdnca_peer.settle); failed nil is the owner's
+-- refusal, which counts neither way.
 local function free_peer(phase, index, failed, now)
     local pool, peer = phase.pool, phase.peers[index]
     peer.conns = max(0, peer.conns - 1)
+    if pool.peer then
+        if failed ~= nil then
+            peer_mod.settle(pool, failed)
+        end
+        return
+    end
     if pool.single then
         peer.fails = 0
         return
@@ -1311,6 +1336,7 @@ end
 _M._algorithms = ALGORITHMS
 _M._new_phase = new_phase
 _M._free_peer = free_peer
+_M._compile_pool = compile_pool -- cdnca_peer's member pools (ADR 0035)
 _M._find_point = find_point
 _M._chash_points = chash_points
 
@@ -1340,8 +1366,13 @@ end
 ------------------------------------------------------------------------
 -- what the origin receives (v7 siteruntimev2 origin_forwarding.go)
 
+-- TLS_SCHEMES: endpoint schemes reached over TLS; GRPC_SCHEMES: endpoint
+-- schemes passed with grpc_pass (gRPC 回源, SITE_ORIGIN_GRPC)
+local TLS_SCHEMES = { https = true, grpcs = true }
+local GRPC_SCHEMES = { grpc = true, grpcs = true }
+
 local function default_port(scheme)
-    return scheme == "https" and 443 or 80
+    return TLS_SCHEMES[scheme] and 443 or 80
 end
 
 local function public_port()
@@ -1425,7 +1456,7 @@ end
 -- the L2 serves the same site object and goes to the origin by the site's
 -- origin settings. Any other endpoint is itself.
 local function hop_endpoint(plan, current, pool, endpoint)
-    if pool.kind ~= "l2" or not plan.l2_passthrough then
+    if not pool.peer and (pool.kind ~= "l2" or not plan.l2_passthrough) then
         return endpoint
     end
     local view = {}
@@ -1550,7 +1581,7 @@ local function write_request(plan, pool, endpoint)
     local values = { request_host(pool, endpoint) }
     values[2], values[3], values[4] = forwarded(plan, pool)
     values[5], values[6] = upgrade_headers(plan, pool)
-    values[7] = pool.kind == "l2" and "1" or "" -- X-Cdnca-L2-Hop (L2_ROUTING v2)
+    values[7] = pool.peer and peer_mod.mark() or pool.kind == "l2" and "1" or "" -- X-Cdnca-L2-Hop (L2_ROUTING v2; ADR 0035 peer mark)
     local names = { "cdnca_origin_host", "cdnca_origin_xff", "cdnca_origin_real_ip", "cdnca_origin_proto",
         "cdnca_origin_upgrade", "cdnca_origin_connection", "cdnca_origin_l2_hop" }
     local changed = false
@@ -1582,6 +1613,9 @@ end
 -- variables proxy_pass, Host, the forwarding headers and proxy_ssl_name
 -- read are written for the first choice; the balancer rewrites them (and
 -- rebuilds the upstream request) when an attempt needs other values.
+-- Returns the gRPC pass location (edgeskeleton GRPCLocation) when the
+-- chosen pool reaches the origin over grpc/grpcs, nil otherwise: every pool
+-- of a gRPC site is gRPC of one trust (edgesite validateSiteGRPC).
 function _M.access()
     local plan, current = current_plan()
     if not plan then
@@ -1590,13 +1624,13 @@ function _M.access()
     if websocket_refused(plan) then
         return ngx.exit(ngx.HTTP_FORBIDDEN)
     end
-    local pool, fallback = select_route(plan)
+    local pool, fallback, _, fallback2 = select_route(plan)
     local endpoint = hop_endpoint(plan, current, pool, pool.endpoints[1])
     ngx_var.cdnca_origin_scheme = endpoint.scheme
     write_request(plan, pool, endpoint)
-    ngx_var.cdnca_origin_sni = endpoint.scheme == "https" and tls_name(pool, endpoint) or ""
+    ngx_var.cdnca_origin_sni = TLS_SCHEMES[endpoint.scheme] and tls_name(pool, endpoint) or ""
     -- (nil from an unusable visitor host: "", the balancer fails the attempt)
-    for _, candidate in ipairs({ pool, fallback }) do
+    for _, candidate in ipairs({ pool, fallback, fallback2 }) do
         for _, value in ipairs(candidate.endpoints) do
             if value.hostname then
                 resolve(value.host)
@@ -1612,6 +1646,9 @@ function _M.access()
         end
         ngx.ctx.cdnca_origin_signed_pool = pool.id
     end
+    if GRPC_SCHEMES[endpoint.scheme] then
+        return endpoint.trust == "none" and "@cdnca_grpc_noverify" or "@cdnca_grpc"
+    end
 end
 
 local function exit_status(status)
@@ -1623,7 +1660,7 @@ end
 -- connection is only ever reused within its pool.
 local origintls
 local function peer(ctx, pool, endpoint, address, port)
-    local tls = endpoint.scheme == "https"
+    local tls = TLS_SCHEMES[endpoint.scheme] == true
     local view = { scheme = endpoint.scheme, host = endpoint.host, port = port,
         sni = tls and tls_name(pool, endpoint) or nil, trust_anchor = endpoint.trust }
     if tls then
@@ -1651,7 +1688,7 @@ local function peer(ctx, pool, endpoint, address, port)
     if tls then
         key = origintls.key(ctx.site, pool.raw, view)
     else
-        key = "http||-|" .. (ctx.plan.auth[pool.id] and (ctx.plan.auth[pool.id].secret.id .. "@" ..
+        key = (endpoint.scheme == "grpc" and "grpc||-|" or "http||-|") .. (ctx.plan.auth[pool.id] and (ctx.plan.auth[pool.id].secret.id .. "@" ..
             string.format("%d", ctx.plan.auth[pool.id].secret.revision)) or "-")
     end
     key = key .. "|" .. ctx.plan.site_id .. "|" .. pool.id
@@ -1679,11 +1716,11 @@ function _M.balancer()
             ngx.log(ngx.ERR, "cdnca origin: balancer reached without a selected site")
             return ngx.exit(ngx.ERROR)
         end
-        local pool, fallback, route = select_route(plan)
+        local pool, fallback, route, fallback2 = select_route(plan)
         local method = ngx_var.request_method
         ctx = {
             plan = plan, site = current, route = route,
-            phase = new_phase(plan, pool), fallback = fallback,
+            phase = new_phase(plan, pool), fallback = fallback, fallback2 = fallback2,
             -- only these may be sent twice (format: bodyless GET/HEAD)
             idempotent = pool.retry_methods[method] == true and bodyless(),
         }
@@ -1694,7 +1731,12 @@ function _M.balancer()
         local previous = ctx.last
         ctx.last = nil
         if previous then
-            free_peer(previous.phase, previous.index, state == "failed", now)
+            local failed = state == "failed"
+            -- the owner refused a peer hop (ADR 0035 §5, §6): own route, not a failure
+            if failed and status == 503 and previous.phase.pool.peer and peer_mod.refused() then
+                failed = nil
+            end
+            free_peer(previous.phase, previous.index, failed, now)
         end
         if not ctx.idempotent and (previous_attempt_value(ngx_var.upstream_bytes_sent) or 0) > 0 then
             -- non-idempotent request already (partly) sent: never again
@@ -1706,7 +1748,7 @@ function _M.balancer()
                 return exit_status(status)
             end
             ctx.phase = new_phase(ctx.plan, ctx.fallback)
-            ctx.fallback = nil
+            ctx.fallback, ctx.fallback2 = ctx.fallback2, nil
         end
     end
 
@@ -1724,7 +1766,7 @@ function _M.balancer()
             return exit_status(ngx.HTTP_BAD_GATEWAY)
         end
         ctx.phase = new_phase(ctx.plan, ctx.fallback)
-        ctx.fallback = nil
+        ctx.fallback, ctx.fallback2 = ctx.fallback2, nil
     end
 
     local phase = ctx.phase
@@ -1847,11 +1889,26 @@ _M._rewrite_location = rewrite_location
 -- header_filter(): Location / Refresh naming an origin's own address go
 -- back to the visitor's host; a sticky pool's token for a new visitor.
 function _M.header_filter()
-    local ctx = ngx.ctx.cdnca_origin
+    local request_ctx = ngx.ctx
+    local ctx = request_ctx.cdnca_origin
     if not ctx or not ctx.last then
         return
     end
     local pool = ctx.last.phase.pool
+    -- a signed request (对象存储私有桶, D5b) the bucket refused: say which
+    -- site, pool and signing identity, and the bucket's own request ID /
+    -- error code, so a wrong key or region is found in the error log
+    local signed = request_ctx.cdnca_origin_signed_pool
+    if signed and ngx.status == 403 then
+        local auth = ctx.plan.auth[signed]
+        ngx.log(ngx.WARN, "cdnca originauth: origin refused the signed request (403) site=", tostring(ctx.plan.site_id),
+            " pool=", signed, " secret=", auth and auth.secret and tostring(auth.secret.id) or "-",
+            "@", auth and auth.secret and tostring(auth.secret.revision) or "-",
+            " endpoint=", auth and tostring(auth.endpoint) or "-",
+            " oss_ec=", tostring(ngx.header["x-oss-ec"] or "-"),
+            " request_id=", tostring(ngx.header["x-amz-request-id"] or ngx.header["x-oss-request-id"]
+                or ngx.header["x-cos-request-id"] or "-"))
+    end
     if pool.kind == "origin" then
         local names = pool.origin_names
         local location = ngx.header["Location"]

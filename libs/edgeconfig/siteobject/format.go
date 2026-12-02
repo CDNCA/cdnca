@@ -151,6 +151,9 @@ type KeyDocument struct {
 	// "") included, so a scope whose newer publication was refused cannot
 	// bring back an older value.
 	NodeFactsAt int64 `json:"node_facts_at,omitempty"`
+	// PeerCache (PEER_CACHE v1, ADR 0035; peer_cache.go) is the node peer
+	// cache rings of this release's websites this node is a member of.
+	PeerCache *PeerCache `json:"peer_cache,omitempty"`
 }
 
 // NodeRegionAPIVersion is the CAPABILITY_NAME_NODE_REGION version an Agent
@@ -349,6 +352,9 @@ func ParseKeyDocument(raw []byte) (KeyDocument, error) {
 	}
 	if storage := document.NodeStorage; storage != nil && (storage.IsZero() || !storage.Validate()) {
 		return KeyDocument{}, fmt.Errorf("%w: key document node storage", ErrInvalid)
+	}
+	if !document.PeerCache.Validate() {
+		return KeyDocument{}, fmt.Errorf("%w: key document peer cache", ErrInvalid)
 	}
 	if document.NodeFactsAt < 0 || document.NodeFactsAt > maxSafeInteger {
 		return KeyDocument{}, fmt.Errorf("%w: key document node facts time", ErrInvalid)

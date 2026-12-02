@@ -756,8 +756,8 @@ describe('NodeLineGroupsPage', () => {
     expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1)
 
     await user.click(screen.getByRole('button', { name: '刷新并对账' }))
-    await waitFor(() => expect(fetchSpy.mock.calls.filter(([input, init]) => !init?.method && !String(input).startsWith('/v1/l2-configs'))).toHaveLength(2))
-    const listHeaders = new Headers(fetchSpy.mock.calls.filter(([input, init]) => !init?.method && !String(input).startsWith('/v1/l2-configs'))[1][1]?.headers)
+    await waitFor(() => expect(fetchSpy.mock.calls.filter(([input, init]) => !init?.method && !String(input).startsWith('/v1/l2-configs') && !String(input).includes('/peer-cache'))).toHaveLength(2))
+    const listHeaders = new Headers(fetchSpy.mock.calls.filter(([input, init]) => !init?.method && !String(input).startsWith('/v1/l2-configs') && !String(input).includes('/peer-cache'))[1][1]?.headers)
     expect(listHeaders.get('Authorization')).toBe('Bearer token-after-refresh')
     await user.click(screen.getByRole('button', { name: '使用同一请求重试' }))
     expect(await screen.findByText('线路组新版本已保存')).toBeInTheDocument()
@@ -1377,7 +1377,7 @@ describe('NodeLineGroupsPage', () => {
     expect(await screen.findByText('操作结果待确认', { selector: '.cdnca-outcome-bar .ant-alert-message' })).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '刷新并对账' }))
-    await waitFor(() => expect(fetchSpy.mock.calls.filter(([input, init]) => !init?.method && !String(input).startsWith('/v1/l2-configs'))).toHaveLength(2))
+    await waitFor(() => expect(fetchSpy.mock.calls.filter(([input, init]) => !init?.method && !String(input).startsWith('/v1/l2-configs') && !String(input).includes('/peer-cache'))).toHaveLength(2))
     expect(screen.getByText('刷新并对账').closest('button')).not.toHaveClass('ant-btn-loading')
     expect(screen.getByRole('button', { name: '使用同一请求重试' })).toBeEnabled()
     expect(screen.getByRole('button', { name: '新增分组' })).toBeDisabled()

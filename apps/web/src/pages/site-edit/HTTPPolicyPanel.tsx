@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Checkbox, Input, InputNumber, Modal, Radio, Space, Spin, Switch, type TableColumnsType } from 'antd'
+import { Alert, Button, Checkbox, Input, InputNumber, Modal, Radio, Space, Switch, type TableColumnsType } from 'antd'
 import { Plus, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -131,7 +131,6 @@ export default function HTTPPolicyPanel(props: HTTPPolicyPanelProps) {
     [props.scopeId, props.scopeKind, props.sessionEpoch, props.siteId, props.siteScopeId, props.tenantId, props.userId])
   const owner = JSON.stringify(ownerParts)
   const queryKey = useMemo(() => ['site-http-policy', ...ownerParts], [ownerParts])
-  const previewKey = useMemo(() => ['site-http-policy-preview', ...ownerParts], [ownerParts])
   const platformAdmin = props.permissions.includes('platform.admin')
   // Administrators address the site's tenant scope and write there directly
   // (site-parity3b; the service checks the platform role in that scope).
@@ -170,18 +169,6 @@ export default function HTTPPolicyPanel(props: HTTPPolicyPanelProps) {
       return result
     },
   })
-  const previewQuery = useQuery({
-    queryKey: previewKey,
-    enabled: canRead,
-    retry: false,
-    queryFn: async () => {
-      const token = currentAccess(props, 'http_policies.read')
-      if (!token) throw new ApiError('Session changed', 401, 'authentication_required')
-      const result = await httpPoliciesApi.preview(token, targetScopeId)
-      if (!currentAccess(props, 'http_policies.read')) throw new ApiError('Session changed', 401, 'authentication_required')
-      return result
-    },
-  })
   const policy = policyQuery.data?.items[0]
   // the upload limit of this site while it has no policy (the node's system limit)
   const systemMax = policyQuery.data?.system_max_upload_bytes ?? MAX_HTTP_POLICY_UPLOAD_BYTES
@@ -216,8 +203,7 @@ export default function HTTPPolicyPanel(props: HTTPPolicyPanelProps) {
     if (principal && state.sessionEpoch === props.sessionEpoch && principal.scope_kind === props.scopeKind && principal.scope_id === props.scopeId &&
       principal.tenant_id === props.tenantId && principal.user_id === props.userId) return
     queryClient.removeQueries({ queryKey, exact: true })
-    queryClient.removeQueries({ queryKey: previewKey, exact: true })
-  }, [previewKey, props.scopeId, props.scopeKind, props.sessionEpoch, props.tenantId, props.userId, queryClient, queryKey])
+  }, [props.scopeId, props.scopeKind, props.sessionEpoch, props.tenantId, props.userId, queryClient, queryKey])
 
   const mutation = useMutation({
     retry: false,
@@ -257,7 +243,6 @@ export default function HTTPPolicyPanel(props: HTTPPolicyPanelProps) {
       attemptRef.current = null
       setAttemptID(null)
       setWriteError(null)
-      void queryClient.invalidateQueries({ queryKey: previewKey, exact: true })
     },
     onError: (error, id) => {
       if (attemptRef.current?.id !== id || attemptRef.current.owner !== owner) return
@@ -364,7 +349,6 @@ export default function HTTPPolicyPanel(props: HTTPPolicyPanelProps) {
       attemptRef.current = null
       setAttemptID(null)
       setWriteError(null)
-      void previewQuery.refetch()
     }
     setAbandoning(false)
   }
@@ -429,8 +413,6 @@ export default function HTTPPolicyPanel(props: HTTPPolicyPanelProps) {
     return props.children ? props.children(null, state) : state
   }
 
-  const preview = previewQuery.data
-  const included = preview?.snapshot.sites.some((site) => site.site_id === props.siteId) ?? false
   const uploadMode = config.max_upload_bytes === systemMax ? 'system' : config.max_upload_bytes === MAX_HTTP_POLICY_UPLOAD_BYTES ? 'max' : 'custom'
   const custom = uploadMode === 'custom'
   const updateReferer = (changes: Partial<RefererDraft>) => { setWriteError(null); setRefererDraft((current) => ({ ...current, ...changes })); commits.requestUnlessTyping() }
@@ -592,11 +574,6 @@ export default function HTTPPolicyPanel(props: HTTPPolicyPanelProps) {
           draft={redirectDialog.index === null ? null : redirectDialog.list === 'rewrites'
             ? draftFromRewrite(config.rewrites[redirectDialog.index]!) : draftFromRedirect(config.redirects[redirectDialog.index]!)} />
       ) : null}
-      {/* 「暂无 HTTP 策略」与发布预览原是分区末尾的散落文字，收进一张整行卡片 */}
-      <SettingGroup title={t('publicationPreview')} className="is-wide" help={!policy ? t('empty') : undefined}>
-        {preview ? <Alert type="info" message={t('previewSummary', { revision: preview.snapshot.policy_version, included: t(included ? 'previewIncluded' : 'previewExcluded') })}
-          description={<code>{preview.sha256}</code>} /> : previewQuery.isPending ? <Spin size="small" /> : <Alert type="info" message={t('previewUnavailable')} />}
-      </SettingGroup>
     </>,
   }
   if (props.children) return props.children(parts, null)

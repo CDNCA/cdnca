@@ -39,6 +39,7 @@ readonly ED25519_TOOL="/usr/local/libexec/cdnca/cdnca-ed25519"
 
 LICENSING_SERVER=""
 LICENSING_SERVER_FALLBACK=""
+NODE_DOWNLOADS_SOURCE=""
 MASTER_HOST=""
 MASTER_PORT=""
 CONTROL_DOMAIN=""
@@ -2598,6 +2599,8 @@ normalise_defaults() {
   LICENSING_SERVER=${LICENSING_SERVER%/}
   LICENSING_SERVER_FALLBACK=${LICENSING_SERVER_FALLBACK:-$LICENSING_SERVER}
   LICENSING_SERVER_FALLBACK=${LICENSING_SERVER_FALLBACK%/}
+  # control-api refreshes the served node package from an https release server only.
+  case "$LICENSING_SERVER" in https://*) NODE_DOWNLOADS_SOURCE=$LICENSING_SERVER ;; *) NODE_DOWNLOADS_SOURCE= ;; esac
   [ -n "$MASTER_HOST" ] || fail 'public control-plane host was not provided'
   MASTER_PORT=${MASTER_PORT:-443}
   CONTROL_DOMAIN=${CONTROL_DOMAIN:-$MASTER_HOST}
@@ -3827,6 +3830,8 @@ DNS_RECONCILE_PROPAGATION_PUBLIC_QUORUM=2
 CNAME_ALLOCATION_HMAC_KEY_ID=cname-allocation-v1
 CNAME_ALLOCATION_HMAC_KEY=${CNAME_ALLOCATION_HMAC_KEY_BASE64}
 LICENSE_SERVICE_URL=
+# cdncaCE: the console's node package (/downloads/edge-agent/latest) follows the release server it was installed from.
+CONTROL_NODE_DOWNLOADS_SOURCE=${NODE_DOWNLOADS_SOURCE:-}
 # Market member and plugin runtime mTLS ride the T1 tunnel (wss://<host>:443/mtls/v1/tunnel/<target>
 # through the CDN, inner TLS unchanged); direct dials host:port.
 PLUGIN_RUNTIME_MTLS_TRANSPORT=tunnel

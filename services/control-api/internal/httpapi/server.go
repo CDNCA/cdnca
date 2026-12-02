@@ -262,8 +262,11 @@ type Config struct {
 	PlatformPolicyState *platformpolicy.State
 	// SecurityBanStore is the ban list store whose writes wake the ban list
 	// distributor (nil: a store of its own, no wake-up).
-	SecurityBanStore          *securityban.Store
-	SiteTransferCertificates  site.TransferCertificates // 更换所属用户 carries the uploaded certificate (nil: not carried)
+	SecurityBanStore         *securityban.Store
+	SiteTransferCertificates site.TransferCertificates // 更换所属用户 carries the uploaded certificate (nil: not carried)
+	// SiteObjectStorageSigner signs private object storage origins
+	// (originstorage); nil refuses them (object_storage_signing_unavailable).
+	SiteObjectStorageSigner   site.ObjectStorageSigner
 	ControlUpgradeService     *controlupgrade.Service
 	MaintenanceUpgradeRuntime controlupgrade.MaintenanceRuntime
 	DNSCredentialCipher       dnsacme.CredentialCipher
@@ -470,7 +473,7 @@ func New(pool *pgxpool.Pool, identityService *identity.Service, config Config) *
 		nodeMonitoringOverrides:       newNodeMonitoringOverrideStore(pool, config.Now),
 		nodeServing:                   newNodeServingStore(pool),
 		nodePortTransitionReady:       config.NodePortTransitionReady,
-		sites:                         site.NewService(site.NewStoreWithClock(pool, config.Now, config.EntitlementTrust).WithTransferCertificates(config.SiteTransferCertificates).WithNodeOfflineAfter(config.NodePresenceOfflineAfter)),
+		sites:                         site.NewService(site.NewStoreWithClock(pool, config.Now, config.EntitlementTrust).WithTransferCertificates(config.SiteTransferCertificates).WithNodeOfflineAfter(config.NodePresenceOfflineAfter)).WithObjectStorageSigner(config.SiteObjectStorageSigner),
 		siteGroups:                    config.SiteGroupService,
 		streams:                       streamService,
 		streamGroups:                  streamService,
@@ -961,6 +964,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/sites/{id}/content-rewrite", s.handleGetSiteContentRewrite)
 	mux.HandleFunc("PUT /v1/sites/{id}/content-rewrite", s.handlePutSiteContentRewrite)
 	mux.HandleFunc("POST /v1/sites/{id}/content-rewrite/test", s.handlePostSiteContentRewriteTest)
+	s.mountContentBlocks(mux)
 	mux.HandleFunc("POST /v1/sites/{id}/auto-dns/sync", s.handleSyncSiteAutoDNS)
 	mux.HandleFunc("POST /v1/sites/{id}/access-check", s.handleCheckSiteAccess)
 	mux.HandleFunc("POST /v1/sites/{id}/republish", s.handleRepublishSite)
@@ -1028,6 +1032,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/dns/platform-zones", s.handleCreatePlatformDNSZone)
 	mux.HandleFunc("PATCH /v1/dns/platform-zones/{id}", s.handleUpdatePlatformDNSZone)
 	mux.HandleFunc("DELETE /v1/dns/platform-zones/{id}", s.handleDeletePlatformDNSZone)
+	mux.HandleFunc("GET /v1/dns/platform-accounts", s.handleListPlatformDNSAccounts)
+	mux.HandleFunc("POST /v1/dns/platform-accounts", s.handleCreatePlatformDNSAccount)
+	mux.HandleFunc("PATCH /v1/dns/platform-accounts/{id}", s.handleUpdatePlatformDNSAccount)
+	mux.HandleFunc("DELETE /v1/dns/platform-accounts/{id}", s.handleDeletePlatformDNSAccount)
+	mux.HandleFunc("POST /v1/dns/platform-accounts/{id}/connection-test", s.handleTestPlatformDNSAccount)
 	mux.HandleFunc("POST /v1/dns/zones", s.handleCreateDNSZone)
 	mux.HandleFunc("GET /v1/dns/zones", s.handleListDNSZones)
 	mux.HandleFunc("DELETE /v1/dns/zones/{id}", s.handleDeleteDNSZone)
@@ -2813,6 +2822,8 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		s.writeAPIError(w, r, http.StatusConflict, "node_storage_unsupported", "the node agent does not support cache and log directory settings; upgrade the node first")
 	case errors.Is(err, node.ErrStorageExceedsDisk):
 		s.writeAPIError(w, r, http.StatusBadRequest, "node_cache_limit_exceeds_disk", "the cache limit is larger than the disk holding the cache directory")
+	case errors.Is(err, node.ErrStorageSameDevice):
+		s.writeAPIError(w, r, http.StatusBadRequest, "node_cache_directories_same_device", "two cache directories are on the same disk")
 	case errors.Is(err, node.ErrEnrollmentDenied):
 		s.writeAPIError(w, r, http.StatusConflict, "enrollment_denied", "node is not eligible for enrollment")
 	case errors.Is(err, node.ErrInvalidToken), errors.Is(err, node.ErrTokenExpired), errors.Is(err, node.ErrTokenConsumed):
@@ -3006,6 +3017,10 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		s.writeAPIError(w, r, http.StatusUnprocessableEntity, "dns_zone_not_hosted", "the domain is not hosted by the selected DNS account")
 	case errors.Is(err, dnsacme.ErrPlatformZoneInUse):
 		s.writeAPIError(w, r, http.StatusConflict, "dns_zone_in_use", "the CNAME domain still has sites allocated")
+	case errors.Is(err, dnsacme.ErrPlatformZoneAccountLocked):
+		s.writeAPIError(w, r, http.StatusConflict, "dns_zone_account_locked", "the CNAME domain has allocated CNAMEs and keeps its DNS account")
+	case errors.Is(err, dnsacme.ErrPlatformAccountInUse):
+		s.writeAPIError(w, r, http.StatusConflict, "dns_account_in_use", "CNAME domains still use the DNS account")
 	case errors.Is(err, dnsacme.ErrConflict):
 		s.writeAPIError(w, r, http.StatusConflict, "dns_resource_conflict", "DNS or certificate resource conflicts with existing state")
 	case errors.Is(err, dnsacme.ErrRevisionConflict):

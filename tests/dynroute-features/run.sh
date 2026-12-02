@@ -3,6 +3,8 @@
 # 生产挑战安装器写入后节点预加载并拦截放行（challenge_root）。
 # 一个 --rm --network none 容器，节点运行时镜像。
 #   tests/dynroute-features/run.sh <image> [ONLY=rum,c3,install]
+# ONLY=extras (not in the default set): 内容封禁、对象存储源站
+# (私有桶签名回源)、gRPC 回源。
 # 镜像必须显式传入（本分支构建的 cdnca-native-runtime:edge-golden），不设默认值。
 set -eu
 image=${1:?usage: run.sh <image>, the native runtime image built from this branch}

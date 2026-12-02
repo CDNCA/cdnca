@@ -72,6 +72,7 @@ describe('role navigation', () => {
         '/site/cert',
         '/site/cache-clean',
         '/site/content-rewrite',
+        '/site/content-block',
         '/site/cc-rule',
         '/site/waf-rule',
         '/site/rule-packs',
@@ -121,6 +122,7 @@ describe('role navigation', () => {
         '/site/cert',
         '/site/cache-clean',
         '/site/content-rewrite',
+        '/site/content-block',
         '/site/cc-rule',
         '/site/waf-rule',
         '/site/rule-packs',
@@ -428,6 +430,7 @@ describe('role navigation', () => {
       { key: '/site/cache-clean', label: '刷新预热' },
       // 内容改写
       { key: '/site/content-rewrite', label: '内容改写' },
+      { key: '/site/content-block', label: '内容封禁' },
       { key: '/site/cc-rule', label: 'CC规则' },
       { key: '/site/waf-rule', label: 'WAF规则' },
       // PA-11 rule packs: beyond the reference menu (1.0.35 plugin platform).

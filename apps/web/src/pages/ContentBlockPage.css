@@ -1,0 +1,35 @@
+.content-block .cb-toolbar {
+  margin-bottom: 12px;
+}
+
+.content-block .cb-target-cell {
+  max-width: 420px;
+}
+
+.content-block .cb-target,
+.ant-modal .cb-target {
+  word-break: break-all;
+  white-space: normal;
+}
+
+.content-block .cb-reason {
+  display: inline-block;
+  max-width: 260px;
+  word-break: break-word;
+}
+
+.ant-modal .cb-refused {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  max-height: 160px;
+  overflow: auto;
+}
+
+@media (max-width: 480px) {
+  .content-block .cb-toolbar,
+  .content-block .cb-toolbar .ant-select,
+  .content-block .cb-toolbar .ant-input-search,
+  .content-block .cb-toolbar .ant-input-group-wrapper {
+    width: 100% !important;
+  }
+}

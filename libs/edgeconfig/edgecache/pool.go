@@ -58,7 +58,8 @@ type PoolInput struct {
 	Chunked bool
 }
 
-// Pool is the zone pool the skeleton renders; every zone is the same size.
+// Pool is the zone pool the skeleton renders; every zone is the same size
+// unless the pool is spread over several directories (Spread).
 type Pool struct {
 	Zones         int
 	KeysZoneBytes int64 // per zone, whole MiB
@@ -68,6 +69,10 @@ type Pool struct {
 	// ChunkBytes > 0: large objects are cached in chunks of this size
 	// (ADR 0021); 0 = whole objects and the policies' slices, as before.
 	ChunkBytes int64
+	// Spread (PlanSpreadPool, several cache directories): each zone's
+	// directory and sizes; nil = every zone under the one cache root at
+	// MaxBytes and KeysZoneBytes.
+	Spread *PoolSpread
 }
 
 // poolTiers maps a node's cache budget to a zone count: more zones spread the

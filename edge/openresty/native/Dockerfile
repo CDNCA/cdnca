@@ -64,6 +64,8 @@ COPY edge/openresty/dynroute/cdnca_webp.lua /usr/local/share/cdnca/dynroute/cdnc
 COPY edge/openresty/dynroute/cdnca_rum.lua /usr/local/share/cdnca/dynroute/cdnca_rum.lua
 COPY edge/openresty/dynroute/cdnca_rewrite.lua /usr/local/share/cdnca/dynroute/cdnca_rewrite.lua
 COPY edge/openresty/dynroute/cdnca_webp_codec.lua /usr/local/share/cdnca/dynroute/cdnca_webp_codec.lua
+COPY edge/openresty/dynroute/cdnca_content_block.lua /usr/local/share/cdnca/dynroute/cdnca_content_block.lua
+COPY edge/openresty/dynroute/cdnca_peer.lua /usr/local/share/cdnca/dynroute/cdnca_peer.lua
 COPY edge/openresty/sched302/cdnca_sched302.lua /usr/local/share/cdnca/sched302/cdnca_sched302.lua
 COPY --from=h3probe /out/h3probe /usr/local/bin/h3probe
 RUN /usr/local/openresty/bin/openresty -V

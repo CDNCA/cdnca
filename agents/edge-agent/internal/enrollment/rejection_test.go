@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	agentv1 "github.com/cdnca/cdnca/proto/gen/go/agent/v1"
@@ -44,8 +45,17 @@ func TestRunDoesNotRetryRejections(t *testing.T) {
 					return nil, test.err
 				}), io.NopCloser(bytes.NewReader(nil)), nil
 			}
-			if _, err := Run(context.Background(), config, testToken); !errors.Is(err, ErrEnrollmentRejected) {
+			_, err := Run(context.Background(), config, testToken)
+			if !errors.Is(err, ErrEnrollmentRejected) {
 				t.Fatalf("Run() error = %v", err)
+			}
+			// the Gateway's code and reason reach the operator (transport errors say so)
+			if want := status.Convert(test.err); status.Code(test.err) != codes.Unknown && !strings.Contains(err.Error(), want.Code().String()+": "+want.Message()) ||
+				status.Code(test.err) == codes.Unknown && !strings.Contains(err.Error(), "(transport)") {
+				t.Fatalf("Run() error = %v, want the Gateway status", err)
+			}
+			if strings.Contains(err.Error(), string(testToken)) {
+				t.Fatal("error carries the enrollment token")
 			}
 			if attempts != 1 {
 				t.Fatalf("attempts = %d, want 1", attempts)

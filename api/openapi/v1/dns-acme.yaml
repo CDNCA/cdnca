@@ -523,6 +523,129 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
+  /v1/dns/platform-accounts:
+    get:
+      operationId: listPlatformDNSAccounts
+      x-summary-zh: "列出其他 DNS 账号（默认账号之外）"
+      summary: List the DNS accounts besides the default one
+      responses:
+        '200':
+          description: The additional DNS accounts in display order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/PlatformDNSAccount'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    post:
+      operationId: createPlatformDNSAccount
+      x-summary-zh: "新增 DNS 账号（凭据先经服务商校验，随后同步到每个租户）"
+      summary: Add a DNS account (credentials verified with the provider first, then copied into every tenant)
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/PlatformDNSAccountInput'}}}
+      responses:
+        '201':
+          description: Created DNS account.
+          content: {application/json: {schema: {$ref: '#/components/schemas/PlatformDNSAccount'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422':
+          description: provider_credentials_rejected or provider_credentials_invalid.
+          content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+        '503':
+          description: provider_verification_unavailable or credential_encryption_unavailable.
+          content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+  /v1/dns/platform-accounts/{id}:
+    patch:
+      operationId: updatePlatformDNSAccount
+      x-summary-zh: "编辑 DNS 账号；不带凭据时保留原凭据（不能换服务商）"
+      summary: Edit a DNS account; without credentials the stored ones stay (the provider cannot change)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/PlatformDNSAccountInput'}}}
+      responses:
+        '200':
+          description: Updated DNS account.
+          content: {application/json: {schema: {$ref: '#/components/schemas/PlatformDNSAccount'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422':
+          description: provider_credentials_rejected or provider_credentials_invalid.
+          content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+    delete:
+      operationId: deletePlatformDNSAccount
+      x-summary-zh: "删除 DNS 账号；仍有 CNAME 域名使用时拒绝（dns_account_in_use）"
+      summary: Delete a DNS account; refused while CNAME domains use it (dns_account_in_use)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204': {description: Deleted.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/dns/platform-accounts/{id}/connection-test:
+    post:
+      operationId: testPlatformDNSAccount
+      x-summary-zh: "连接测试 - 校验 DNS 账号凭据并检查使用它的 CNAME 域名（只读）"
+      summary: "Connection test - verify a DNS account's credentials and its CNAME domains (read-only)"
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [provider_type]
+              properties:
+                provider_type: {type: string}
+                credentials: {type: object, additionalProperties: {type: string}}
+      responses:
+        '200':
+          description: The provider accepted the credentials.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [provider_type, zones]
+                properties:
+                  provider_type: {type: string}
+                  zones:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, status]
+                      properties:
+                        name: {type: string}
+                        status: {type: string, enum: [hosted, not_hosted, unchecked]}
+                        apex: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: dns_not_configured (the account is unknown or has no saved credentials).
+          content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+        '422':
+          description: provider_credentials_rejected or provider_credentials_invalid.
+          content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
   /v1/dns/zones:
     get:
       operationId: listDNSZones
@@ -1214,6 +1337,28 @@ components:
             code: {type: string}
             message: {type: string}
             at: {type: string, format: date-time}
+    PlatformDNSAccountInput:
+      type: object
+      additionalProperties: false
+      required: [name, provider_type]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 64}
+        provider_type: {type: string}
+        credentials: {type: object, additionalProperties: {type: string}, description: "All credential fields of the provider; required on create, omitted on update keeps the stored ones."}
+    PlatformDNSAccount:
+      type: object
+      required: [id, display_id, name, provider_type, identifiers, secret_saved, zones, version, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        display_id: {type: integer, minimum: 1}
+        name: {type: string}
+        provider_type: {type: string}
+        identifiers: {type: object, additionalProperties: {type: string}, description: Non-secret credential fields.}
+        secret_saved: {type: boolean}
+        zones: {type: integer, minimum: 0, description: Number of CNAME domains using the account.}
+        version: {type: integer, minimum: 1}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
     PlatformDNSZoneInput:
       type: object
       additionalProperties: false
@@ -1222,6 +1367,7 @@ components:
         name: {type: string, minLength: 1, maxLength: 253}
         remark: {type: string, maxLength: 255}
         random_allocation: {type: boolean, description: "Random allocation. New sites without a CNAME domain draw one of the marked domains (any DNS provider); with none marked they use the default CNAME domain. Allocated CNAMEs do not move. Omitted on update keeps the current value; omitted on create is false.", x-description-zh: '参与随机分配. New sites without a CNAME domain draw one of the marked domains (any DNS provider); with none marked they use the default CNAME domain. Allocated CNAMEs do not move. Omitted on update keeps the current value; omitted on create is false.'}
+        account_id: {type: string, description: "DNS account hosting the domain: an additional account's ID, or empty for the default account. Omitted on update keeps the current account (on create, the default one). A domain with allocated CNAMEs keeps its account (dns_zone_account_locked).", x-description-zh: "托管该域名的 DNS 账号：其他 DNS 账号的 ID，留空为默认账号。更新时省略则不变（新增时为默认账号）。已分配 CNAME 的域名不能换账号（dns_zone_account_locked）。"}
     PlatformDNSZone:
       type: object
       required: [id, display_id, name, remark, in_use, random_allocation, version, created_at, updated_at]
@@ -1232,6 +1378,7 @@ components:
         remark: {type: string}
         in_use: {type: boolean, description: Some tenant still has CNAME hostnames allocated under this domain.}
         random_allocation: {type: boolean, description: "Random allocation (see PlatformDNSZoneInput).", x-description-zh: 参与随机分配 (see PlatformDNSZoneInput).}
+        account_id: {type: string, format: uuid, nullable: true, description: The DNS account hosting the domain; null is the default account.}
         version: {type: integer, minimum: 1}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}

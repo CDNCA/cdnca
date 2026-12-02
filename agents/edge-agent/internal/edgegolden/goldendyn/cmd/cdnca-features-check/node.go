@@ -48,8 +48,9 @@ func withCache(site edgesite.Site) edgesite.Site {
 }
 
 type node struct {
-	root string
-	conf string
+	root      string
+	conf      string
+	activator *siteindex.Activator
 }
 
 func (n *node) openresty(args ...string) error {
@@ -71,6 +72,22 @@ func (n *node) errorLog() string {
 // runs after the state root exists and before openresty starts (the
 // challenge installer writes there); testConf is appended to the http block.
 func start(root string, sites []edgesite.Site, rum bool, challenges []edgesite.Ref, before func() error, testConf string) (*node, error) {
+	return startTuned(root, sites, rum, challenges, before, testConf, nil)
+}
+
+// workerGID is the worker group (nobody), -1 when unknown.
+func workerGID() int {
+	gid := -1
+	if group, err := user.LookupGroup("nobody"); err == nil {
+		gid, _ = strconv.Atoi(group.Gid)
+	}
+	return gid
+}
+
+// startTuned is start with tune changing the node configuration input
+// (node settings, gRPC locations) before it is rendered.
+func startTuned(root string, sites []edgesite.Site, rum bool, challenges []edgesite.Ref, before func() error, testConf string,
+	tune func(*goldendyn.ConfigInput)) (*node, error) {
 	n := &node{root: root}
 	_ = n.openresty("-s", "stop")
 	time.Sleep(200 * time.Millisecond)
@@ -95,8 +112,12 @@ func start(root string, sites []edgesite.Site, rum bool, challenges []edgesite.R
 		keys += len(s.IndexEntries())
 	}
 	pool, _ := edgecache.PlanPool(edgecache.PoolInput{MaxBytes: 256 << 20})
-	conf, err := goldendyn.Config(goldendyn.ConfigInput{Root: root, LuaRoot: *luaRoot, Ports: ports, IndexKeys: keys,
-		Workers: *workers, Cache: pool, SiteRUM: rum, Challenges: challenges})
+	input := goldendyn.ConfigInput{Root: root, LuaRoot: *luaRoot, Ports: ports, IndexKeys: keys,
+		Workers: *workers, Cache: pool, SiteRUM: rum, Challenges: challenges, ContentBlock: edgeskeleton.ContentBlockFromSites(sites)}
+	if tune != nil {
+		tune(&input)
+	}
+	conf, err := goldendyn.Config(input)
 	if err != nil {
 		return nil, err
 	}
@@ -110,12 +131,9 @@ func start(root string, sites []edgesite.Site, rum bool, challenges []edgesite.R
 	if err := n.openresty(); err != nil {
 		return nil, err
 	}
-	gid := -1
-	if group, err := user.LookupGroup("nobody"); err == nil {
-		gid, _ = strconv.Atoi(group.Gid)
-	}
+	gid := workerGID()
 	control := siteindex.NewControl(filepath.Join(root, "run", "cdnca-site-admin.sock"))
-	activator := &siteindex.Activator{Control: control,
+	n.activator = &siteindex.Activator{Control: control,
 		Files:   siteindex.Files{Root: filepath.Join(root, "site-index"), Access: siteindex.Access{GID: gid}},
 		Objects: siteindex.ObjectDir{Root: filepath.Join(root, "site-objects"), Access: siteindex.Access{GID: gid}}}
 	ctx := context.Background()
@@ -126,23 +144,7 @@ func start(root string, sites []edgesite.Site, rum bool, challenges []edgesite.R
 			return nil, err
 		}
 	}
-	objects := make([]siteindex.Object, 0, len(sites))
-	for _, s := range sites {
-		raw, err := edgesite.Encode(s)
-		if err != nil {
-			return nil, err
-		}
-		object, err := siteindex.DecodeObject(edgesite.Digest(raw), raw)
-		if err != nil {
-			return nil, err
-		}
-		objects = append(objects, object)
-	}
-	activation, err := activator.Activate(ctx, objects)
-	if err != nil {
-		return nil, err
-	}
-	if err := activator.WaitGeneration(ctx, activation.Generation); err != nil {
+	if err := n.activate(sites); err != nil {
 		return nil, err
 	}
 	unix := dyncache.UnixControl{Socket: filepath.Join(root, "run", "cdnca-site-admin.sock")}
@@ -151,6 +153,29 @@ func start(root string, sites []edgesite.Site, rum bool, challenges []edgesite.R
 		return nil, err
 	}
 	return n, nil
+}
+
+// activate activates sites as the node's next generation (the agent's
+// index-only activation) and waits until the workers serve it.
+func (n *node) activate(sites []edgesite.Site) error {
+	ctx := context.Background()
+	objects := make([]siteindex.Object, 0, len(sites))
+	for _, s := range sites {
+		raw, err := edgesite.Encode(s)
+		if err != nil {
+			return err
+		}
+		object, err := siteindex.DecodeObject(edgesite.Digest(raw), raw)
+		if err != nil {
+			return err
+		}
+		objects = append(objects, object)
+	}
+	activation, err := n.activator.Activate(ctx, objects)
+	if err != nil {
+		return err
+	}
+	return n.activator.WaitGeneration(ctx, activation.Generation)
 }
 
 var _ = edgeskeleton.RUMDictionary

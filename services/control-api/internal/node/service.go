@@ -350,6 +350,9 @@ func normalizeUpdateFields(fields *UpdateFields) error {
 func normalizeManagementSettings(settings *NodeManagementSettings) error {
 	settings.CacheDirectory = strings.TrimSpace(settings.CacheDirectory)
 	settings.LogDirectory = strings.TrimSpace(settings.LogDirectory)
+	if err := normalizeCacheDirectories(settings); err != nil {
+		return err
+	}
 	settings.IPLocation.Country = strings.TrimSpace(settings.IPLocation.Country)
 	settings.IPLocation.Province = strings.TrimSpace(settings.IPLocation.Province)
 	settings.IPLocation.City = strings.TrimSpace(settings.IPLocation.City)

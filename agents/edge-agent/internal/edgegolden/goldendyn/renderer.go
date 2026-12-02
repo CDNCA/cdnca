@@ -84,7 +84,7 @@ func (Renderer) Start(ctx context.Context, env edgegolden.Env, scenario *edgegol
 	conf, err := Config(ConfigInput{Root: root, LuaRoot: env.LuaRoot, Ports: ports, NodeRegion: scenario.Facts.Node.Region, SystemCA: systemCA,
 		IndexKeys: indexKeys(sites), Cache: pool, Challenges: edgeskeleton.ChallengesFromSites(sites), HealthPort: scenario.Facts.Node.HealthPort,
 		ManagedWAF: waf, Schedule302: edgeskeleton.Schedule302FromSites(sites), UnknownSite: unknown,
-		SiteGzip: edgeskeleton.SiteGzipFromSites(sites), Telemetry: scenario.Facts.Telemetry != nil, Workers: scenario.Facts.Node.Workers})
+		SiteGzip: edgeskeleton.SiteGzipFromSites(sites), ContentBlock: edgeskeleton.ContentBlockFromSites(sites), Telemetry: scenario.Facts.Telemetry != nil, Workers: scenario.Facts.Node.Workers})
 	if err != nil {
 		return nil, err
 	}
@@ -456,6 +456,12 @@ type ConfigInput struct {
 	// SiteRUM renders the real user monitoring dictionary and control
 	// location (edgeskeleton.SiteRUMFromSites).
 	SiteRUM bool
+	// GRPC renders the gRPC pass locations on TLS servers
+	// (edgeskeleton.GRPCFromSites).
+	GRPC bool
+	// ContentBlock declares the content blocking variables
+	// (edgeskeleton.ContentBlockFromSites).
+	ContentBlock bool
 }
 
 // SharedDirectory (under Root) holds the error log, pid, temp and cache
@@ -494,7 +500,7 @@ func Config(input ConfigInput) ([]byte, error) {
 	conf, err := edgeskeleton.Render(edgeskeleton.Input{Ports: input.Ports, IndexKeys: input.IndexKeys, Node: node,
 		Cache: input.Cache, Challenges: input.Challenges, HealthPort: input.HealthPort, ManagedWAF: input.ManagedWAF,
 		Schedule302: input.Schedule302, UnknownSite: input.UnknownSite, AutoDefense: input.AutoDefense, SiteGzip: input.SiteGzip, Telemetry: input.Telemetry,
-		NodeNetworks: input.NodeNetworks, SiteRUM: input.SiteRUM,
+		NodeNetworks: input.NodeNetworks, SiteRUM: input.SiteRUM, GRPC: input.GRPC, ContentBlock: input.ContentBlock,
 		// the ACME overlay as v7 renders it (no token is ever published in
 		// the golden: a matching token answers 404 from the empty overlay)
 		ACMEOverlayRoot: input.Root,

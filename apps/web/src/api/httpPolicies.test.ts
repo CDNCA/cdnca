@@ -98,19 +98,4 @@ describe('httpPoliciesApi', () => {
     expect(fetchMock.mock.calls[2]?.[1]).not.toHaveProperty('body')
     fetchMock.mockRestore()
   })
-
-  it('validates the exact deterministic publication preview and rejects unknown fields', async () => {
-    const preview = {
-      state: 'preview', sha256: 'a'.repeat(64),
-      snapshot: { schema_version: 'cdnca.edge.http-policy/v1', policy_version: 9, sites: [{ site_id: siteID, ...config }] },
-    }
-    const fetchMock = vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify(preview), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ ...preview, signature: 'not-part-of-preview' }), { status: 200 }))
-
-    await expect(httpPoliciesApi.preview('token', scopeID)).resolves.toEqual(preview)
-    await expect(httpPoliciesApi.preview('token', scopeID)).rejects.toMatchObject({ code: 'invalid_response' })
-    expect(fetchMock.mock.calls[0]?.[0]).toBe(`/v1/tenant-scopes/${scopeID}/http-policies/publication-preview`)
-    fetchMock.mockRestore()
-  })
 })

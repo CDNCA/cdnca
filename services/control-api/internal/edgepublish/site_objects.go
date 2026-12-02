@@ -182,6 +182,10 @@ func (s *Service) sealSiteObjectKeys(
 	if err != nil {
 		return err
 	}
+	peerRings, err := loadPeerCacheRings(ctx, tx, scopeID, siteIDs) // ADR 0035
+	if err != nil {
+		return err
+	}
 	producer, err := newConfigurationArtifactProducer(s.signer, rand.Reader)
 	if err != nil {
 		return err
@@ -211,6 +215,7 @@ func (s *Service) sealSiteObjectKeys(
 				return nodeStorageFor(advertised[recipient.NodeID], storage, set)
 			}(),
 			NodeFactsAt: nodeFactsAtFor(advertised[recipient.NodeID], nodeFactsAt),
+			PeerCache:   peerCacheFor(peerRings, recipient.NodeID, siteIDs, advertised),
 		})
 		if err != nil {
 			return ErrInvalidInput

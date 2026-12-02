@@ -1,0 +1,16 @@
+[Unit]
+Description=CDNCA Docker first-boot installation
+Wants=network-online.target
+After=network-online.target systemd-tmpfiles-setup.service
+ConditionPathExists=!/var/lib/cdnca-docker-state/installed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cdnca-docker-firstboot
+# The installers take minutes (dependency packages, database migrations, certificates).
+TimeoutStartSec=0
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

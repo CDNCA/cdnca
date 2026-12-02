@@ -3,7 +3,30 @@ import i18n from './index'
 const zhCN = {
   title: '回源转发',
   description: '回源证书默认校验；只有 GET/HEAD 且尚未开始响应的请求才会换源重试。',
+  objectStorage: {
+    provider: '存储厂商',
+    providers: { aliyun_oss: '阿里云 OSS', tencent_cos: '腾讯云 COS', aws_s3: 'Amazon S3', s3_compatible: '兼容 S3 的存储' },
+    region: '地域',
+    regionPlaceholder: { aliyun_oss: 'cn-hangzhou', tencent_cos: 'ap-guangzhou', aws_s3: 'us-east-1', s3_compatible: 'us-east-1' },
+    regionHelp: {
+      aliyun_oss: '存储空间所在地域 ID，如 cn-hangzhou（控制台「概览」中的地域节点 oss-cn-hangzhou 去掉 oss- 前缀）。',
+      tencent_cos: '存储桶所在地域，如 ap-guangzhou。',
+      aws_s3: '存储桶所在区域，如 us-east-1。',
+      s3_compatible: '服务商给出的签名区域，没有区分时填 us-east-1 或 auto。',
+    },
+    bucket: '存储桶名称',
+    bucketHelpCOS: '腾讯云 COS 的存储桶名称带 APPID，如 examplebucket-1250000000。',
+    endpoint: '服务地址',
+    endpointHelp: '服务商的访问域名（不带协议和桶名），节点按 <桶名>.<服务地址> 访问。',
+    domain: '回源地址：https://{{domain}}（回源 Host 同此域名）',
+    private: '私有存储桶',
+    privateHelp: '开启后节点回源时按厂商规则签名（S3 SigV4、OSS V4、COS 签名），密钥加密保存，只用于回源签名。',
+    accessKeyID: 'AccessKey ID',
+    secretAccessKey: 'AccessKey Secret',
+    keyStored: '已保存，留空不修改',
+  },
   sections: {
+    originType: '源站类型',
     protocol: '回源协议与端口',
     host: '回源域名',
     timeout: '回源超时',
@@ -13,7 +36,8 @@ const zhCN = {
     conditional: '高级：条件回源',
   },
   choices: {
-    scheme: { http: '使用 HTTP 连接源站', https: '使用 HTTPS 连接源站', follow: '按访客访问协议回源', follow_port: '协议和端口都跟随访客请求' },
+    scheme: { http: '使用 HTTP 连接源站', https: '使用 HTTPS 连接源站', follow: '按访客访问协议回源', follow_port: '协议和端口都跟随访客请求', grpc: '以明文 gRPC 转发到源站', grpcs: '以 TLS 加密的 gRPC 转发到源站' },
+    originType: { server: '回源到你的服务器地址', object_storage: '回源到 OSS、COS、S3 等对象存储桶' },
     requestHost: { visitor: '使用访客请求域名作为 Host', visitor_port: 'Host 带上访问端口', origin: '使用实际选中源站的主机名', custom: '始终使用指定域名回源' },
   },
   units: { seconds: '秒' },
@@ -83,7 +107,8 @@ const zhCN = {
     retry: '重试',
   },
   options: {
-    scheme: { http: 'HTTP', https: 'HTTPS', follow: '跟随协议', follow_port: '跟随协议和端口' },
+    scheme: { http: 'HTTP', https: 'HTTPS', follow: '跟随协议', follow_port: '跟随协议和端口', grpc: 'gRPC', grpcs: 'gRPCS' },
+    originType: { server: '源站服务器', object_storage: '对象存储' },
     trust: {
       system: '用公共 CA 校验（源站证书由正规机构签发）',
       custom: '用自定义 CA 校验（源站用私有或自签证书时选）',
@@ -102,6 +127,7 @@ const zhCN = {
   },
   help: {
     scheme: 'HTTPS 回源默认校验源站证书；跟随时 HTTPS 访问走 HTTPS 端口，HTTP 访问走源站端口。',
+    grpc: '访客经 HTTPS（HTTP/2）发起的 gRPC 调用原样转发到源站，请在「HTTPS设置」中开启 HTTPS 访问与 HTTP/2。gRPC 使用 HTTP 回源端口，gRPCS 使用 HTTPS 回源端口。',
     sni: '节点握手时告诉源站要访问的域名，源站据此选择证书。默认留空：使用回源 Host（不含端口）；源站证书域名与回源 Host 不同时才需要填写。',
     trust: '默认校验源站证书。公共 CA：用节点系统证书库校验，适合正规机构签发的证书；源站用自签或私有 CA 证书时，优先选自定义 CA 并粘贴签发它的 CA 证书；拿不到 CA 证书时才选不校验。',
     requestHost: '源站主机名：多个源站主机不同时，每个请求使用实际选中源站的主机名。',
@@ -139,7 +165,30 @@ const zhCN = {
 const enUS: typeof zhCN = {
   title: 'Origin forwarding',
   description: 'Origin certificates are verified by default; only GET/HEAD requests whose response has not started are retried on another origin.',
+  objectStorage: {
+    provider: 'Provider',
+    providers: { aliyun_oss: 'Alibaba Cloud OSS', tencent_cos: 'Tencent Cloud COS', aws_s3: 'Amazon S3', s3_compatible: 'S3 compatible storage' },
+    region: 'Region',
+    regionPlaceholder: { aliyun_oss: 'cn-hangzhou', tencent_cos: 'ap-guangzhou', aws_s3: 'us-east-1', s3_compatible: 'us-east-1' },
+    regionHelp: {
+      aliyun_oss: 'The bucket\'s region ID, e.g. cn-hangzhou (the endpoint oss-cn-hangzhou without oss-).',
+      tencent_cos: 'The bucket\'s region, e.g. ap-guangzhou.',
+      aws_s3: 'The bucket\'s region, e.g. us-east-1.',
+      s3_compatible: 'The signing region the provider names; us-east-1 or auto when it has none.',
+    },
+    bucket: 'Bucket',
+    bucketHelpCOS: 'A COS bucket name carries its APPID, e.g. examplebucket-1250000000.',
+    endpoint: 'Endpoint',
+    endpointHelp: 'The provider\'s domain (no scheme, no bucket); the edge connects to <bucket>.<endpoint>.',
+    domain: 'Origin: https://{{domain}} (also the origin Host)',
+    private: 'Private bucket',
+    privateHelp: 'The edge signs its origin requests by the provider\'s rules (S3 SigV4, OSS V4, COS signature). The key is stored encrypted and used only for signing.',
+    accessKeyID: 'Access key ID',
+    secretAccessKey: 'Secret access key',
+    keyStored: 'Stored; leave empty to keep it',
+  },
   sections: {
+    originType: 'Origin type',
     protocol: 'Origin protocol and port',
     host: 'Origin host',
     timeout: 'Origin timeouts',
@@ -149,7 +198,8 @@ const enUS: typeof zhCN = {
     conditional: 'Advanced: conditional origins',
   },
   choices: {
-    scheme: { http: 'Connect to the origin over HTTP', https: 'Connect to the origin over HTTPS', follow: 'Use the visitor\'s protocol', follow_port: 'Use the visitor\'s protocol and port' },
+    scheme: { http: 'Connect to the origin over HTTP', https: 'Connect to the origin over HTTPS', follow: 'Use the visitor\'s protocol', follow_port: 'Use the visitor\'s protocol and port', grpc: 'Pass gRPC calls to the origin in cleartext', grpcs: 'Pass gRPC calls to the origin over TLS' },
+    originType: { server: 'Proxy to your origin server addresses', object_storage: 'Proxy to an OSS, COS or S3 bucket' },
     requestHost: { visitor: 'Send the visitor\'s host as Host', visitor_port: 'Host with the visited port', origin: 'Send the host of the chosen origin', custom: 'Always send a fixed host' },
   },
   units: { seconds: 's' },
@@ -219,7 +269,8 @@ const enUS: typeof zhCN = {
     retry: 'Retry',
   },
   options: {
-    scheme: { http: 'HTTP', https: 'HTTPS', follow: 'Follow protocol', follow_port: 'Follow protocol and port' },
+    scheme: { http: 'HTTP', https: 'HTTPS', follow: 'Follow protocol', follow_port: 'Follow protocol and port', grpc: 'gRPC', grpcs: 'gRPCS' },
+    originType: { server: 'Origin server', object_storage: 'Object storage' },
     trust: {
       system: 'Public CAs (origin certificate issued by a public CA)',
       custom: 'Custom CA (origin uses a private or self-signed certificate)',
@@ -238,6 +289,7 @@ const enUS: typeof zhCN = {
   },
   help: {
     scheme: 'HTTPS origins have their certificate verified by default. Following sends HTTPS visitors to the HTTPS port and HTTP visitors to the origin port.',
+    grpc: 'gRPC calls visitors make over HTTPS (HTTP/2) go to the origin as they are; turn on HTTPS access and HTTP/2 in HTTPS settings. gRPC uses the HTTP origin port, gRPCS the HTTPS origin port.',
     sni: 'The name nodes send to the origin in the TLS handshake, which picks its certificate by it. Default (empty): the origin Host without its port; set it only when the origin certificate is for another name.',
     trust: 'The origin certificate is verified by default. Public CAs use the node certificate store. For a self-signed or private CA certificate prefer Custom CA and paste the CA that issued it; choose not to verify only when no CA certificate is available.',
     requestHost: 'Origin host name: when the origins have different hosts, each request uses the host of the origin chosen.',

@@ -3,6 +3,7 @@
 package edgepublish
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/cdnca/cdnca/libs/edgeconfig/siteobject"
@@ -48,8 +49,8 @@ func TestSiteObjectKeyCarriesNodeStorage(t *testing.T) {
 		if len(roots) != 1 {
 			t.Fatalf("nodes got %d roots", len(roots))
 		}
-		if storage[nodeNew] == nil || *storage[nodeNew] != want || storage[nodeOld] != nil || storage[nodeUnset] != nil ||
-			storage[nodeFacts] == nil || *storage[nodeFacts] != want {
+		if storage[nodeNew] == nil || !reflect.DeepEqual(*storage[nodeNew], want) || storage[nodeOld] != nil || storage[nodeUnset] != nil ||
+			storage[nodeFacts] == nil || !reflect.DeepEqual(*storage[nodeFacts], want) {
 			t.Fatalf("storage = new %+v old %+v unset %+v v2 %+v", storage[nodeNew], storage[nodeOld], storage[nodeUnset], storage[nodeFacts])
 		}
 		// A NODE_STORAGE v1 node refuses the unknown field: none for it.

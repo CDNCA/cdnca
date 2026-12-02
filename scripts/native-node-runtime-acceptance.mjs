@@ -65,6 +65,8 @@ export const luaSources = {
   'lua/share/cdnca/dynroute/cdnca_rum.lua': 'edge/openresty/dynroute/cdnca_rum.lua',
   'lua/share/cdnca/dynroute/cdnca_rewrite.lua': 'edge/openresty/dynroute/cdnca_rewrite.lua',
   'lua/share/cdnca/dynroute/cdnca_webp_codec.lua': 'edge/openresty/dynroute/cdnca_webp_codec.lua',
+  'lua/share/cdnca/dynroute/cdnca_content_block.lua': 'edge/openresty/dynroute/cdnca_content_block.lua',
+  'lua/share/cdnca/dynroute/cdnca_peer.lua': 'edge/openresty/dynroute/cdnca_peer.lua',
   'lua/share/cdnca/sched302/cdnca_sched302.lua': 'edge/openresty/sched302/cdnca_sched302.lua',
   'lua/share/cdnca/security/cc_adaptive.lua': 'edge/openresty/ccadaptive/engine.lua',
   'lua/share/cdnca/security/url_auth.lua': 'edge/openresty/urlauth/engine.lua',

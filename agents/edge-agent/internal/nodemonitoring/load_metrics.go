@@ -91,6 +91,19 @@ type StorageMetrics struct {
 	State                 string `json:"state"`
 	Reason                string `json:"reason,omitempty"`
 	RequestedLogDirectory string `json:"requested_log_directory,omitempty"`
+	// CacheDirectories: each cache directory (NodeCacheDirectoryV1); none
+	// with one cache directory.
+	CacheDirectories []CacheDirectoryMetrics `json:"cache_directories,omitempty"`
+}
+
+// CacheDirectoryMetrics is one cache directory (NodeCacheDirectoryV1).
+type CacheDirectoryMetrics struct {
+	Path       string `json:"path"`
+	UsedBytes  uint64 `json:"used_bytes"`
+	MaxBytes   uint64 `json:"max_bytes"`
+	TotalBytes uint64 `json:"total_bytes"`
+	State      string `json:"state"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 // PortGroupOverrideMetrics is one layer 4 port group override on the node

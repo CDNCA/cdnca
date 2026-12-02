@@ -52,7 +52,7 @@ describe('OriginSettingsTab', () => {
   it('renders the sections in order with server defaults', () => {
     renderTab({ canReadOriginAuth: true, conditional: <div>条件回源编辑器</div> })
     const headings = screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)
-    expect(headings).toEqual(['回源协议与端口', '回源域名', '回源超时', '连接复用', '回源鉴权', '其它回源选项'])
+    expect(headings).toEqual(['源站类型', '回源协议与端口', '回源域名', '回源超时', '连接复用', '回源鉴权', '其它回源选项'])
     expect(screen.getByRole('radio', { name: /^HTTP 使用 HTTP 连接源站/u })).toBeChecked()
     expect(screen.getByRole('radio', { name: /^跟随协议 按访客访问协议回源/u })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: /^跟随协议和端口 协议和端口都跟随访客请求/u })).toBeInTheDocument()

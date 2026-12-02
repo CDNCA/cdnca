@@ -5,9 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cdnca/cdnca/services/control-api/internal/dnsacme"
 	"github.com/cdnca/cdnca/services/control-api/internal/dnscheck"
 	"github.com/cdnca/cdnca/services/control-api/internal/dnsproviderremote"
 	"github.com/cdnca/cdnca/services/control-api/internal/jobstate"
+	"github.com/google/uuid"
 )
 
 // planCleanup runs 清除CDN无关解析 planning and stores its records the way
@@ -150,5 +152,29 @@ func TestCleanupNormalizesOwnerTypeAndValue(t *testing.T) {
 	deleted := slices.Sorted(slices.Values(fixture.provider.deletes))
 	if !slices.Equal(deleted, []string{"cname", "upper", "v6"}) {
 		t.Fatalf("deleted = %v", deleted)
+	}
+}
+
+// A CNAME domain on an additional DNS account is listed with that account's
+// credentials and tenant provider copy; a domain whose account has no
+// credentials is skipped.
+func TestCleanupListsEachDomainWithItsDNSAccount(t *testing.T) {
+	fixture := newMaintenanceFixture(t, zoneRecord("stale", "old.cdn.example.com.", dnscheck.RecordA, "198.51.100.7", 600))
+	account, missing, other := uuid.New(), uuid.New(), uuid.New()
+	fixture.platform.zones[other] = "other.example.org"
+	fixture.platform.accounts = map[uuid.UUID]uuid.UUID{fixture.zoneID: account, other: missing}
+	fixture.platform.credentials = map[uuid.UUID]map[string]string{account: {"api_token": "t"}}
+	items := fixture.planCleanup(t)
+	if len(items) != 1 {
+		t.Fatalf("items = %v", items)
+	}
+	if len(fixture.provider.configs) != 1 {
+		t.Fatalf("listed %d zones, want 1 (the unconfigured account is skipped)", len(fixture.provider.configs))
+	}
+	config := fixture.provider.configs[0]
+	scope := fixture.targets.scopeID
+	if config.ProviderType != "cloudflare" || config.ProviderID != dnsacme.PlatformAccountCopyID(scope, account) ||
+		config.ProviderID == dnsacme.PlatformProviderCopyID(scope) || config.Credentials["api_token"] != "t" {
+		t.Fatalf("config = %+v", config)
 	}
 }

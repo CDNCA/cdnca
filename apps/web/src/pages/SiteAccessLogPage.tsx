@@ -37,7 +37,7 @@ const pageSize = 10
 const maximumWindowMilliseconds = 31 * 24 * 60 * 60 * 1000
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const securityValueKeys = {
-  eventType: { waf: 'values.eventType.waf', cc: 'values.eventType.cc', acl: 'values.eventType.acl' },
+  eventType: { waf: 'values.eventType.waf', cc: 'values.eventType.cc', acl: 'values.eventType.acl', content_block: 'values.eventType.content_block' },
   action: { block: 'values.action.block', deny: 'values.action.deny', log: 'values.action.log', challenge: 'values.action.challenge', temporary_ban: 'values.action.temporary_ban' },
   severity: { low: 'values.severity.low', medium: 'values.severity.medium', high: 'values.severity.high', critical: 'values.severity.critical' },
 } as const

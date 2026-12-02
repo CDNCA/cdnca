@@ -11,7 +11,11 @@
 //   - install: a challenge policy installed by the production
 //     challenge.ArtifactInstaller under the state root's challenge directory
 //     is preloaded by the node, intercepts and lets a solved visitor through
-//     (challenge_root).
+//     (challenge_root);
+//   - extras (-only extras, not in the default set): content blocking, object
+//     storage origins (private bucket signing, S3 SigV4 / OSS V4 / COS
+//     recomputed by the origin) and gRPC origins (grpc h2c, grpcs with and
+//     without verification) (extras.go, extras_storage.go, extras_grpc.go).
 package main
 
 import (
@@ -165,6 +169,8 @@ func main() {
 			c3Run()
 		case "install":
 			installRun()
+		case "extras":
+			extrasRun()
 		}
 	}
 	fmt.Printf("failures=%d\n", failures)

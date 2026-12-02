@@ -22,6 +22,7 @@ import {
   type NodeInventoryItem,
   type NodeMetricsHistoryPoint,
   type NodeMetricsLatest,
+  type NodeCacheDirectoryStatus,
   type NodeMount,
   type NodeRealtimeMetric,
   type NodeRealtimeTopItem,
@@ -308,6 +309,13 @@ interface NodeMountRow {
   node: string
   mount?: NodeMount
   status?: 'notReported' | 'versionNotReported'
+}
+
+/** A row of the cache directory detail: one cache directory of a node caching on several disks. */
+interface NodeCacheDirectoryRow {
+  key: string
+  node: string
+  directory: NodeCacheDirectoryStatus
 }
 
 export default function NodeRealtimePage() {
@@ -769,6 +777,24 @@ function NodeRealtimeContent({ owner, ownerKey }: { owner: Owner; ownerKey: stri
       },
     },
   ]
+  // Each cache directory of the nodes that cache on several disks (NodeTelemetry.storage.cache_directories).
+  const cacheDirectoryRows: NodeCacheDirectoryRow[] = items.flatMap((item) => (
+    rankingMetrics.get(item.id)?.telemetry?.storage?.cache_directories ?? []
+  ).map((directory) => ({ key: `${item.id}:${directory.path}`, node: item.name, directory })))
+  const cacheDirectoryColumns: TableColumnsType<NodeCacheDirectoryRow> = [
+    { title: t('columns.name'), key: 'node', width: 160, ellipsis: true, render: (_value, row) => row.node },
+    { title: t('cacheDirectories.columns.path'), key: 'path', width: 220, ellipsis: true, render: (_value, row) => row.directory.path },
+    {
+      title: t('cacheDirectories.columns.used'), key: 'used', width: 180,
+      render: (_value, row) => row.directory.total_bytes > 0
+        ? `${formatBytes(row.directory.used_bytes, language)} / ${formatBytes(row.directory.total_bytes, language)}` : '—',
+    },
+    { title: t('cacheDirectories.columns.limit'), key: 'limit', width: 120, render: (_value, row) => formatBytes(row.directory.max_bytes, language) },
+    {
+      title: t('cacheDirectories.columns.state'), key: 'state', width: 220, ellipsis: true,
+      render: (_value, row) => t(`cacheDirectories.state.${row.directory.state}`, { reason: row.directory.reason ?? '' }),
+    },
+  ]
   const historyItems = metricsHistoryQuery.data?.items ?? []
   const chartPoints = (read: (point: NodeMetricsHistoryPoint) => number | null): NodeRealtimePoint[] => (
     historyItems.flatMap((point) => {
@@ -1144,6 +1170,17 @@ function NodeRealtimeContent({ owner, ownerKey }: { owner: Owner; ownerKey: stri
               <Checkbox id="node-realtime-all-mounts" name="node-realtime-all-mounts" checked={allMounts} onChange={(event) => setAllMounts(event.target.checked)}>{t('mounts.showAll')}</Checkbox>
               <Typography.Text type="secondary">{t('mounts.hint')}</Typography.Text>
             </div>
+          ) : null}
+          {rankingMetric === 'disk' && cacheDirectoryRows.length > 0 ? (
+            <Table<NodeCacheDirectoryRow>
+              data-testid="node-realtime-cache-directories"
+              title={() => t('cacheDirectories.title')}
+              columns={cacheDirectoryColumns}
+              dataSource={cacheDirectoryRows}
+              pagination={cacheDirectoryRows.length > 50 ? { pageSize: 50, showSizeChanger: false } : false}
+              rowKey="key"
+              size="small"
+            />
           ) : null}
           {rankingMetric === 'disk' && allMounts ? (
             <Table<NodeMountRow>

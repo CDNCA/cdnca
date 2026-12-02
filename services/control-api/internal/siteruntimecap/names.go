@@ -99,6 +99,9 @@ var nodeOnlyCapabilities = map[agentv1.CapabilityName]bool{
 	// NODE_STORAGE is declared per node; the per-node site object key
 	// document carries the node's cache and log directories.
 	agentv1.CapabilityName_CAPABILITY_NAME_NODE_STORAGE: true,
+	// NODE_MULTI_CACHE_DIRECTORY is declared per node; the key document's
+	// node_storage carries the cache directory list.
+	agentv1.CapabilityName_CAPABILITY_NAME_NODE_MULTI_CACHE_DIRECTORY: true,
 	// BAN_CIDR gates network bans in the security ban list,
 	// not a site runtime document.
 	agentv1.CapabilityName_CAPABILITY_NAME_BAN_CIDR: true,
@@ -127,6 +130,9 @@ var nodeOnlyCapabilities = map[agentv1.CapabilityName]bool{
 	// SAME_VERSION_UPGRADE gates console same-version re-release upgrades
 	// (controlupgrade cohort), a node upgrade command feature.
 	agentv1.CapabilityName_CAPABILITY_NAME_SAME_VERSION_UPGRADE: true,
+	// PEER_CACHE gates the key document's peer cache rings (ADR 0035), a
+	// node feature outside site runtime documents.
+	agentv1.CapabilityName_CAPABILITY_NAME_PEER_CACHE: true,
 }
 
 // Name maps a document capability name to its Agent capability.

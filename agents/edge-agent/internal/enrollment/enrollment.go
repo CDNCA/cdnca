@@ -33,6 +33,7 @@ import (
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -230,7 +231,12 @@ func Run(ctx context.Context, config Config, token []byte) (Result, error) {
 	}
 	response, err := rpc.Enroll(ctx, request, grpc.WaitForReady(false))
 	if err != nil {
-		return Result{}, fmt.Errorf("%w: request rejected", ErrEnrollmentRejected)
+		// The Gateway's status (a fixed code and short reason, never the credential) is what an operator
+		// needs to tell a consumed token from a Gateway that is not ready yet.
+		if rejected, ok := status.FromError(err); ok {
+			return Result{}, fmt.Errorf("%w: request rejected (%s: %s)", ErrEnrollmentRejected, rejected.Code(), rejected.Message())
+		}
+		return Result{}, fmt.Errorf("%w: request rejected (transport)", ErrEnrollmentRejected)
 	}
 	identity, certificatePEM, err := validateResponse(response, config.SupportedVersions, prepared.privateKey.Public().(ed25519.PublicKey), prepared.artifactKey, config.Now())
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -87,10 +88,23 @@ type Entry struct {
 type Zones struct {
 	Root  string // <shared>/cache
 	Count int
+	// Dirs: the directory holding each zone by zone index when the pool is
+	// spread over several cache directories (edgecache.PoolSpread); nil =
+	// every zone under Root.
+	Dirs []string
 }
 
 func (zones Zones) dir(index int) string {
-	return filepath.Join(zones.Root, "cdnca-"+strconv.Itoa(index))
+	root := zones.Root
+	if index < len(zones.Dirs) {
+		root = zones.Dirs[index]
+	}
+	return filepath.Join(root, "cdnca-"+strconv.Itoa(index))
+}
+
+// sameLayout: the same root, zone count and zone directories.
+func (zones Zones) sameLayout(root string, count int, dirs []string) bool {
+	return zones.Root == root && zones.Count == count && slices.Equal(zones.Dirs, dirs)
 }
 
 // ZoneOf returns the directory of a site's zone (edgecache.ZoneIndex).

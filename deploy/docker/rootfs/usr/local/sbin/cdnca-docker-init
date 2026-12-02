@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Container entrypoint (PID 1). Mounts the state volume as the upper layer of an
+# overlay over the image root, moves into it and starts systemd there. Everything
+# the unmodified install-control.sh / install-node.sh writes (packages, databases,
+# configuration, units, keys, release directories) lands in the volume, so a new
+# container from the same or a newer image tag resumes the installed system.
+set -Eeuo pipefail
+readonly STATE=/var/lib/cdnca-docker
+readonly SHARE=/usr/lib/cdnca-docker
+readonly SECRETS=/etc/cdnca-docker/secrets
+readonly LOWER=/run/cdnca-docker/lower
+readonly NEWROOT=/cdnca-root
+fail() { printf '[cdnca-docker] error: %s\n' "$*" >&2; exit 1; }
+log() { printf '[cdnca-docker] %s\n' "$*"; }
+
+[ "$$" -eq 1 ] || fail 'run as the container entrypoint (PID 1)'
+mountpoint -q "$STATE" || fail "mount a volume at $STATE (for example -v cdnca-data:$STATE)"
+[ "$(stat -f -c %T "$STATE")" != overlayfs ] || fail "$STATE must be a volume on ext4/xfs, not the container layer"
+[ -d /sys/fs/cgroup ] && [ -w /sys/fs/cgroup ] || fail 'start the container with --privileged --cgroupns=private'
+
+role=$(cat "$SHARE/role") edition=$(cat "$SHARE/edition") version=$(cat "$SHARE/version")
+identity="$role $edition"
+# One volume belongs to one role and edition; a control volume is never booted as a node.
+if [ -f "$STATE/identity" ]; then
+  [ "$(cat "$STATE/identity")" = "$identity" ] || fail "volume belongs to '$(cat "$STATE/identity")', this image is '$identity'"
+else
+  printf '%s\n' "$identity" >"$STATE/identity"
+fi
+log "image $role $edition $version"
+
+mkdir -p "$STATE/upper" "$STATE/work" "$LOWER" "$NEWROOT"
+mount --make-rprivate /
+# A plain bind of / leaves out every submount (proc, sys, dev, the volume itself).
+mount --bind / "$LOWER"
+# index/redirect_dir/metacopy off: the lower layer changes with every image tag. xino=on: lower (the image
+# root) and upper (the volume) are different file systems; without it a directory reports the overlay's
+# st_dev and a file the volume's, and the agent's same-device checks (event spool, segments) refuse to start.
+mount -t overlay cdnca-root \
+  -o "lowerdir=$LOWER,upperdir=$STATE/upper,workdir=$STATE/work,index=off,redirect_dir=off,metacopy=off,xino=on" "$NEWROOT"
+mount -t proc proc "$NEWROOT/proc"
+mount --rbind /sys "$NEWROOT/sys"
+mount --rbind /dev "$NEWROOT/dev"
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$NEWROOT/run"
+mkdir -p "$NEWROOT/run/lock"
+for file in /etc/hosts /etc/resolv.conf /etc/hostname; do
+  [ -f "$file" ] || continue
+  [ -e "$NEWROOT$file" ] || : >"$NEWROOT$file"
+  mount --bind "$file" "$NEWROOT$file"
+done
+if mountpoint -q "$SECRETS"; then
+  mkdir -p "$NEWROOT$SECRETS"
+  mount --rbind "$SECRETS" "$NEWROOT$SECRETS"
+  mount -o remount,bind,ro "$NEWROOT$SECRETS"
+fi
+
+# systemd does not hand its environment to units: the CDNCA_* settings reach the
+# first-boot unit through a root-only file on the new /run (tmpfs, gone on stop).
+install -d -m 0700 "$NEWROOT/run/cdnca-docker"
+while IFS= read -r name; do
+  [[ "$name" =~ ^CDNCA_[A-Z0-9_]+$ ]] && declare -p "$name"
+done < <(compgen -e) >"$NEWROOT/run/cdnca-docker/firstboot.env"
+chmod 0600 "$NEWROOT/run/cdnca-docker/firstboot.env"
+
+cd "$NEWROOT"
+mkdir -p .cdnca-oldroot
+pivot_root . .cdnca-oldroot
+# shellcheck disable=SC2016
+# Shared propagation, as on a host: systemd mounts a unit's credentials (LoadCredential, e.g. the object
+# store's keys) in a child mount namespace and relies on propagation back; inside a container it does not
+# make / shared itself, and the rprivate above left every mount private (the credentials never appeared).
+exec chroot . /bin/sh -c 'umount -l /.cdnca-oldroot && rmdir /.cdnca-oldroot; mount --make-rshared /; exec /sbin/init'

@@ -1751,13 +1751,18 @@ components:
           description: A create may leave it out (owner's site default, then 30000). Required in responses and origin updates.
         scheme:
           type: string
-          enum: [http, https, follow]
+          enum: [http, https, follow, grpc, grpcs]
           default: http
           description: >-
             回源协议. http and https connect to the origin with that protocol; follow uses HTTPS on https_port for
             visits to a TLS listener and HTTP on the origin's port otherwise. follow with follow_port is 跟随协议和端口:
             both protocols on the port the visitor connected to (http_port and https_port then stay 80 and 443).
-            Accepted on create (添加网站) and on PUT .../origin.
+            grpc and grpcs (gRPC 回源) pass the visitor's gRPC calls to the origin: grpc in cleartext on http_port
+            (https_port stays 443), grpcs over TLS on https_port with tls (http_port stays 80; tls.trust system or
+            none). A gRPC origin needs the site's HTTPS access with HTTP/2 on (409 origin_grpc_requires_http2, also
+            when an update turns HTTPS or HTTP/2 off) and takes no follow_port, search_engine_origin,
+            follow_redirect or custom CA (400 origin_grpc_option_unsupported); its site goes straight to the origin
+            (no L2). Publication needs node capability SITE_ORIGIN_GRPC. Accepted on PUT .../origin.
         http_port:
           type: integer
           minimum: 1
@@ -1866,6 +1871,40 @@ components:
             回源鉴权开关: false keeps the site's origin auth rules (/v1/origin-auth/rules) but signs nothing (they are
             left out of the published site objects and not checked against the pool); true signs again with the next
             publication.
+        origin_type:
+          type: string
+          enum: [server, object_storage]
+          default: server
+          description: >-
+            源站类型. server: the origins listed in origins. object_storage (对象存储): the bucket in object_storage; the
+            write replaces origins with the bucket's domain on HTTPS 443 (scheme https, request_host origin, tls trust
+            system, round_robin) and the edge signs private buckets' requests (S3 SigV4 for aws_s3 and s3_compatible,
+            OSS V4 for aliyun_oss, COS signature for tencent_cos). Accepted on PUT .../origin.
+        object_storage:
+          type: [object, 'null']
+          additionalProperties: false
+          required: [provider, region, bucket, private]
+          description: >-
+            The bucket of origin_type object_storage (null otherwise). Bucket domains: aliyun_oss
+            <bucket>.oss-<region>.aliyuncs.com, tencent_cos <bucket-appid>.cos.<region>.myqcloud.com, aws_s3
+            <bucket>.s3.<region>.amazonaws.com, s3_compatible <bucket>.<endpoint>. A private bucket's access key is
+            stored encrypted as an origin authentication credential with the site's signing rule (source position 1),
+            published and delivered to the nodes with the write; it is never returned. Errors: 400
+            object_storage_invalid, 400 object_storage_credentials_required (private without a key given now or
+            before), 422 object_storage_endpoint_not_allowed (s3_compatible endpoint outside the installation's origin
+            egress policies), 503 object_storage_signing_unavailable (origin authentication runtime off).
+          properties:
+            provider: {type: string, enum: [aliyun_oss, tencent_cos, aws_s3, s3_compatible]}
+            endpoint:
+              type: string
+              maxLength: 253
+              description: The provider's regional domain; required for s3_compatible, derived from region otherwise (a given one must match).
+            region: {type: string, maxLength: 64, description: 'e.g. cn-hangzhou (OSS), ap-guangzhou (COS), us-east-1 (S3).'}
+            bucket: {type: string, minLength: 3, maxLength: 63, description: 'COS: the bucket name with its APPID (examplebucket-1250000000).'}
+            private: {type: boolean, description: 'Private bucket: requests are signed with the access key.'}
+            access_key_id: {type: string, maxLength: 512, writeOnly: true, description: 'Empty keeps the stored key.'}
+            secret_access_key: {type: string, maxLength: 512, writeOnly: true}
+            credential_set: {type: boolean, readOnly: true, description: 'A key is stored and signs the requests.'}
         backup_origins:
           type: array
           maxItems: 64

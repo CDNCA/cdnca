@@ -25,7 +25,7 @@ type Jobs interface {
 type Targets interface {
 	PendingTenants(context.Context) ([]uuid.UUID, error)
 	TenantScope(context.Context, uuid.UUID) (uuid.UUID, error)
-	RepairTarget(context.Context, uuid.UUID, uuid.UUID, string) (RepairTarget, error)
+	RepairTarget(context.Context, uuid.UUID, []uuid.UUID, string) (RepairTarget, error)
 	ServingValues(context.Context, RepairTarget) (cnameallocation.TargetValues, error)
 	PublishSettings(context.Context, RepairTarget) (cnameallocation.PublishSettings, error)
 	ClaimedHostnames(context.Context, []uuid.UUID) (map[string]bool, error)

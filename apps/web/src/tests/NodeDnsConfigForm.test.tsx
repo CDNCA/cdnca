@@ -47,6 +47,12 @@ function mockAPI(state: { config: Record<string, unknown>; saveError?: string; c
         progress: { total: 1, completed: 0, succeeded: 0, failed: 0 } }], replayed: false }, 202)
     }
     if (url.pathname === '/v1/dns/platform-zones') return json({ items: [], total: 0 })
+    if (url.pathname === '/v1/dns/platform-accounts' && method === 'POST') {
+      const body = JSON.parse(String(init!.body))
+      return json({ id: 'a0000000-0000-4000-8000-000000000001', display_id: 1, name: body.name, provider_type: body.provider_type,
+        identifiers: { dp_id: body.credentials?.dp_id ?? '' }, secret_saved: true, zones: 0, version: 1, created_at: at, updated_at: at }, 201)
+    }
+    if (url.pathname === '/v1/dns/platform-accounts') return json({ items: [] })
     return json({ error: { code: 'not_found', message: 'unexpected' } }, 404)
   })
 }
@@ -855,6 +861,7 @@ describe('DNS配置 save field errors', () => {
       }
       if (url.pathname === '/v1/dns/platform-config') return json(savedConfig)
       if (url.pathname === '/v1/dns/platform-zones') return json({ items: [], total: 0 })
+      if (url.pathname === '/v1/dns/platform-accounts') return json({ items: [] })
       return json({ error: { code: 'not_found', message: 'unexpected' } }, 404)
     })
     const user = userEvent.setup()
@@ -880,6 +887,7 @@ describe('DNS配置 save field errors', () => {
       }
       if (url.pathname === '/v1/dns/platform-config') return json(savedConfig)
       if (url.pathname === '/v1/dns/platform-zones') return json({ items: [], total: 0 })
+      if (url.pathname === '/v1/dns/platform-accounts') return json({ items: [] })
       return json({ error: { code: 'not_found', message: 'unexpected' } }, 404)
     })
     const user = userEvent.setup()
@@ -892,5 +900,25 @@ describe('DNS配置 save field errors', () => {
     await waitFor(() => expect(item).toHaveClass('ant-form-item-has-error'))
     expect(within(item as HTMLElement).getByText('填写的内容不符合要求')).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+})
+
+describe('节点管理 DNS配置 其他 DNS 账号', () => {
+  it('adds a DNSPod account next to the default one and sends its credentials', async () => {
+    authenticate()
+    const fetchMock = mockAPI({ config: savedConfig })
+    const user = userEvent.setup()
+    renderWithProviders(<NodeDnsPage />, ['/node/dns'])
+    expect(await screen.findByText('其他 DNS 账号')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /新增 DNS 账号/ }))
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByRole('textbox', { name: '名称' }), 'DNSPod 主账号')
+    await user.type(within(dialog).getByRole('textbox', { name: 'ID' }), '10001')
+    await user.type(within(dialog).getByLabelText('Token'), 'dp-token')
+    await user.click(within(dialog).getByRole('button', { name: /确\s*定/ }))
+    await waitFor(() => expect(calls(fetchMock, '/v1/dns/platform-accounts', 'POST')).toHaveLength(1))
+    const [create] = calls(fetchMock, '/v1/dns/platform-accounts', 'POST')
+    expect(JSON.parse(String(create[1]!.body))).toEqual({ name: 'DNSPod 主账号', provider_type: 'dnspod_cn',
+      credentials: { dp_id: '10001', dp_key: 'dp-token' } })
   })
 })

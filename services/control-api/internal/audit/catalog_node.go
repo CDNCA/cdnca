@@ -46,6 +46,7 @@ func init() {
 		e("node_scheduling.group.rollback", CategoryNode, "线路分组 {resource} 回滚到上一个版本", "rolled back line group {resource}"),
 		e("node_scheduling.group.platform_default", CategoryNode, "设置线路分组 {resource} 的平台默认标记{changes}", "set the platform default flag of line group {resource}{changes}"),
 		e("node_scheduling.group.smart_schedule", CategoryNode, "修改线路分组 {resource} 的智能调度{changes}", "updated smart scheduling of line group {resource}{changes}"),
+		e("node_scheduling.group.peer_cache", CategoryNode, "修改线路分组 {resource} 的节点共享缓存{changes}", "updated node peer cache of line group {resource}{changes}"),
 		e("node_scheduling.decision.evaluate", CategoryNode, "重新计算线路分组 {resource} 的解析", "re-evaluated the resolution of line group {resource}"),
 		e("node_scheduling.target_snapshot.create", CategoryNode, "生成线路分组 {resource} 的解析快照", "snapshotted the targets of line group {resource}"),
 		e("node_scheduling.l2_config.create", CategoryNode, "新增二级节点配置 {resource}", "created L2 configuration {resource}"),

@@ -250,7 +250,7 @@ CNAME 地址由主控通过 DNS 服务商的 API 生成：先在「节点管理 
 
 安装包发布在 [GitHub Releases](https://github.com/CDNCA/cdnca/releases) 和 `https://www.cdnca.com/downloads/ce/`，详见 [cdnca.com](https://cdnca.com)。
 
-全新单主控安装使用 `scripts/install-control.sh`（以 root 执行，`--help` 查看参数），不需要激活码。整包和节点包从 `--release-server` 指定的发布站下载并校验签名，也可以用 `--native-package-file` / `--native-trust-file` 指定本地文件。步骤见[安装指南](docs/installation-guide.md)。
+全新单主控安装使用 `scripts/install-control.sh`（以 root 执行，`--help` 查看参数），不需要激活码。整包和节点包从 `--release-server` 指定的发布站下载并校验签名，也可以用 `--native-package-file` / `--native-trust-file` 指定本地文件。步骤见[安装指南](docs/installation-guide.md)；也可以用 Docker 安装主控与节点，见 [deploy/docker](deploy/docker/README.md)。
 
 **路径 A · 自建节点**
 

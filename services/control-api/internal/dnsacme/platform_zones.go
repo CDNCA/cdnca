@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cdnca/cdnca/services/control-api/internal/fielderr"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -20,7 +21,7 @@ func (s *Store) ListPlatformZones(ctx context.Context, query PlatformZoneQuery) 
 	if err != nil {
 		return PlatformZonePage{}, err
 	}
-	_, copies, err := platformCopyIDs(ctx, s.pool, doc.Zones)
+	_, copies, err := platformCopyIDs(ctx, s.pool, doc.accountIDs(), doc.Zones)
 	if err != nil {
 		return PlatformZonePage{}, err
 	}
@@ -33,9 +34,7 @@ func (s *Store) ListPlatformZones(ctx context.Context, query PlatformZoneQuery) 
 		if query.Search != "" && !strings.Contains(zone.Name, query.Search) {
 			continue
 		}
-		matched = append(matched, PlatformZone{ID: zone.ID, DisplayID: zone.DisplayID, Name: zone.Name, Remark: zone.Remark,
-			InUse: inUse[zone.ID], RandomAllocation: zone.RandomAllocation, Revision: zone.Revision,
-			CreatedAt: zone.CreatedAt, UpdatedAt: zone.UpdatedAt})
+		matched = append(matched, platformZoneView(zone, inUse[zone.ID]))
 	}
 	sort.Slice(matched, func(i, j int) bool { return matched[i].DisplayID < matched[j].DisplayID })
 	page := PlatformZonePage{Items: []PlatformZone{}, Total: len(matched)}
@@ -65,6 +64,13 @@ func (s *Store) CreatePlatformZone(ctx context.Context, actor Actor, request Pla
 				return ErrConflict
 			}
 		}
+		accountID := uuid.Nil
+		if request.AccountID != nil {
+			accountID = *request.AccountID
+		}
+		if !doc.hasAccount(accountID) {
+			return invalidField("account_id", fielderr.Invalid)
+		}
 		id, err := uuid.NewV7()
 		if err != nil {
 			return err
@@ -73,16 +79,15 @@ func (s *Store) CreatePlatformZone(ctx context.Context, actor Actor, request Pla
 		doc.NextZoneID++
 		zone := platformZoneV{ID: id, DisplayID: doc.NextZoneID, Name: request.Name, Remark: request.Remark,
 			ProviderZoneApex: request.ProviderZoneApex, RandomAllocation: request.RandomAllocation != nil && *request.RandomAllocation,
-			Revision: 1, CreatedAt: now, UpdatedAt: now}
+			AccountID: accountID, Revision: 1, CreatedAt: now, UpdatedAt: now}
 		doc.Zones = append(doc.Zones, zone)
 		if err := savePlatformDocument(ctx, tx, scopeID, doc); err != nil {
 			return err
 		}
-		result = PlatformZone{ID: id, DisplayID: zone.DisplayID, Name: zone.Name, Remark: zone.Remark,
-			RandomAllocation: zone.RandomAllocation, Revision: 1, CreatedAt: now, UpdatedAt: now}
+		result = platformZoneView(zone, false)
 		if err := s.appendAudit(ctx, tx, actor, actor.ScopeID, request.RequestID, "dns.platform.zone.create",
 			"dns_platform_zone", id, map[string]any{"name": zone.Name, "remark": zone.Remark,
-				"random_allocation": zone.RandomAllocation}); err != nil {
+				"random_allocation": zone.RandomAllocation, "account_id": zone.AccountID}); err != nil {
 			return err
 		}
 		return completeWrite(ctx, tx, actor, "dns.platform.zone.create", request.IdempotencyKey, id, result)
@@ -119,7 +124,7 @@ func (s *Store) UpdatePlatformZone(ctx context.Context, actor Actor, request Pla
 		if zone.Revision != request.ExpectedRevision {
 			return ErrRevisionConflict
 		}
-		_, copies, err := platformCopyIDs(ctx, tx, []platformZoneV{zone})
+		_, copies, err := platformCopyIDs(ctx, tx, doc.accountIDs(), []platformZoneV{zone})
 		if err != nil {
 			return err
 		}
@@ -131,7 +136,18 @@ func (s *Store) UpdatePlatformZone(ctx context.Context, actor Actor, request Pla
 		if zone.Name != request.Name && inUse[zone.ID] {
 			return ErrPlatformZoneInUse
 		}
-		if request.ProviderZoneApex != "" || zone.Name != request.Name {
+		accountChanged := request.AccountID != nil && *request.AccountID != zone.AccountID
+		if accountChanged {
+			if !doc.hasAccount(*request.AccountID) {
+				return invalidField("account_id", fielderr.Invalid)
+			}
+			// Allocated CNAME records live in the current account.
+			if inUse[zone.ID] {
+				return ErrPlatformZoneAccountLocked
+			}
+			zone.AccountID = *request.AccountID
+		}
+		if request.ProviderZoneApex != "" || zone.Name != request.Name || accountChanged {
 			zone.ProviderZoneApex = request.ProviderZoneApex
 		}
 		zone.Name, zone.Remark, zone.Revision, zone.UpdatedAt = request.Name, request.Remark, zone.Revision+1, time.Now().UTC()
@@ -143,12 +159,10 @@ func (s *Store) UpdatePlatformZone(ctx context.Context, actor Actor, request Pla
 		if err := savePlatformDocument(ctx, tx, scopeID, doc); err != nil {
 			return err
 		}
-		result = PlatformZone{ID: zone.ID, DisplayID: zone.DisplayID, Name: zone.Name, Remark: zone.Remark,
-			InUse: inUse[zone.ID], RandomAllocation: zone.RandomAllocation, Revision: zone.Revision,
-			CreatedAt: zone.CreatedAt, UpdatedAt: zone.UpdatedAt}
+		result = platformZoneView(zone, inUse[zone.ID])
 		if err := s.appendAudit(ctx, tx, actor, actor.ScopeID, request.RequestID, "dns.platform.zone.update",
 			"dns_platform_zone", zone.ID, map[string]any{"name": zone.Name, "remark": zone.Remark,
-				"random_allocation": zone.RandomAllocation}); err != nil {
+				"random_allocation": zone.RandomAllocation, "account_id": zone.AccountID}); err != nil {
 			return err
 		}
 		return completeWrite(ctx, tx, actor, "dns.platform.zone.update", request.IdempotencyKey, zone.ID, result)
@@ -183,7 +197,7 @@ func (s *Store) DeletePlatformZone(ctx context.Context, actor Actor, request Pla
 		if zone.Revision != request.ExpectedRevision {
 			return ErrRevisionConflict
 		}
-		providers, copies, err := platformCopyIDs(ctx, tx, []platformZoneV{zone})
+		providers, copies, err := platformCopyIDs(ctx, tx, doc.accountIDs(), []platformZoneV{zone})
 		if err != nil {
 			return err
 		}
@@ -220,4 +234,15 @@ func (s *Store) DeletePlatformZone(ctx context.Context, actor Actor, request Pla
 		return completeWrite(ctx, tx, actor, "dns.platform.zone.delete", request.IdempotencyKey, zone.ID,
 			map[string]string{"id": zone.ID.String()})
 	})
+}
+
+func platformZoneView(zone platformZoneV, inUse bool) PlatformZone {
+	var accountID *uuid.UUID
+	if zone.AccountID != uuid.Nil {
+		id := zone.AccountID
+		accountID = &id
+	}
+	return PlatformZone{ID: zone.ID, DisplayID: zone.DisplayID, Name: zone.Name, Remark: zone.Remark, InUse: inUse,
+		RandomAllocation: zone.RandomAllocation, AccountID: accountID, Revision: zone.Revision,
+		CreatedAt: zone.CreatedAt, UpdatedAt: zone.UpdatedAt}
 }

@@ -3,6 +3,7 @@ package dnsmaintenance
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"time"
 
@@ -21,6 +22,7 @@ type fakeProvider struct {
 	records map[string]dnsproviderremote.ZoneRecord
 	next    int
 	deletes []string
+	configs []dnsproviderremote.ProviderConfig
 }
 
 func newFakeProvider(records ...dnsproviderremote.ZoneRecord) *fakeProvider {
@@ -31,7 +33,8 @@ func newFakeProvider(records ...dnsproviderremote.ZoneRecord) *fakeProvider {
 	return provider
 }
 
-func (provider *fakeProvider) ListZoneRecords(_ context.Context, _ dnsproviderremote.ProviderConfig, owner string) ([]dnsproviderremote.ZoneRecord, error) {
+func (provider *fakeProvider) ListZoneRecords(_ context.Context, config dnsproviderremote.ProviderConfig, owner string) ([]dnsproviderremote.ZoneRecord, error) {
+	provider.configs = append(provider.configs, config)
 	result := make([]dnsproviderremote.ZoneRecord, 0)
 	for _, record := range provider.records {
 		if owner == "" || record.Name == owner {
@@ -130,14 +133,14 @@ func (targets *fakeTargets) PendingTenants(context.Context) ([]uuid.UUID, error)
 func (targets *fakeTargets) TenantScope(context.Context, uuid.UUID) (uuid.UUID, error) {
 	return targets.scopeID, nil
 }
-func (targets *fakeTargets) RepairTarget(_ context.Context, _, _ uuid.UUID, owner string) (RepairTarget, error) {
+func (targets *fakeTargets) RepairTarget(_ context.Context, _ uuid.UUID, _ []uuid.UUID, owner string) (RepairTarget, error) {
 	target, ok := targets.targets[canonicalOwner(owner)]
 	if !ok {
 		return RepairTarget{}, pgx.ErrNoRows
 	}
 	return target, nil
 }
-func (targets *fakeTargets) RepairTargets(context.Context, uuid.UUID, uuid.UUID) ([]RepairTarget, error) {
+func (targets *fakeTargets) RepairTargets(context.Context, uuid.UUID, []uuid.UUID) ([]RepairTarget, error) {
 	result := make([]RepairTarget, 0, len(targets.targets))
 	for _, target := range targets.targets {
 		result = append(result, target)
@@ -168,13 +171,41 @@ func (targets *fakeTargets) CleanupPlanRecord(_ context.Context, _, _ uuid.UUID,
 type fakePlatform struct {
 	tenant dnsacme.PlatformTenant
 	zones  map[uuid.UUID]string
+	// accounts maps a zone to an additional DNS account (default: the default one).
+	accounts map[uuid.UUID]uuid.UUID
+	// credentials per account; the default account defaults to DNSPod.
+	credentials map[uuid.UUID]map[string]string
+	asked       []uuid.UUID
 }
 
 func (platform *fakePlatform) PlatformTenantCopies(context.Context) ([]dnsacme.PlatformTenant, error) {
 	return []dnsacme.PlatformTenant{platform.tenant}, nil
 }
-func (platform *fakePlatform) PlatformCredentials(context.Context) (string, map[string]string, error) {
+func (platform *fakePlatform) PlatformAccountCredentials(_ context.Context, account uuid.UUID) (string, map[string]string, error) {
+	platform.asked = append(platform.asked, account)
+	if credentials, ok := platform.credentials[account]; ok {
+		return "cloudflare", maps.Clone(credentials), nil
+	}
+	if account != uuid.Nil {
+		return "", nil, dnsacme.ErrPlatformNotConfigured
+	}
 	return "dnspod_cn", map[string]string{"dp_id": "1", "dp_key": "k"}, nil
+}
+func (platform *fakePlatform) PlatformAccountIDs(context.Context) ([]uuid.UUID, error) {
+	ids := []uuid.UUID{uuid.Nil}
+	for account := range platform.credentials {
+		if account != uuid.Nil {
+			ids = append(ids, account)
+		}
+	}
+	return ids, nil
+}
+func (platform *fakePlatform) PlatformZoneAccounts(context.Context) (map[uuid.UUID]uuid.UUID, error) {
+	result := map[uuid.UUID]uuid.UUID{}
+	for id := range platform.zones {
+		result[id] = platform.accounts[id]
+	}
+	return result, nil
 }
 func (platform *fakePlatform) PlatformZoneNames(context.Context) (map[uuid.UUID]string, error) {
 	return platform.zones, nil

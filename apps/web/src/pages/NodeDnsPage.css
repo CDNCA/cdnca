@@ -389,3 +389,21 @@
   gap: 8px;
   margin-top: 12px;
 }
+
+/* 其他 DNS 账号：默认账号表单下方的账号列表。 */
+.dns-page .dns-accounts-panel {
+  margin-top: 24px;
+}
+
+.dns-page .dns-accounts-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dns-page .dns-accounts-heading h2 {
+  margin: 0;
+  font-size: 16px;
+}

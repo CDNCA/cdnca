@@ -69,18 +69,17 @@ func LoadPublishSettings(ctx context.Context, database rowQuerier, scopeID, zone
 	groupRevision int64) (PublishSettings, error) {
 	settings := PublishSettings{TTL: defaultPublishTTL}
 	var ttl *int32
-	var providerID uuid.UUID
-	var providerType string
+	var providerType, managedBy string
 	var weightEnabled bool
 	err := database.QueryRow(ctx, `SELECT
 			(SELECT ttl FROM dns_legacy_settings WHERE scope_id=$1),
-			zone.provider_id, provider.provider_type,
+			provider.managed_by, provider.provider_type,
 			COALESCE((SELECT (settings.settings #>> '{dns_config,ip_weight}')::boolean
 			          FROM platform_system_other_settings settings
 			          JOIN access_scopes platform ON platform.id=settings.platform_scope_id
 			           AND platform.kind='platform' AND platform.tenant_id IS NULL), false)
 		FROM dns_zones zone JOIN dns_providers provider ON provider.scope_id=zone.scope_id AND provider.id=zone.provider_id
-		WHERE zone.scope_id=$1 AND zone.id=$2`, scopeID, zoneID).Scan(&ttl, &providerID, &providerType, &weightEnabled)
+		WHERE zone.scope_id=$1 AND zone.id=$2`, scopeID, zoneID).Scan(&ttl, &managedBy, &providerType, &weightEnabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return settings, nil
 	}
@@ -90,7 +89,8 @@ func LoadPublishSettings(ctx context.Context, database rowQuerier, scopeID, zone
 	if ttl != nil && *ttl > 0 {
 		settings.TTL = uint32(*ttl)
 	}
-	if !weightEnabled || providerType != "dnspod_cn" || providerID != dnsacme.PlatformProviderCopyID(scopeID) ||
+	// Any platform DNS account's copy (managed_by, migration 569) takes the weights.
+	if !weightEnabled || providerType != "dnspod_cn" || managedBy != dnsacme.ProviderManagedByPlatform ||
 		groupID == uuid.Nil || groupRevision < 1 {
 		return settings, nil
 	}

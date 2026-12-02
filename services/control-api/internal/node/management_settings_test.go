@@ -12,7 +12,8 @@ import (
 
 func TestNormalizeNodeManagementSettings(t *testing.T) {
 	settings := DefaultNodeManagementSettings()
-	settings.CacheDirectory = "  /www/server/cdnca/cache  "
+	settings.CacheDirectories = nil // an older client: cache_directory only, no cache_directories
+	settings.CacheDirectory = "  /data/cdnca/cache  "
 	settings.LogDirectory = "  /www/server/cdnca/logs  "
 	settings.IPLocation.CountryCode = " cn "
 	settings.AutoDisable.ExcludedInterfaces = "eth0   eth1"
@@ -21,7 +22,7 @@ func TestNormalizeNodeManagementSettings(t *testing.T) {
 	if err := normalizeManagementSettings(&settings); err != nil {
 		t.Fatalf("normalizeManagementSettings() error = %v", err)
 	}
-	if settings.CacheDirectory != "/www/server/cdnca/cache" || settings.LogDirectory != "/www/server/cdnca/logs" ||
+	if settings.CacheDirectory != "/data/cdnca/cache" || settings.LogDirectory != "/www/server/cdnca/logs" ||
 		settings.IPLocation.CountryCode != "CN" || settings.AutoDisable.ExcludedInterfaces != "eth0 eth1" ||
 		settings.SecondaryIPs[1] != "2001:db8::20" {
 		t.Fatalf("normalized settings = %#v", settings)
@@ -36,7 +37,7 @@ func TestRejectInvalidNodeManagementSettings(t *testing.T) {
 		"schema version":  {func(value *NodeManagementSettings) { value.SchemaVersion = 2 }, "schema_version", fielderr.Invalid},
 		"sort":            {func(value *NodeManagementSettings) { value.Sort = -1 }, "sort", fielderr.OutOfRange},
 		"node type":       {func(value *NodeManagementSettings) { value.NodeType = "origin" }, "node_type", fielderr.Invalid},
-		"cache directory": {func(value *NodeManagementSettings) { value.CacheDirectory = "/a\nb" }, "cache_directory", fielderr.InvalidFormat},
+		"cache directory": {func(value *NodeManagementSettings) { value.CacheDirectories, value.CacheDirectory = nil, "/a\nb" }, "cache_directories[0].path", fielderr.InvalidFormat},
 		"country code":    {func(value *NodeManagementSettings) { value.IPLocation.CountryCode = "CHN" }, "ip_location", fielderr.Invalid},
 		"bandwidth unit":  {func(value *NodeManagementSettings) { value.AutoDisable.BandwidthUnit = "kbps" }, "auto_disable.bandwidth_unit", fielderr.Invalid},
 		"traffic day":     {func(value *NodeManagementSettings) { value.AutoDisable.TrafficFromDay = 29 }, "auto_disable.traffic_from_day", fielderr.OutOfRange},

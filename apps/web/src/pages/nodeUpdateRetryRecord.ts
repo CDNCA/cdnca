@@ -1,4 +1,4 @@
-import { isSchedule302Hostname } from '../api/nodes'
+import { isSchedule302Hostname, nodeMaxCacheDirectories } from '../api/nodes'
 import type { NodeInventoryItem, UpdateNodeRequest } from '../api/nodes'
 import { uuidPattern, validIPAddress } from './node-scheduling/shared'
 
@@ -53,8 +53,13 @@ function validNodeUpdateAttempt(value: unknown): value is NodeUpdateRequestAttem
     (Object.hasOwn(input, 'admin_state') && !['active', 'draining', 'disabled', 'retired'].includes(String(input.admin_state)))) return false
   if (!Object.hasOwn(input, 'management_settings')) return true
   const settings = input.management_settings
-  if (!keys(settings, ['schema_version', 'sort', 'node_type', 'cache_directory', 'cache_limit_gb', 'log_directory', 'ip_location', 'auto_disable', 'secondary_ips', 'external_probe'], ['schedule302_hostname', 'ip_location_manual']) ||
+  if (!keys(settings, ['schema_version', 'sort', 'node_type', 'cache_directory', 'cache_limit_gb', 'log_directory', 'ip_location', 'auto_disable', 'secondary_ips', 'external_probe'], ['schedule302_hostname', 'ip_location_manual', 'cache_directories']) ||
     (Object.hasOwn(settings, 'schedule302_hostname') && !isSchedule302Hostname(settings.schedule302_hostname)) ||
+    // cache directories, one per disk (management_settings.cache_directories)
+    (Object.hasOwn(settings, 'cache_directories') && (!Array.isArray(settings.cache_directories) ||
+      settings.cache_directories.length > nodeMaxCacheDirectories ||
+      !settings.cache_directories.every((entry) => keys(entry, ['path', 'limit_gb']) && text(entry.path, 512, 1) &&
+        integer(entry.limit_gb, 1_000_000_000)))) ||
     // node IP location: the corrected IP 归属 fields
     (Object.hasOwn(settings, 'ip_location_manual') && (!Array.isArray(settings.ip_location_manual) ||
       new Set(settings.ip_location_manual).size !== settings.ip_location_manual.length ||

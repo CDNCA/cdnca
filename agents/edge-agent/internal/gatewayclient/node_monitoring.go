@@ -240,6 +240,11 @@ func (bridge *NodeMonitoringBridge) ReportNodeMonitoring(_ context.Context, repo
 			if storage := telemetry.Storage; storage != nil {
 				load.Telemetry.Storage = &agentv1.NodeStorageV1{CacheDirectory: storage.CacheDirectory, CacheMaxBytes: storage.CacheMaxBytes,
 					LogDirectory: storage.LogDirectory, State: storage.State, Reason: storage.Reason, RequestedLogDirectory: storage.RequestedLogDirectory}
+				for _, directory := range storage.CacheDirectories {
+					load.Telemetry.Storage.CacheDirectories = append(load.Telemetry.Storage.CacheDirectories, &agentv1.NodeCacheDirectoryV1{
+						Path: directory.Path, UsedBytes: directory.UsedBytes, MaxBytes: directory.MaxBytes, TotalBytes: directory.TotalBytes,
+						State: directory.State, Reason: directory.Reason})
+				}
 			}
 			if status := telemetry.XDP; status != nil {
 				load.Telemetry.Xdp = &agentv1.NodeXDPStatusV1{Mode: status.Mode, Reason: status.Reason,

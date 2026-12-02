@@ -112,15 +112,6 @@ export interface HttpPolicy extends HttpPolicyConfig {
 export interface HttpPolicyPage { items: HttpPolicy[]; next_cursor?: string; system_max_upload_bytes: number }
 export interface HttpPolicyWriteMetadata { idempotencyKey: string; requestID: string; traceID: string }
 export interface HttpPolicyIdentity { scopeId: string; siteId?: string; ownerUserId?: string }
-export interface HttpPolicyPublicationPreview {
-  state: 'preview'
-  sha256: string
-  snapshot: {
-    schema_version: 'cdnca.edge.http-policy/v1'
-    policy_version: number
-    sites: Array<{ site_id: string } & HttpPolicyConfig>
-  }
-}
 
 const apiRoot = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -252,16 +243,6 @@ function isPage(value: unknown, identity: HttpPolicyIdentity): value is HttpPoli
     integerBetween(value.system_max_upload_bytes, 1, MAX_HTTP_POLICY_UPLOAD_BYTES)
 }
 
-function isPreview(value: unknown): value is HttpPolicyPublicationPreview {
-  if (!isRecord(value) || !hasExactKeys(value, ['state', 'sha256', 'snapshot']) || value.state !== 'preview' ||
-    typeof value.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(value.sha256) || !isRecord(value.snapshot) ||
-    !hasExactKeys(value.snapshot, ['schema_version', 'policy_version', 'sites']) || value.snapshot.schema_version !== 'cdnca.edge.http-policy/v1' ||
-    !integerBetween(value.snapshot.policy_version, 1, Number.MAX_SAFE_INTEGER) || !Array.isArray(value.snapshot.sites) ||
-    value.snapshot.sites.length < 1 || value.snapshot.sites.length > 128) return false
-  return value.snapshot.sites.every((site) => isRecord(site) && hasExactKeys(site, ['site_id', ...configKeys]) &&
-    typeof site.site_id === 'string' && uuidPattern.test(site.site_id) && hasConfig(site))
-}
-
 function invalidResponse(): ApiError {
   return new ApiError('Invalid HTTP policy response', 0, 'invalid_response')
 }
@@ -337,9 +318,6 @@ export const httpPoliciesApi = {
     return request(token, `${policyPath(scopeID)}/${encodeURIComponent(policyID)}`, policyValidator(identity ?? { scopeId: scopeID }, policyID), {
       method: 'DELETE', headers: writeHeaders(metadata, revision),
     })
-  },
-  preview(token: string, scopeID: string): Promise<HttpPolicyPublicationPreview> {
-    return request(token, `${policyPath(scopeID)}/publication-preview`, isPreview)
   },
 }
 

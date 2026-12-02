@@ -21,7 +21,7 @@ import {
 } from 'antd'
 import { Tabs } from '../components/Tabs'
 import { useFeedbackMessage, useFeedback, FeedbackWhen, OutcomeUnknown, submitErrorFields, useFormSubmitError, type FormErrorMap, Table } from '@cdnca/ui'
-import { ArrowDown, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Copy, Plus, RefreshCw, RotateCcw, Search } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Copy, Plus, RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -33,6 +33,7 @@ import {
   nativeRuntimeSummary,
   nodeStorageDirectoriesOverlap,
   nodeStorageInstallDefaults,
+  nodeMaxCacheDirectories,
   nodeStorageMaxCacheGB,
   nodesApi,
   type BatchNodeAdminStateItemResult,
@@ -111,6 +112,8 @@ interface NodeEditFormValues {
   external_probe: boolean
   proxy_cache_dir: string
   proxy_cache_max_size: number | null
+  /** Cache directories after the first (management_settings.cache_directories[1:]). */
+  extra_cache_dirs: { path: string; limit: number | null }[]
   logs_dir: string
   country: string
   province: string
@@ -382,9 +385,12 @@ function NodeStorageEffective({ storage }: { storage: NodeStorageStatus | undefi
   }
   return (
     <div className="node-list-storage-effective" role="status">
-      <p>{t('editModal.storage.effective')}：{t('editModal.storage.effectiveCache', {
-        directory: storage.cache_directory, limit: formatBytes(storage.cache_max_bytes),
-      })}；{t('editModal.storage.effectiveLogs', { directory: storage.log_directory })}</p>
+      <p>{t('editModal.storage.effective')}：{storage.cache_directories?.length
+        ? storage.cache_directories.filter((entry) => entry.state === 'applied').map((entry) => t('editModal.storage.effectiveCache', {
+          directory: entry.path, limit: formatBytes(entry.max_bytes),
+        })).join('；')
+        : t('editModal.storage.effectiveCache', { directory: storage.cache_directory, limit: formatBytes(storage.cache_max_bytes) })
+      }；{t('editModal.storage.effectiveLogs', { directory: storage.log_directory })}</p>
       <p>{t(`editModal.storage.state.${storage.state}`, { directory: storage.requested_log_directory ?? '' })}
         {storage.reason ? `（${t('editModal.storage.reason', { reason: storage.reason })}）` : ''}</p>
     </div>
@@ -480,6 +486,7 @@ const nodeEditFieldTabs: Record<string, [tab: string, field: string]> = {
   'management_settings.sort': ['basic', 'sort'], 'management_settings.node_type': ['basic', 'type'],
   'management_settings.cache_directory': ['node', 'proxy_cache_dir'], 'management_settings.cache_limit_gb': ['node', 'proxy_cache_max_size'],
   'management_settings.log_directory': ['node', 'logs_dir'],
+  'management_settings.cache_directories': ['node', 'proxy_cache_dir'],
   'management_settings.auto_disable.bandwidth_limit': ['auto-disable', 'bandwidth_limit'],
   'management_settings.auto_disable.bandwidth_unit': ['auto-disable', 'bandwidth_unit'],
   'management_settings.auto_disable.traffic_total_gb': ['auto-disable', 'traffic_total'],
@@ -570,6 +577,8 @@ function NodeEditModal({
       proxy_cache_dir: item.management_settings.cache_directory,
       // 0 is "node default"; shown as an empty field holding the default.
       proxy_cache_max_size: item.management_settings.cache_limit_gb || null,
+      extra_cache_dirs: (item.management_settings.cache_directories ?? []).slice(1)
+        .map((entry) => ({ path: entry.path, limit: entry.limit_gb || null })),
       logs_dir: item.management_settings.log_directory,
     })
     ipLocationFormInstance.setFieldsValue({
@@ -658,8 +667,49 @@ function NodeEditModal({
   const watchedCacheDirectory = Form.useWatch('proxy_cache_dir', nodeFormInstance)
   const watchedCacheLimit = Form.useWatch('proxy_cache_max_size', nodeFormInstance)
   const watchedLogDirectory = Form.useWatch('logs_dir', nodeFormInstance)
+  const watchedExtraCacheDirs = Form.useWatch('extra_cache_dirs', nodeFormInstance) as NodeEditFormValues['extra_cache_dirs'] | undefined
   const storageAllDefault = (watchedCacheDirectory ?? '').trim() === '' && watchedCacheLimit == null &&
-    (watchedLogDirectory ?? '').trim() === ''
+    (watchedLogDirectory ?? '').trim() === '' && (watchedExtraCacheDirs ?? []).length === 0
+  // The size of the disk holding a directory: the node's report of that cache
+  // directory, else the reported disk with the longest path prefix.
+  const directoryDiskBytes = (value: string | undefined): number | undefined => {
+    const directory = (value ?? '').trim()
+    if (directory === '') return undefined
+    const reported = storageStatus?.cache_directories?.find((entry) => entry.path === directory)
+    if (reported && reported.total_bytes > 0) return reported.total_bytes
+    const disks = storageQuery.data?.telemetry?.disks ?? []
+    let best: { path: string; total_bytes: number } | undefined
+    for (const disk of disks) {
+      if ((disk.path === '/' || directory === disk.path || directory.startsWith(`${disk.path}/`)) &&
+        (!best || disk.path.length > best.path.length)) best = disk
+    }
+    return best?.total_bytes
+  }
+  const diskCapacity = (value: string | undefined) => {
+    const size = directoryDiskBytes(value)
+    return size === undefined ? undefined : t('editModal.storage.diskCapacity', { size: formatBytes(size) })
+  }
+  // Every cache directory (the first field and the added ones) must differ from the others.
+  const cacheDirectoryPaths = (): string[] => [String(nodeFormInstance.getFieldValue('proxy_cache_dir') ?? '').trim(),
+    ...((nodeFormInstance.getFieldValue('extra_cache_dirs') ?? []) as NodeEditFormValues['extra_cache_dirs'])
+      .map((entry) => String(entry?.path ?? '').trim())]
+  const extraCacheDirectoryRules = (index: number) => [{
+    validator: (_: unknown, value: string | undefined) => {
+      const directory = (value ?? '').trim()
+      if (storageLocked) return Promise.resolve()
+      if (cacheDirectoryPaths()[0] === '') return Promise.reject(new Error(t('editModal.storage.firstDirectoryRequired')))
+      if (!validNodeStorageDirectory(directory)) return Promise.reject(new Error(t('editModal.storage.invalidDirectory')))
+      const logDirectory = String(nodeFormInstance.getFieldValue('logs_dir') ?? '').trim()
+      if (logDirectory !== '' && nodeStorageDirectoriesOverlap(directory, logDirectory)) {
+        return Promise.reject(new Error(t('editModal.storage.overlap')))
+      }
+      if (cacheDirectoryPaths().some((other, position) => position !== index + 1 && other !== '' &&
+        nodeStorageDirectoriesOverlap(directory, other))) {
+        return Promise.reject(new Error(t('editModal.storage.duplicateDirectory')))
+      }
+      return Promise.resolve()
+    },
+  }]
   const storageDirectoryRules = (other: 'proxy_cache_dir' | 'logs_dir') => [{
     validator: (_: unknown, value: string | undefined) => {
       const directory = (value ?? '').trim()
@@ -792,25 +842,31 @@ function NodeEditModal({
       wrapperCol={{ flex: 1 }}
       requiredMark={false}
       disabled={pending || uncertain || readOnly || storageLocked}
-      onFinish={(values) => onSubmit({
-        management_settings: {
-          ...item.management_settings,
-          // empty = node default: untouched defaults are never written as settings
-          cache_directory: (values.proxy_cache_dir ?? '').trim(),
-          cache_limit_gb: values.proxy_cache_max_size ?? 0,
-          log_directory: (values.logs_dir ?? '').trim(),
-        },
-      })}
+      onFinish={(values) => {
+        // empty = node default: untouched defaults are never written as settings
+        const first = (values.proxy_cache_dir ?? '').trim()
+        const cacheDirectories = first === '' ? [] : [{ path: first, limit_gb: values.proxy_cache_max_size ?? 0 },
+          ...(values.extra_cache_dirs ?? []).map((entry) => ({ path: entry.path.trim(), limit_gb: entry.limit ?? 0 }))]
+        onSubmit({
+          management_settings: {
+            ...item.management_settings,
+            cache_directory: first,
+            cache_limit_gb: values.proxy_cache_max_size ?? 0,
+            cache_directories: cacheDirectories,
+            log_directory: (values.logs_dir ?? '').trim(),
+          },
+        })
+      }}
     >
       {storageLocked ? null : <Alert className="node-modal-alert cdnca-alert-compact" type="info" showIcon message={t('editModal.storage.help')}
           description={t('editModal.storage.oldDirectoryKept')} />}
       <NodeStorageEffective storage={storageStatus} />
       <Form.Item name="proxy_cache_dir" label={t('editModal.fields.cacheDirectory')} dependencies={['logs_dir']}
         rules={storageDirectoryRules('logs_dir')}>
-        <Input placeholder={storageDefaults.cacheDirectory} />
+        <Input placeholder={storageDefaults.cacheDirectory} suffix={diskCapacity(watchedCacheDirectory || storageDefaults.cacheDirectory)} />
       </Form.Item>
       <Form.Item label={t('editModal.fields.cacheLimit')} htmlFor="node-list-proxy-cache-max-size"
-        extra={t('editModal.storage.cacheLimitDefault')}>
+        extra={(watchedExtraCacheDirs ?? []).length > 0 ? t('editModal.storage.extraCacheDirectoryHelp') : t('editModal.storage.cacheLimitDefault')}>
         <div className="node-list-input-addon">
           <Form.Item name="proxy_cache_max_size" noStyle
             rules={[{ type: 'integer', min: 1, max: nodeStorageMaxCacheGB, message: t('editModal.storage.limitRange') }]}>
@@ -819,13 +875,44 @@ function NodeEditModal({
           <span>GB</span>
         </div>
       </Form.Item>
+      <Form.List name="extra_cache_dirs">
+        {(fields, { add, remove }) => (
+          <>
+            {fields.map((field, index) => (
+              <Form.Item key={field.key} label={t('editModal.storage.extraCacheDirectory', { index: index + 2 })} required={false}>
+                <div className="node-list-input-addon">
+                  <Form.Item name={[field.name, 'path']} noStyle dependencies={['proxy_cache_dir', 'logs_dir']}
+                    rules={extraCacheDirectoryRules(index)}>
+                    <Input aria-label={t('editModal.storage.extraCacheDirectory', { index: index + 2 })}
+                      suffix={diskCapacity(watchedExtraCacheDirs?.[index]?.path)} />
+                  </Form.Item>
+                  <Form.Item name={[field.name, 'limit']} noStyle
+                    rules={[{ type: 'integer', min: 1, max: nodeStorageMaxCacheGB, message: t('editModal.storage.limitRange') }]}>
+                    <InputNumber aria-label={t('editModal.fields.cacheLimit')} min={1} precision={0} placeholder={t('editModal.storage.cacheLimitAuto')} />
+                  </Form.Item>
+                  <span>GB</span>
+                  <Button type="text" icon={<Trash2 size={14} aria-hidden="true" />} aria-label={t('editModal.storage.removeCacheDirectory')}
+                    onClick={() => remove(field.name)} />
+                </div>
+              </Form.Item>
+            ))}
+            {fields.length + 1 < nodeMaxCacheDirectories ? (
+              <Form.Item label=" ">
+                <Button icon={<Plus size={14} aria-hidden="true" />} onClick={() => add({ path: '', limit: null })}>
+                  {t('editModal.storage.addCacheDirectory')}
+                </Button>
+              </Form.Item>
+            ) : null}
+          </>
+        )}
+      </Form.List>
       <Form.Item name="logs_dir" label={t('editModal.fields.logDirectory')} dependencies={['proxy_cache_dir']}
         rules={storageDirectoryRules('proxy_cache_dir')}>
         <Input placeholder={storageDefaults.logDirectory} />
       </Form.Item>
       <div className="node-list-storage-restore">
         <Button icon={<RotateCcw size={14} aria-hidden="true" />} disabled={storageAllDefault}
-          onClick={() => nodeFormInstance.setFieldsValue({ proxy_cache_dir: '', proxy_cache_max_size: null, logs_dir: '' })}>
+          onClick={() => nodeFormInstance.setFieldsValue({ proxy_cache_dir: '', proxy_cache_max_size: null, extra_cache_dirs: [], logs_dir: '' })}>
           {t('editModal.storage.restoreDefaults')}
         </Button>
         <span className="node-list-item-help">{t('editModal.storage.restoreDefaultsHelp')}</span>

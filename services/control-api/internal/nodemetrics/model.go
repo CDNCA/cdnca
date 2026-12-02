@@ -219,10 +219,35 @@ type Storage struct {
 	State                 string `json:"state"`
 	Reason                string `json:"reason,omitempty"`
 	RequestedLogDirectory string `json:"requested_log_directory,omitempty"`
+	// CacheDirectories: each cache directory (NodeCacheDirectoryV1,
+	// NODE_MULTI_CACHE_DIRECTORY); none with one cache directory.
+	CacheDirectories []CacheDirectory `json:"cache_directories,omitempty"`
+}
+
+// CacheDirectory is one cache directory of the node: MaxBytes its cache
+// budget, TotalBytes and UsedBytes its disk.
+type CacheDirectory struct {
+	Path       string `json:"path"`
+	UsedBytes  uint64 `json:"used_bytes"`
+	MaxBytes   uint64 `json:"max_bytes"`
+	TotalBytes uint64 `json:"total_bytes"`
+	State      string `json:"state"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 func validStorage(storage *Storage) bool {
-	return storage == nil || siteobject.ValidNodeStorageReport(storage.CacheDirectory, storage.LogDirectory, storage.State,
+	if storage == nil {
+		return true
+	}
+	if len(storage.CacheDirectories) > siteobject.MaxNodeCacheDirectories*2 {
+		return false
+	}
+	for _, directory := range storage.CacheDirectories {
+		if !siteobject.ValidNodeCacheDirectoryReport(directory.Path, directory.State, directory.Reason, directory.MaxBytes) {
+			return false
+		}
+	}
+	return siteobject.ValidNodeStorageReport(storage.CacheDirectory, storage.LogDirectory, storage.State,
 		storage.Reason, storage.RequestedLogDirectory, storage.CacheMaxBytes)
 }
 

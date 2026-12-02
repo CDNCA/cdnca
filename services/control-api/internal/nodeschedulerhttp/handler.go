@@ -100,6 +100,7 @@ func NewHandler(service Service, authenticator Authenticator) (*Handler, error) 
 	handler.mux.HandleFunc("/v1/node-line-groups/{id}/rollback", handler.rollback)
 	handler.mux.HandleFunc("/v1/node-line-groups/{id}/platform-default", handler.platformDefault)
 	handler.mux.HandleFunc("/v1/node-line-groups/{id}/smart-schedule", handler.smartSchedule)
+	handler.mux.HandleFunc("/v1/node-line-groups/{id}/peer-cache", handler.peerCache) // ADR 0035
 	handler.mux.HandleFunc("/v1/node-line-groups/{id}/latency-matrix", handler.latencyMatrix)
 	handler.mux.HandleFunc("/v1/l2-configs", handler.l2ConfigCollection)
 	handler.mux.HandleFunc("/v1/l2-configs/{id}", handler.l2ConfigItem)

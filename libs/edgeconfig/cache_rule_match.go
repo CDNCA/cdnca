@@ -186,6 +186,14 @@ const (
 	OriginTLSNoVerifyAPIVersion uint32 = 1
 )
 
+// SiteOriginGRPCCapability is the site object capability name of
+// CAPABILITY_NAME_SITE_ORIGIN_GRPC: an origin endpoint
+// with scheme grpc or grpcs (gRPC 回源, grpc_pass).
+const (
+	SiteOriginGRPCCapability        = "site_origin_grpc"
+	SiteOriginGRPCAPIVersion uint32 = 1
+)
+
 // SiteEdgeOptionsCapability is the site object capability name of
 // CAPABILITY_NAME_SITE_EDGE_OPTIONS: the default site,
 // search engine origin, ACME pass-through and unbuffered proxying.

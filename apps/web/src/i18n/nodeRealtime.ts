@@ -123,6 +123,11 @@ const zhCN = {
     absent: '租约缺失',
     unavailable: '租约信号不可用',
   },
+  cacheDirectories: {
+    title: '缓存目录',
+    columns: { path: '缓存目录', used: '磁盘已用 / 容量', limit: '缓存上限', state: '状态' },
+    state: { applied: '已生效', failed: '未生效：{{reason}}' },
+  },
   mounts: {
     showAll: '显示全部挂载',
     hint: '排行只看可写的根挂载；明细列出节点上报的所有挂载及被过滤的原因。',
@@ -353,6 +358,11 @@ const enUS: typeof zhCN = {
     present: 'Lease valid',
     absent: 'Lease missing',
     unavailable: 'Lease signal unavailable',
+  },
+  cacheDirectories: {
+    title: 'Cache directories',
+    columns: { path: 'Cache directory', used: 'Disk used / size', limit: 'Cache limit', state: 'State' },
+    state: { applied: 'In effect', failed: 'Not in effect: {{reason}}' },
   },
   mounts: {
     showAll: 'Show all mounts',

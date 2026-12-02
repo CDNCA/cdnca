@@ -249,6 +249,14 @@ func decodeTelemetry(value *agentv1.NodeTelemetryV1) (*Telemetry, error) {
 	if storage := value.Storage; storage != nil {
 		telemetry.Storage = &Storage{CacheDirectory: storage.CacheDirectory, CacheMaxBytes: storage.CacheMaxBytes,
 			LogDirectory: storage.LogDirectory, State: storage.State, Reason: storage.Reason, RequestedLogDirectory: storage.RequestedLogDirectory}
+		for _, directory := range storage.CacheDirectories {
+			if directory == nil {
+				return nil, ErrInvalidSample
+			}
+			telemetry.Storage.CacheDirectories = append(telemetry.Storage.CacheDirectories, CacheDirectory{Path: directory.Path,
+				UsedBytes: directory.UsedBytes, MaxBytes: directory.MaxBytes, TotalBytes: directory.TotalBytes,
+				State: directory.State, Reason: directory.Reason})
+		}
 	}
 	for _, item := range value.StringSetOverBudget {
 		if item == nil {

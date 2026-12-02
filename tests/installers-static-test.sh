@@ -244,6 +244,12 @@ require_block_fixed prepare_native_baseline "$CONTROL_SCRIPT" '--stage-directory
 # runtime stays off and no entitlement trust file is configured.
 require_block_fixed write_environment "$CONTROL_SCRIPT" 'CONTROL_UPGRADE_RUNTIME_ENABLED=false' 'community control.env must keep license-granted online upgrades off'
 require_block_regex write_environment "$CONTROL_SCRIPT" '^LICENSE_SERVICE_URL=$' 'community control.env must not name a license service'
+# Without a license service control-api refreshes /downloads/edge-agent/latest only from
+# CONTROL_NODE_DOWNLOADS_SOURCE: the https release server the console was installed from.
+require_block_fixed write_environment "$CONTROL_SCRIPT" 'CONTROL_NODE_DOWNLOADS_SOURCE=${NODE_DOWNLOADS_SOURCE:-}' \
+  'community control.env must name the release server the node package is refreshed from'
+require_block_fixed normalise_defaults "$CONTROL_SCRIPT" 'https://*) NODE_DOWNLOADS_SOURCE=$LICENSING_SERVER' \
+  'only an https release server may become the node package source (control-api refuses others at start)'
 require_block_fixed write_environment "$CONTROL_SCRIPT" 'ENTITLEMENT_TRUSTED_KEYS_FILE=${CONFIG_DIR}/entitlement-trusted-keys.json' \
   'community control.env must pin the public signing keys write_upgrade_trust writes (no lease is ever read)'
 require_fixed "$CONTROL_SCRIPT" 'write_upgrade_trust' 'community installer must write the pinned public signing keys'

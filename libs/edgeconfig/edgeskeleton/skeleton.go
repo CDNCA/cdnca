@@ -113,7 +113,7 @@ var SiteVariables = []string{
 // the skeleton declares for later modules; each is written in server_rewrite
 // (before location selection) to take effect.
 var Variables = append([]string{
-	"cdnca_origin_scheme", // http | https
+	"cdnca_origin_scheme", // http | https | grpc | grpcs
 	"cdnca_origin_host",   // Host header sent to the origin
 	"cdnca_origin_sni",    // real origin SNI (proxy_ssl_name)
 	"cdnca_origin_pool",   // pool of the attempt (D5a, logs and later phases)
@@ -152,6 +152,12 @@ var Variables = append([]string{
 var PlainVariables = []string{
 	"cdnca_plain_ae",   // the visitor's Accept-Encoding while the origin is asked without it ("-" none, survives ngx.exec)
 	"cdnca_plain_want", // what the request wants plain, "r" RUM sampled, "w" a content rewrite rule ("-" nothing; survives ngx.exec)
+}
+
+// ContentBlockVariables (内容封禁): declared only when a site has
+// content_block (cdnca_content_block reads and writes them only then).
+var ContentBlockVariables = []string{
+	"cdnca_content_block_wait", // the items waiting for the response's Content-Type (survives ngx.exec)
 }
 
 // SecurityVariables are the D7 security telemetry variables (cdnca_security,
@@ -279,6 +285,10 @@ type Input struct {
 	// SITE_CONTENT_REWRITE, ): configure loads cdnca_rewrite; no
 	// dictionary, no location.
 	ContentRewrite bool
+	// ContentBlock: a site has content blocking (site.content_block):
+	// ContentBlockVariables and configure's content_block (the items that
+	// wait for the response type survive ngx.exec).
+	ContentBlock bool
 	// NodeNetworks are the platform's node addresses (system.ddos
 	// node_networks, merged over the scopes; canonical prefixes): a request
 	// marked as an L2 hop (X-Cdnca-L2-Hop) from one of them is an L1's and is
@@ -290,6 +300,12 @@ type Input struct {
 	// request with the fixed 503 page; the probe server is not rendered. The
 	// health and control servers stay, so the agent keeps working. nil = serve.
 	Maintenance *Maintenance
+	// GRPC: a site reaches its origin over gRPC (GRPCFromSites,
+	// SITE_ORIGIN_GRPC): every TLS server renders the gRPC pass locations.
+	GRPC bool
+	// PeerCache renders the node peer cache (ADR 0035, PEER_CACHE v1,
+	// peer_cache.go); nil = none (nothing rendered).
+	PeerCache *PeerCache
 }
 
 // L2TrustedVariable is "1" for a request an L1 sent this node as its L2
@@ -690,7 +706,7 @@ func Render(input Input) ([]byte, error) {
 		input.Node.IngressSourceIPv6, input.System != nil && input.System.Nginx.ServerAddrOutgoing, strings.Join(quoted, ", "), cache.Zones,
 		filepath.Join(paths.StateRoot, ChallengeDirectory), filepath.Join(paths.LuaRoot, "challenge"), challengeList(input.Challenges),
 		systemCABundle(input.Node), filepath.Join(paths.StateRoot, OriginAuthDirectory), nodePageLua(input.UnknownSite), nodePageLua(input.NoHost),
-		slotPagesLua(input.SlotPages), cacheZoneSuffixConfigure(paths)+cacheChunkConfigure(cache)+schedule302Configure(input)+rulePlanConfigure(paths)+managedWAFConfigure(input)+siteGzipConfigure(input)+siteBrotliConfigure(input)+contentRewriteConfigure(input)+securityAggregateConfigure(input)+nodeNetworksConfigure(input)+urlAuthConfigure(input))
+		slotPagesLua(input.SlotPages), cacheZoneSuffixConfigure(paths, cache)+cacheChunkConfigure(cache)+schedule302Configure(input)+rulePlanConfigure(paths)+managedWAFConfigure(input)+siteGzipConfigure(input)+siteBrotliConfigure(input)+contentRewriteConfigure(input)+contentBlockConfigure(input)+securityAggregateConfigure(input)+nodeNetworksConfigure(input)+urlAuthConfigure(input)+peerCacheConfigure(input))
 	fmt.Fprintf(&output, "  init_worker_by_lua_block { require(%q).init_worker() }\n", EntryModule)
 	if waf := input.ManagedWAF; waf != nil {
 		// The node rules are the parent of every tier location's rule set
@@ -700,6 +716,7 @@ func Render(input Input) ([]byte, error) {
 			waf.UnicodeMapPath, quote(waf.RulesPath))
 	}
 	writeNodeLocationMap(&output, input)
+	peerCacheHTTP(&output, input)
 	// limit_rate_after takes a size: an unset site value is 0
 	output.WriteString("  map $cdnca_limits_rate_after $cdnca_limits_rate_after_bytes {\n    \"\" 0;\n    default $cdnca_limits_rate_after;\n  }\n")
 	if input.MarketProbe && input.MarketBenchmark {
@@ -756,7 +773,8 @@ func Render(input Input) ([]byte, error) {
 		writeSecurityFlushServer(&output, paths)
 	}
 	writeControlServer(&output, paths, input.Telemetry, input.Schedule302, input.AutoDefense, input.ManagedWAF != nil,
-		input.MarketProbe && input.MarketBenchmark, input.SiteBrotli, input.SiteRUM, input.SiteRUM || input.ContentRewrite)
+		input.MarketProbe && input.MarketBenchmark, input.SiteBrotli, input.SiteRUM, input.SiteRUM || input.ContentRewrite,
+		input.PeerCache != nil && input.Maintenance == nil, input.ContentBlock)
 	output.WriteString("}\n")
 	return output.Bytes(), nil
 }
@@ -941,6 +959,9 @@ func writeServer(output *bytes.Buffer, port edgesite.PortProfile, input Input) {
 			output.WriteString("      proxy_request_buffering off;\n")
 		}
 		output.WriteString("    }\n")
+	}
+	if input.GRPC && port.TLS {
+		writeGRPCLocations(output, input)
 	}
 	output.WriteString("  }\n")
 }
@@ -1151,7 +1172,7 @@ func writeNodeLocationMap(output *bytes.Buffer, input Input) {
 // location that never runs, the declaration of every variable (a
 // server-level set would run in SERVER_REWRITE and overwrite what Lua wrote,
 // PoC section 5; variables are http-wide, one declaration serves all).
-func writeControlServer(output *bytes.Buffer, paths Paths, telemetry, schedule302, autoDefense, managedWAF, benchmark, brotli, rum, plain bool) {
+func writeControlServer(output *bytes.Buffer, paths Paths, telemetry, schedule302, autoDefense, managedWAF, benchmark, brotli, rum, plain, peer, contentBlock bool) {
 	fmt.Fprintf(output, "  server {\n    listen %s;\n", quote("unix:"+filepath.Join(paths.StateRoot, ControlSocket)))
 	output.WriteString("    client_max_body_size 4m;\n    client_body_buffer_size 4m;\n    access_log off;\n")
 	output.WriteString("    location / { content_by_lua_block { require(\"cdnca_site_admin\").handle() } }\n")
@@ -1200,6 +1221,12 @@ func writeControlServer(output *bytes.Buffer, paths Paths, telemetry, schedule30
 	}
 	if plain {
 		module = append(append([]string(nil), module...), PlainVariables...)
+	}
+	if peer {
+		module = append(append([]string(nil), module...), PeerVariables...)
+	}
+	if contentBlock {
+		module = append(append([]string(nil), module...), ContentBlockVariables...)
 	}
 	for _, name := range module {
 		if declared[name] {
@@ -1370,6 +1397,17 @@ func validate(input Input) ([]edgesite.PortProfile, error) {
 	}
 	if cache.Zones == 0 && cache != (CachePool{}) {
 		return nil, fmt.Errorf("%w: cache pool settings without zones", ErrInvalid)
+	}
+	if spread := cache.Spread; spread != nil {
+		if len(spread.Zones) != cache.Zones {
+			return nil, fmt.Errorf("%w: %d spread zones for %d", ErrInvalid, len(spread.Zones), cache.Zones)
+		}
+		for _, zone := range spread.Zones {
+			if !validPath(zone.Root) || zone.MaxBytes < 1<<20 || zone.MaxBytes%(1<<20) != 0 ||
+				zone.KeysZoneBytes < 1<<20 || zone.KeysZoneBytes%(1<<20) != 0 {
+				return nil, fmt.Errorf("%w: spread zone %+v", ErrInvalid, zone)
+			}
+		}
 	}
 	if input.HealthPort < 0 || input.HealthPort > 65535 {
 		return nil, fmt.Errorf("%w: health port %d", ErrInvalid, input.HealthPort)
@@ -1701,7 +1739,16 @@ func rulePlanConfigure(paths Paths) string {
 
 // cacheZoneSuffixConfigure passes a non-default cache root's zone suffix
 // to the cache module (absent: the default names, unchanged renders).
-func cacheZoneSuffixConfigure(paths Paths) string {
+// A pool over several cache directories passes each zone's suffix
+// (cache_zone_suffixes, by zone index).
+func cacheZoneSuffixConfigure(paths Paths, cache CachePool) string {
+	if suffixes := cache.ZoneSuffixes(); suffixes != nil {
+		quoted := make([]string, len(suffixes))
+		for index, suffix := range suffixes {
+			quoted[index] = strconv.Quote(suffix)
+		}
+		return "      cache_zone_suffixes = { " + strings.Join(quoted, ", ") + " },\n"
+	}
 	if suffix := paths.CacheZoneSuffix(); suffix != "" {
 		return fmt.Sprintf("      cache_zone_suffix = %q,\n", suffix)
 	}
@@ -1827,6 +1874,25 @@ func contentRewriteConfigure(input Input) string {
 func ContentRewriteFromSites(sites []edgesite.Site) bool {
 	for _, site := range sites {
 		if site.ContentRewrite != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// contentBlockConfigure tells cdnca_dynroute that ContentBlockVariables
+// are declared.
+func contentBlockConfigure(input Input) string {
+	if !input.ContentBlock {
+		return ""
+	}
+	return "      content_block = true,\n"
+}
+
+// ContentBlockFromSites: any site the node composes has content blocking.
+func ContentBlockFromSites(sites []edgesite.Site) bool {
+	for _, site := range sites {
+		if site.ContentBlock != nil {
 			return true
 		}
 	}

@@ -348,6 +348,14 @@ export const zhCNNodeScheduling = {
       deleteDescription: '是否删除解析 IP {{address}}？',
     },
   },
+  peerCache: {
+    label: '节点共享缓存',
+    help: '开启后，本线路分组内的节点互相共享缓存：节点本机没有命中时，先从组内保存该内容的节点获取，再按 L2 或源站规则回源。',
+    connectTimeout: '连接超时',
+    milliseconds: '毫秒',
+    loadFailed: '节点共享缓存设置加载失败',
+    saveFailed: '节点共享缓存设置保存失败',
+  },
   smartSchedule: {
     action: '智能调度',
     actionLabel: '{{name}} 的智能调度',
@@ -780,6 +788,14 @@ export const enUSNodeScheduling = {
       deleteTitle: 'Delete Resolution IP',
       deleteDescription: 'Delete resolution IP {{address}}?',
     },
+  },
+  peerCache: {
+    label: 'Node peer cache',
+    help: 'When on, the nodes of this line group share their caches: a node that misses a request first fetches it from the node in the group that holds it, then goes to L2 or the origin as configured.',
+    connectTimeout: 'Connect timeout',
+    milliseconds: 'ms',
+    loadFailed: 'Failed to load node peer cache settings',
+    saveFailed: 'Failed to save node peer cache settings',
   },
   smartSchedule: {
     action: 'Smart Scheduling',

@@ -250,7 +250,7 @@ The control plane creates the CNAME through your DNS provider's API: in **Nodes 
 
 Release packages are published on [GitHub Releases](https://github.com/CDNCA/cdnca/releases) and at `https://www.cdnca.com/downloads/ce/`. See [cdnca.com](https://cdnca.com) for details.
 
-A fresh single control plane install uses `scripts/install-control.sh` (run as root; `--help` lists the options) and needs no activation code. The control plane and node packages are downloaded from the release server given by `--release-server` and their signatures are verified; you can also point `--native-package-file` / `--native-trust-file` at local files. Steps are in the [installation guide](docs/installation-guide.md).
+A fresh single control plane install uses `scripts/install-control.sh` (run as root; `--help` lists the options) and needs no activation code. The control plane and node packages are downloaded from the release server given by `--release-server` and their signatures are verified; you can also point `--native-package-file` / `--native-trust-file` at local files. Steps are in the [installation guide](docs/installation-guide.md); the control plane and nodes can also be installed with Docker, see [deploy/docker](deploy/docker/README.md).
 
 **Path A · Your own nodes**
 

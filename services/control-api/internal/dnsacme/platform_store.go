@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cdnca/cdnca/services/control-api/internal/fielderr"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -32,6 +33,9 @@ type platformDocument struct {
 	SyncedAt          *time.Time      `json:"synced_at,omitempty"`
 	NextZoneID        int64           `json:"next_zone_id,omitempty"`
 	Zones             []platformZoneV `json:"zones,omitempty"`
+	// Accounts are the DNS accounts besides the default one (the fields above).
+	Accounts      []platformAccountV `json:"accounts,omitempty"`
+	NextAccountID int64              `json:"next_account_id,omitempty"`
 }
 
 type platformZoneV struct {
@@ -44,8 +48,10 @@ type platformZoneV struct {
 	ProviderZoneApex string `json:"provider_zone_apex,omitempty"`
 	// RandomAllocation: new CNAMEs without a domain draw one of the marked
 	// zones (fix-cnamerand, copied to dns_zones.random_allocation, 549).
-	RandomAllocation bool      `json:"random_allocation,omitempty"`
-	Revision         int64     `json:"revision"`
+	RandomAllocation bool `json:"random_allocation,omitempty"`
+	// AccountID is the DNS account hosting the domain; uuid.Nil = the default one.
+	AccountID uuid.UUID `json:"account_id,omitempty"`
+	Revision  int64     `json:"revision"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
 }
@@ -132,8 +138,8 @@ func (s *Store) PlatformConfig(ctx context.Context) (PlatformConfig, error) {
 	if err != nil {
 		return PlatformConfig{}, err
 	}
-	if doc.ProviderType != "" {
-		// After 断开 DNS 服务商 the remaining copies are disabled.
+	if len(doc.sources()) > 0 {
+		// After 断开 DNS 服务商 (and with no other account) the remaining copies are disabled.
 		result.Sync.Tenants = len(tenants)
 	}
 	if doc.SyncError != "" && doc.SyncedAt != nil {
@@ -217,6 +223,10 @@ func (s *Store) SavePlatformConfig(ctx context.Context, actor Actor, request Sav
 		}
 		if credentials == nil && (doc.ProviderType == "" || doc.ProviderType != request.ProviderType) {
 			return ErrInvalidInput
+		}
+		// The record TTL is shared by every DNS account (dns_legacy_settings).
+		if request.TTL < doc.minTTL(request.ProviderType) {
+			return invalidField("ttl", fielderr.OutOfRange)
 		}
 		if credentials != nil {
 			doc.ProviderType, doc.Identifiers = request.ProviderType, credentials.identifiers

@@ -71,6 +71,27 @@ Gateway 的注册端口和 mTLS 通道端口：不传 `--gateway-ports <注册>,
 
 口令从标准输入读取。注册时用本机安装私钥签名证明，拿到官方签发的社区身份（30 天有效，定时器每天刷新），同时签发访问市场用的 mTLS 客户端证书。默认官方服务地址是 `COMMUNITY_SERVICE_URL=https://auth.cdnca.com`。
 
+### 1.5 用 Docker 安装（可选）
+
+与上面的脚本安装并列：容器里运行同一个 `install-control.sh` 和同一套 systemd 单元，验签、升级、备份恢复与原生安装相同。镜像包在发布目录 `control-native/docker/<版本>/`，设置项、compose 写法与运行要求见 [deploy/docker/README.md](../deploy/docker/README.md)。
+
+```bash
+V=<版本号>
+curl -fsSLO https://www.cdnca.com/downloads/ce/control-native/docker/$V/SHA256SUMS
+curl -fsSLO https://www.cdnca.com/downloads/ce/control-native/docker/$V/cdnca-control-$V-ce-linux-amd64.tar
+sha256sum -c SHA256SUMS && docker load -i cdnca-control-$V-ce-linux-amd64.tar
+mkdir -m 700 secrets
+read -rsp '管理员密码: ' S; echo; printf '%s\n' "$S" > secrets/admin_password; unset S
+docker run -d --name cdnca-control --restart unless-stopped --privileged --cgroupns=private --network host \
+  --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 \
+  -v cdnca-control:/var/lib/cdnca-docker -v "$PWD/secrets:/etc/cdnca-docker/secrets:ro" \
+  -e CDNCA_MASTER_HOST=<管理端域名> -e CDNCA_CERTIFICATE_EMAIL=<证书联系邮箱> -e CDNCA_ADMIN_USERNAME=admin \
+  cdnca/control:$V-ce
+docker exec cdnca-control journalctl -fu cdnca-docker-firstboot      # 安装进度
+```
+
+安装器的其他参数（如 `--gateway-ports`、`--public-cert-file`）放进 `CDNCA_INSTALL_ARGS`。程序与数据都在卷 `cdnca-control` 里，删除容器后用同一个卷重新启动即恢复；升级照常在控制台「维护升级」执行。
+
 ## 2. 节点端安装
 
 ### 2.1 获取节点安装命令
@@ -98,6 +119,26 @@ printf '%s\n' '<注册密钥>' | bash <(curl --proto '=https' -fsSL 'https://<�
 3. 用注册密钥通过 Gateway TLS enrollment
 4. 写入 mTLS 身份和配置，启动 systemd 服务
 5. 节点进入管理端"待初始化"列表，初始化后即可绑定线路组、接收配置
+
+### 2.3 用 Docker 安装节点（可选）
+
+镜像包在发布目录 `edge-agent/docker/<版本>/`。把节点安装命令开头 `printf` 输出的注册密钥写进 `secrets/registration_key`，`--control-plane` 的值填 `CDNCA_CONTROL_PLANE`，其余参数（如 `--gateway-address`）原样放进 `CDNCA_INSTALL_ARGS`：
+
+```bash
+V=<版本号>
+curl -fsSLO https://www.cdnca.com/downloads/ce/edge-agent/docker/$V/SHA256SUMS
+curl -fsSLO https://www.cdnca.com/downloads/ce/edge-agent/docker/$V/cdnca-node-$V-ce-linux-amd64.tar
+sha256sum -c SHA256SUMS && docker load -i cdnca-node-$V-ce-linux-amd64.tar
+mkdir -m 700 secrets
+read -rsp '节点注册密钥: ' S; echo; printf '%s\n' "$S" > secrets/registration_key; unset S
+docker run -d --name cdnca-node --restart unless-stopped --privileged --cgroupns=private --network host \
+  --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 \
+  -v cdnca-node:/var/lib/cdnca-docker -v "$PWD/secrets:/etc/cdnca-docker/secrets:ro" \
+  -e CDNCA_CONTROL_PLANE=https://<管理端> -e CDNCA_INSTALL_ARGS="<节点安装命令里的其余参数>" \
+  cdnca/node:$V-ce
+```
+
+节点装完出现在"待初始化"，在控制台点「初始化」后首启服务自动续装完成，不需要再执行命令；与主控同时启动、首次注册被拒时自动重试。
 
 ## 3. 关键文件
 

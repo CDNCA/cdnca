@@ -3,6 +3,7 @@
 package edgepublish_test
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
@@ -63,7 +64,7 @@ func TestSystemRepublicationRedeliversNodeStorageOnRefusedScope(t *testing.T) {
 		}
 		release := scope.NodeRelease(t, nodeA)
 		want := siteobject.NodeStorage{CacheDirectory: directory, CacheMaxBytes: 20 << 30}
-		if release.NodeStorage == nil || *release.NodeStorage != want || release.ConfigVersionID == base.ConfigVersionID ||
+		if release.NodeStorage == nil || !reflect.DeepEqual(*release.NodeStorage, want) || release.ConfigVersionID == base.ConfigVersionID ||
 			!slices.Equal(release.Members, base.Members) {
 			t.Fatalf("%s: key document storage %+v (want %+v), config %s (base %s), same objects %v", step, release.NodeStorage,
 				want, release.ConfigVersionID, base.ConfigVersionID, slices.Equal(release.Members, base.Members))

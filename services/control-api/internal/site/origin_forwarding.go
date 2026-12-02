@@ -114,16 +114,17 @@ func normalizeOriginForwarding(pool *OriginPool) error {
 	// Each scheme uses only its own ports (HTTP 回源端口 / HTTPS 回源端口 in
 	// the console); 跟随协议和端口 uses neither.
 	if pool.HTTPPort < 1 || pool.HTTPPort > 65_535 || pool.HTTPSPort < 1 || pool.HTTPSPort > 65_535 ||
-		pool.Scheme == OriginSchemeHTTP && pool.HTTPSPort != 443 || pool.Scheme == OriginSchemeHTTPS && pool.HTTPPort != 80 ||
+		(pool.Scheme == OriginSchemeHTTP || pool.Scheme == OriginSchemeGRPC) && pool.HTTPSPort != 443 ||
+		(pool.Scheme == OriginSchemeHTTPS || pool.Scheme == OriginSchemeGRPCS) && pool.HTTPPort != 80 ||
 		pool.Scheme == OriginSchemeFollow && pool.FollowPort && (pool.HTTPPort != 80 || pool.HTTPSPort != 443) {
 		return ErrInvalidInput
 	}
 	switch pool.Scheme {
-	case OriginSchemeHTTP:
+	case OriginSchemeHTTP, OriginSchemeGRPC:
 		if pool.TLS.SNI != "" || pool.TLS.Trust != OriginTrustSystem || pool.TLS.CAPEM != "" {
 			return ErrInvalidInput
 		}
-	case OriginSchemeHTTPS, OriginSchemeFollow:
+	case OriginSchemeHTTPS, OriginSchemeFollow, OriginSchemeGRPCS:
 		if pool.TLS.SNI != "" {
 			sni, err := normalizeDomain(strings.ToLower(pool.TLS.SNI), false)
 			if err != nil {
@@ -147,6 +148,9 @@ func normalizeOriginForwarding(pool *OriginPool) error {
 		}
 	default:
 		return ErrInvalidInput
+	}
+	if err := validateGRPCPool(*pool); err != nil {
+		return err
 	}
 	if pool.FollowPort && (pool.BalanceMethod == BalanceSticky || pool.RequestHost.Mode == OriginRequestHostOrigin) {
 		// The edge renders one upstream per port or one per origin.
@@ -222,7 +226,7 @@ func defaultOriginPorts(pool *OriginPool) {
 // inheritedOriginPort is the port of an origin without its own: HTTPSPort
 // for https, else HTTPPort (follow's HTTPS visits use HTTPSPort anyway).
 func inheritedOriginPort(pool OriginPool) int {
-	if pool.Scheme == OriginSchemeHTTPS {
+	if pool.Scheme == OriginSchemeHTTPS || pool.Scheme == OriginSchemeGRPCS {
 		return pool.HTTPSPort
 	}
 	return pool.HTTPPort

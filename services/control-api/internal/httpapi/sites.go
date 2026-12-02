@@ -740,6 +740,24 @@ func (s *Server) writeSiteError(w http.ResponseWriter, r *http.Request, err erro
 	case errors.Is(err, site.ErrOriginAuthRequiresHTTPS):
 		s.writeAPIError(w, r, http.StatusConflict, "origin_auth_requires_https",
 			"an enabled origin authentication rule needs this origin on HTTPS port 443")
+	case errors.Is(err, site.ErrObjectStorageInvalid):
+		s.writeAPIError(w, r, http.StatusBadRequest, "object_storage_invalid",
+			"the object storage provider, region, bucket or endpoint is invalid")
+	case errors.Is(err, site.ErrObjectStorageCredentialRequired):
+		s.writeAPIError(w, r, http.StatusBadRequest, "object_storage_credentials_required",
+			"a private bucket needs its access key ID and secret")
+	case errors.Is(err, site.ErrObjectStorageEndpointNotAllowed):
+		s.writeAPIError(w, r, http.StatusUnprocessableEntity, "object_storage_endpoint_not_allowed",
+			"the S3 compatible endpoint is not in an origin egress policy of this installation")
+	case errors.Is(err, site.ErrObjectStorageSigningUnavailable):
+		s.writeAPIError(w, r, http.StatusServiceUnavailable, "object_storage_signing_unavailable",
+			"private bucket signing is not enabled on this installation")
+	case errors.Is(err, site.ErrOriginGRPCRequiresHTTP2):
+		s.writeAPIError(w, r, http.StatusConflict, "origin_grpc_requires_http2",
+			"a gRPC origin needs HTTPS access with HTTP/2 on")
+	case errors.Is(err, site.ErrOriginGRPCUnsupported):
+		s.writeAPIError(w, r, http.StatusBadRequest, "origin_grpc_option_unsupported",
+			"a gRPC origin does not take port following, a search engine origin, redirect following or a custom CA")
 	case errors.Is(err, site.ErrOriginSectionConflict):
 		s.writeAPIError(w, r, http.StatusConflict, "origin_section_conflict", "origin settings must be updated through the origin section")
 	case errors.Is(err, site.ErrTLSLegacyProtocolBlocked):

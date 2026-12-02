@@ -94,7 +94,7 @@ function preloadTab(tab: VisibleTabKey) {
 // 'extensions' (PA-19) is shown only when an enabled ui_page plugin mounts a site tab.
 type TabKey = VisibleTabKey | 'extensions'
 type SaveFeedback = 'idle' | 'validation' | 'conflict' | 'error'
-type SitePermission = 'sites.read' | 'sites.manage' | 'dns.manage'
+type SitePermission = 'sites.read' | 'sites.manage' | 'dns.manage' | 'security_policies.read'
 type SiteSessionOwner = readonly [
   Principal['scope_kind'],
   string,
@@ -428,6 +428,7 @@ function SiteEditPageContent({
   const [writeDenied, setWriteDenied] = useState(false)
   const canManage = sitePrincipalCan(principal, 'sites.manage') && !writeDenied
   const canManageDNS = sitePrincipalCan(principal, 'dns.manage')
+  const canReadContentBlocks = sitePrincipalCan(principal, 'security_policies.read')
   const retryStorageKey = `${siteBatchRetryStorageKey(queryOwner[0], queryOwner[1])}:${
     encodeURIComponent(queryOwner[2] ?? 'null')
   }:${encodeURIComponent(queryOwner[3])}`
@@ -686,6 +687,9 @@ function SiteEditPageContent({
     ? `/site/publications?target_scope_id=${encodeURIComponent(detail.scope_id)}` : '/site/publications'
   // 原生 href 带路由 basename（/dashboard），复制链接或新标签打开才进控制台而不是官网。
   const publicationsHref = useHref(publicationsPath)
+  // 站点详情直达本站的内容封禁（页面按 site_id 筛选）。
+  const contentBlockPath = `/site/content-block?site_id=${encodeURIComponent(detail?.id ?? id ?? '')}`
+  const contentBlockHref = useHref(contentBlockPath)
   // 待同步时显示"N秒后刷新"，从 5 倒数到下一次重读。
   const [syncNow, setSyncNow] = useState(() => Date.now())
   useEffect(() => {
@@ -1460,6 +1464,17 @@ function SiteEditPageContent({
           }}>
           {t('states.viewPublications')}
         </a>
+        {canReadContentBlocks ? (
+          <a className="site-edit-publications-link" data-testid="site-edit-content-block"
+            href={contentBlockHref}
+            onClick={(event) => {
+              if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+              event.preventDefault()
+              if (canLeaveCurrentPage()) navigate(contentBlockPath)
+            }}>
+            {t('navigation:contentBlock')}
+          </a>
+        ) : null}
         {/* Changes save themselves; the header keeps the unsaved mark of the
             tabs that still wait for an action (certificate binding, conditional origin) and the
             exact retry of an unknown outcome. */}

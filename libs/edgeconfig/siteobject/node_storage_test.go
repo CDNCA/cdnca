@@ -53,7 +53,7 @@ func TestKeyDocumentNodeStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	parsed, err := ParseKeyDocument(encoded)
-	if err != nil || parsed.NodeStorage == nil || *parsed.NodeStorage != *document.NodeStorage {
+	if err != nil || parsed.NodeStorage == nil || !parsed.NodeStorage.Equal(*document.NodeStorage) {
 		t.Fatalf("parse = %+v, %v", parsed.NodeStorage, err)
 	}
 	plain, err := Encode(keyDocumentFixture(nil))

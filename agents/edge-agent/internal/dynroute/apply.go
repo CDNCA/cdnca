@@ -83,6 +83,7 @@ func (runtime *Runtime) Apply(ctx context.Context, input Input) (Result, error) 
 		return result, fmt.Errorf("%w: node region %q", ErrInvalid, input.NodeRegion)
 	}
 	runtime.region = input.NodeRegion
+	runtime.peerRings = input.PeerRings
 	pages, err := runtime.writeNodePages(input.NodePages)
 	if err != nil {
 		return result, fmt.Errorf("node pages: %w", err)
@@ -91,7 +92,7 @@ func (runtime *Runtime) Apply(ctx context.Context, input Input) (Result, error) 
 	// limit take this render; settings the node refused before (or cannot
 	// prepare now) keep the previous ones.
 	previousStorage, requested := runtime.storage, runtime.state.RequestedStorage
-	if runtime.refusedStorage == nil || input.NodeStorage == nil || *runtime.refusedStorage != *input.NodeStorage {
+	if runtime.refusedStorage == nil || input.NodeStorage == nil || !runtime.refusedStorage.Equal(*input.NodeStorage) {
 		storage, err := runtime.prepareStorage(input.NodeStorage)
 		if err != nil {
 			runtime.refuseStorage(input.NodeStorage, err)
@@ -115,7 +116,7 @@ func (runtime *Runtime) Apply(ctx context.Context, input Input) (Result, error) 
 	if skeleton != runtime.state.Skeleton || !running {
 		reloaded, startedNow, old, err := runtime.install(ctx, conf)
 		if err != nil {
-			if runtime.storage == previousStorage {
+			if runtime.storage.equal(previousStorage) {
 				runtime.abortL4(l4)
 				return result, err
 			}
@@ -187,7 +188,7 @@ func (runtime *Runtime) Apply(ctx context.Context, input Input) (Result, error) 
 	runtime.state = persisted{Generation: activation.Generation, Versions: synced.Versions, PrevVersions: previous.Versions,
 		WAF: waf.Digest, PrevWAF: previous.WAF, Skeleton: skeleton, System: system,
 		L4: previous.L4, L4Ports: sortedPorts(l4.dispatched), L4TCP: l4.tcp, NodePages: pages,
-		NodeRegion: input.NodeRegion, Scopes: scopeIdentities(input), Storage: runtime.storage, RequestedStorage: requested}
+		NodeRegion: input.NodeRegion, PeerRings: input.PeerRings, Scopes: scopeIdentities(input), Storage: runtime.storage, RequestedStorage: requested}
 	if l4.versionID != "" {
 		runtime.state.L4 = l4.versionID
 	}
@@ -228,6 +229,7 @@ func (runtime *Runtime) revertActivation(ctx context.Context, generation uint64,
 		return failed(fmt.Errorf("site index: %w", err))
 	}
 	runtime.storage, runtime.region = previousStorage, runtime.state.NodeRegion
+	runtime.peerRings = runtime.state.PeerRings
 	current, _, err := runtime.activator.Files.Current()
 	if err != nil {
 		return failed(err)
@@ -534,7 +536,7 @@ func (runtime *Runtime) render(sites []edgesite.Site, waf dynwaf.Result, system 
 	if err != nil {
 		return nil, err
 	}
-	runtime.zones = dyncache.Zones{Root: runtime.cacheRoot(), Count: pool.Zones}
+	runtime.zones = runtime.zonesOf(pool)
 	placeholder := placeholderPath(runtime.config, ".crt")
 	rulePlanRoot := ""
 	if runtime.config.RulePlans != nil {
@@ -547,13 +549,13 @@ func (runtime *Runtime) render(sites []edgesite.Site, waf dynwaf.Result, system 
 		Node: node, Cache: pool, Telemetry: runtime.config.Telemetry, HealthPort: runtime.config.HealthPort,
 		Challenges: edgeskeleton.ChallengesFromSites(sites), ManagedWAF: waf.Skeleton, AutoDefense: runtime.config.AutoDefense,
 		SiteGzip: edgeskeleton.SiteGzipFromSites(sites), SiteBrotli: edgeskeleton.SiteBrotliFromSites(sites),
-		SiteWebP: edgeskeleton.SiteWebPFromSites(sites), SiteRUM: edgeskeleton.SiteRUMFromSites(sites), ContentRewrite: edgeskeleton.ContentRewriteFromSites(sites), URLAuth: edgeskeleton.URLAuthFromSites(sites, runtime.config.URLAuthRoot, runtime.urlAuthInstalled), UnknownSite: unknown, NoHost: noHost, SlotPages: slotPages,
+		SiteWebP: edgeskeleton.SiteWebPFromSites(sites), SiteRUM: edgeskeleton.SiteRUMFromSites(sites), ContentRewrite: edgeskeleton.ContentRewriteFromSites(sites), ContentBlock: edgeskeleton.ContentBlockFromSites(sites), GRPC: edgeskeleton.GRPCFromSites(sites), URLAuth: edgeskeleton.URLAuthFromSites(sites, runtime.config.URLAuthRoot, runtime.urlAuthInstalled), UnknownSite: unknown, NoHost: noHost, SlotPages: slotPages,
 		Paths: edgeskeleton.Paths{SharedRoot: runtime.config.SharedRoot, CacheRoot: runtime.cacheRoot(), LogRoot: runtime.logRoot, LuaRoot: runtime.config.LuaRoot, StateRoot: runtime.config.StateRoot,
 			ObjectsRoot: runtime.config.ObjectsRoot, PlaceholderCertificate: placeholder, PlaceholderKey: placeholderPath(runtime.config, ".key"), OriginTrustPlaceholder: placeholder,
 			RulePlanRoot: rulePlanRoot, MuxRoot: runtime.muxRoot()}, DispatchedPorts: dispatched,
 		ACMEOverlayRoot: runtime.config.ACMEOverlayRoot, MarketProbe: runtime.config.MarketProbe,
 		MarketBenchmark: runtime.config.MarketBenchmark, ProbePortTaken: portIn(l4TCP, edgeskeleton.MarketProbePort),
-		Maintenance: runtime.maintenance, NodeNetworks: nodeNetworks(system)})
+		Maintenance: runtime.maintenance, NodeNetworks: nodeNetworks(system), PeerCache: peerCache(node.ID, runtime.peerRings, sites)})
 	if err != nil {
 		return nil, err
 	}
@@ -584,6 +586,14 @@ func (runtime *Runtime) cachePool(sites []edgesite.Site, system *edgeconfig.Site
 		if plan, err := edgecache.Build(site); err == nil && plan != nil {
 			maxTTL = max(maxTTL, plan.MaxTTL())
 		}
+	}
+	if len(runtime.storage.CacheDirectories) > 0 {
+		limit := int64(0)
+		if system != nil {
+			limit = system.Nginx.ProxyCacheMaxBytes
+		}
+		return edgecache.PlanSpreadPool(edgecache.PoolInput{MinFreeBytes: minFree, MaxRuleTTL: maxTTL, Chunked: runtime.config.ChunkedRange},
+			runtime.spreadDirectories(limit))
 	}
 	return edgecache.PlanPool(edgecache.PoolInput{MaxBytes: budget, MinFreeBytes: minFree, MaxRuleTTL: maxTTL, Chunked: runtime.config.ChunkedRange})
 }

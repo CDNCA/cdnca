@@ -85,6 +85,25 @@ func siteRuntimeV2UsesOriginTLSNoVerify(site siteRuntimeV2Site) bool {
 	return false
 }
 
+// siteRuntimeV2UsesOriginGRPC: an origin of the site is reached over gRPC.
+// Needs SITE_ORIGIN_GRPC.
+func siteRuntimeV2UsesOriginGRPC(site siteRuntimeV2Site) bool {
+	for _, pool := range site.OriginPools {
+		for _, origin := range pool.Origins {
+			if origin.Scheme == "grpc" || origin.Scheme == "grpcs" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// siteRuntimeV2OriginScheme: http/https for any pool, grpc/grpcs only for
+// origin pools (an L2 hop is always HTTP).
+func siteRuntimeV2OriginScheme(scheme, kind string) bool {
+	return scheme == "http" || scheme == "https" || kind == "origin" && (scheme == "grpc" || scheme == "grpcs")
+}
+
 const siteRuntimeV2HTTPSPoolID = "primary-https"
 
 var (
@@ -238,10 +257,10 @@ func applySiteRuntimeV2OriginForwarding(site *siteRuntimeV2Site, direct int, fac
 		}
 		trust = "sha256:" + hex.EncodeToString(forwarding.tlsCASHA256)
 	}
-	asHTTPS := func(target *siteRuntimeV2OriginPool, port int) {
+	asTLS := func(target *siteRuntimeV2OriginPool, port int, scheme string) {
 		for index := range target.Origins {
 			origin := &target.Origins[index]
-			origin.Scheme = "https"
+			origin.Scheme = scheme
 			if port != 0 {
 				origin.Port = int64(port)
 			}
@@ -255,14 +274,21 @@ func applySiteRuntimeV2OriginForwarding(site *siteRuntimeV2Site, direct int, fac
 	}
 	switch forwarding.scheme {
 	case "https":
-		asHTTPS(pool, 0)
+		asTLS(pool, 0, "https")
+	case "grpc":
+		// gRPC 回源: grpc_pass to the origins (SITE_ORIGIN_GRPC)
+		for index := range pool.Origins {
+			pool.Origins[index].Scheme = "grpc"
+		}
+	case "grpcs":
+		asTLS(pool, 0, "grpcs")
 	case "follow":
 		https := clonePool(*pool)
 		https.ID = siteRuntimeV2HTTPSPoolID
 		https.Position = site.OriginPools[len(site.OriginPools)-1].Position + 1
 		// 跟随协议和端口 (follow + follow_port, migration 490): the HTTPS pool
 		// also connects on the visitor's port (cloned FollowPort kept).
-		asHTTPS(&https, forwarding.httpsPort)
+		asTLS(&https, forwarding.httpsPort, "https")
 		for index := range https.Origins {
 			https.Origins[index].ID += "-https"
 		}

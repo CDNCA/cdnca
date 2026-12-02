@@ -20,7 +20,6 @@ vi.mock('../../api/httpPolicies', async (importOriginal) => ({
   configFromHttpPolicy: (value: HttpPolicy) => ({ max_upload_bytes: value.max_upload_bytes, request_headers: value.request_headers, response_headers: value.response_headers, rewrites: value.rewrites, redirect_allowed_hosts: value.redirect_allowed_hosts, redirects: value.redirects, cors: value.cors }),
   httpPoliciesApi: {
     list: vi.fn().mockResolvedValue({ items: [], system_max_upload_bytes: 104857600 }),
-    preview: vi.fn().mockResolvedValue({ state: 'preview', sha256: 'a'.repeat(64), snapshot: { schema_version: 'cdnca.edge.http-policy/v1', policy_version: 1, sites: [] } }),
     create: vi.fn(), update: vi.fn(), setEnabled: vi.fn(), delete: vi.fn(),
   },
 }))
@@ -55,7 +54,6 @@ beforeEach(() => {
   vi.mocked(httpPoliciesApi.create).mockReset()
   vi.mocked(httpPoliciesApi.update).mockReset()
   vi.mocked(httpPoliciesApi.setEnabled).mockReset()
-  vi.mocked(httpPoliciesApi.preview).mockReset().mockResolvedValue({ state: 'preview', sha256: 'a'.repeat(64), snapshot: { schema_version: 'cdnca.edge.http-policy/v1', policy_version: 1, sites: [] } })
   vi.mocked(httpPoliciesApi.delete).mockReset()
   vi.mocked(errorPagesApi.listAssets).mockReset().mockResolvedValue({ items: [] })
   vi.mocked(errorPagesApi.listRules).mockReset().mockResolvedValue({ items: [] })

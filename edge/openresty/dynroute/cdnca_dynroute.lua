@@ -20,6 +20,8 @@ local cdnca_telemetry = require "cdnca_telemetry"
 -- D11 managed WAF: a site with a managed WAF runs its request in its tier
 -- location (docs/edge/dynroute-managed-waf.md)
 local cdnca_managed_waf = require "cdnca_managed_waf"
+-- 内容封禁: only sites whose object carries content_block call it
+local cdnca_content_block = require "cdnca_content_block"
 -- D8 cache: only when the skeleton renders a zone pool (its shared dictionary)
 local cdnca_cache = ngx.shared.cdnca_cache_purge and require("cdnca_cache")
 -- AD-04 auto defense gate and counters: only when the skeleton renders its
@@ -53,6 +55,9 @@ local _M = { _VERSION = "d11" }
 -- it is removed and the request is an ordinary visitor's.
 local node_networks = false
 
+-- node peer cache (ADR 0035): cdnca_peer when configure's peer_cache is
+-- rendered, else nil (one upvalue test in server_rewrite)
+local cdnca_peer
 -- l2_hop(): decided once in server_rewrite (trusted() reads it after).
 local function l2_hop()
     local mark = ngx.var.http_x_cdnca_l2_hop
@@ -316,6 +321,7 @@ end
 -- for every module the skeleton serves.
 function _M.configure(opts)
     cdnca_rewrite = opts.content_rewrite == true and require("cdnca_rewrite") or nil
+    cdnca_content_block.configure(opts.content_block == true)
     plain_fetch = cdnca_rum ~= nil or cdnca_rewrite ~= nil
     site_gzip = opts.site_gzip or false
     site_brotli = opts.site_brotli == true
@@ -323,6 +329,7 @@ function _M.configure(opts)
     if type(opts.node_networks) == "table" and #opts.node_networks > 0 then
         node_networks = assert(require("resty.ipmatcher").new(opts.node_networks), "node networks")
     end
+    cdnca_peer = nil
     cdnca_site.configure({
         objects_root = opts.objects_root,
         index_root = opts.index_root,
@@ -346,8 +353,12 @@ function _M.configure(opts)
     -- origin TLS and request signing (D5b), loaded on first use
     require("cdnca_origintls").configure({ system_ca_file = opts.system_ca_file })
     require("cdnca_originauth").configure({ secrets_root = opts.origin_auth_root })
+    if opts.peer_cache then
+        cdnca_peer = require("cdnca_peer").configure(opts.peer_cache, cdnca_origin, cdnca_cache or nil)
+    end
     if cdnca_cache then
-        cdnca_cache.configure({ zones = opts.cache_zones, zone_suffix = opts.cache_zone_suffix, lru_items = opts.lru_items,
+        cdnca_cache.configure({ zones = opts.cache_zones, zone_suffix = opts.cache_zone_suffix,
+            zone_suffixes = opts.cache_zone_suffixes, lru_items = opts.lru_items,
             chunk_bytes = opts.cache_chunk_bytes, chunk_inactive = opts.cache_chunk_inactive })
     end
     sched302_table = opts.schedule302_table
@@ -429,6 +440,9 @@ function _M.server_rewrite()
     -- other module (shared plain HTTP ports, HTTP/3 streams)
     if cdnca_site.dropped(ngx.var.cdnca_site_host) then
         return ngx.exit(444)
+    end
+    if cdnca_peer then
+        cdnca_peer.hop(site)
     end
     l2_hop()
     if trusted() then
@@ -600,6 +614,7 @@ function _M.access()
         cdnca_managed_waf.access()
         -- maintenance page, basic auth: first in v7's location access
         site_access(site)
+        if site.content_block then cdnca_content_block.access(site) end
         -- URL auth: signed URLs, before every security
         -- decision and the cache; a site whose policy the node has not
         -- loaded answers 503 (never served unsigned)
@@ -650,7 +665,16 @@ function _M.access()
     if site and (ngx.var.cdnca_follow_hops or "") ~= "" then
         cdnca_origin.follow(site)
     end
-    cdnca_origin.access()
+    -- gRPC 回源 (SITE_ORIGIN_GRPC): the pool's gRPC pass location, entered
+    -- once before the cache (a gRPC call is never cached); in there
+    -- ($cdnca_origin_grpc) the call goes to the origin
+    local grpc = cdnca_origin.access()
+    if grpc then
+        if ngx.var.cdnca_origin_grpc ~= "1" then
+            return ngx.exec(grpc)
+        end
+        return
+    end
     if cdnca_cache then
         -- ngx.exec into a cache variant does not return here (its own
         -- access pass commits); any other return does
@@ -683,7 +707,8 @@ function _M.acme_origin()
     if not cdnca_origin.acme_origin_allowed() then
         return ngx.exit(ngx.HTTP_NOT_FOUND)
     end
-    return cdnca_origin.access()
+    -- (a gRPC pool's pass location is not taken: ACME is plain HTTP)
+    cdnca_origin.access()
 end
 
 -- header_filter / body_filter: the origin's Location/Refresh rewrite (v7
@@ -697,6 +722,8 @@ function _M.header_filter()
         cdnca_cache.chunk_subrequest_filter()
     end
     cdnca_origin.header_filter()
+    -- 内容封禁 by response type: before the filters (its page is its own)
+    if cdnca_content_block.waiting() then cdnca_content_block.header_filter() end
     cdnca_filters.header_filter()
     if cdnca_webp then
         -- before the compression gate, which then sees image/webp

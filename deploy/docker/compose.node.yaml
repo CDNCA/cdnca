@@ -1,0 +1,25 @@
+# CDNCA 社区版节点（Docker 安装）。先 docker load 镜像包，再在本文件所在目录执行 docker compose -f compose.node.yaml up -d。
+# 管理端「节点」页复制的节点安装命令里：--control-plane 的值填 CDNCA_CONTROL_PLANE，
+# 命令开头 printf 输出的注册密钥写进 ./secrets/registration_key（一行），其余参数（如 --gateway-address）原样填进 CDNCA_INSTALL_ARGS。
+# 安装进度：docker exec cdnca-node journalctl -fu cdnca-docker-firstboot
+services:
+  node:
+    image: cdnca/node:${CDNCA_VERSION:?set CDNCA_VERSION, e.g. 1.0.35}-ce
+    container_name: cdnca-node
+    privileged: true
+    cgroup: private
+    network_mode: host
+    stop_signal: SIGRTMIN+3
+    stop_grace_period: 2m
+    restart: unless-stopped
+    tmpfs:
+      - /run
+      - /run/lock
+    environment:
+      CDNCA_CONTROL_PLANE: https://console.example.com
+      # CDNCA_INSTALL_ARGS: "--gateway-address 203.0.113.10:21444 --gateway-enrollment-address 203.0.113.10:21443 --gateway-server-name console.example.com"
+    volumes:
+      - cdnca-node:/var/lib/cdnca-docker
+      - ./secrets:/etc/cdnca-docker/secrets:ro
+volumes:
+  cdnca-node:

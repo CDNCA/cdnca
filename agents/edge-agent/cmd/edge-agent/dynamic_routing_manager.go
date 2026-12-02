@@ -25,6 +25,7 @@ import (
 	"github.com/cdnca/cdnca/agents/edge-agent/internal/objectstore"
 	"github.com/cdnca/cdnca/agents/edge-agent/internal/siteindex"
 	"github.com/cdnca/cdnca/libs/edgeconfig"
+	"github.com/cdnca/cdnca/libs/edgeconfig/edgeskeleton"
 	"github.com/cdnca/cdnca/libs/edgeconfig/siteobject"
 	"github.com/cdnca/cdnca/libs/rulepack"
 )
@@ -171,6 +172,9 @@ type dynamicRoutingRelease struct {
 	// release (NODE_STORAGE v2; 0 = a key document without it, or a release
 	// saved before it was kept).
 	NodeFactsAt int64 `json:"node_facts_at,omitempty"`
+	// PeerRings: the release's node peer cache rings (ADR 0035), ring keys
+	// included (this file is 0600 in the agent's private state directory).
+	PeerRings []edgeskeleton.PeerRing `json:"peer_rings,omitempty"`
 	// OldWorkers are the workers the activation's reload replaced (none
 	// without a reload): a drain plan waits for them.
 	OldWorkers []string             `json:"old_workers,omitempty"`
@@ -464,7 +468,7 @@ func (m *dynamicRoutingManager) ApplyDynamicRouting(ctx context.Context, deploym
 		RootSHA256: release.RootSHA256,
 		ScopeFiles: map[string]string{}, System: release.System, SourceRevision: release.SourceRevision, Streams: release.Streams,
 		NodePages: release.NodePages, InstallationID: release.InstallationID, NodeRegion: release.NodeRegion, NodeStorage: release.NodeStorage,
-		NodeFactsAt: release.NodeFactsAt}
+		NodeFactsAt: release.NodeFactsAt, PeerRings: release.PeerRings}
 	for digest := range release.Sites {
 		next.Sites = append(next.Sites, digest)
 	}
@@ -756,6 +760,7 @@ func (m *dynamicRoutingManager) input(override map[string]*dynamicRoutingRelease
 		if release.System != nil {
 			input.Systems = append(input.Systems, release.System)
 		}
+		input.PeerRings = append(input.PeerRings, release.PeerRings...) // ADR 0035
 		if release.Streams != nil {
 			input.Streams = append(input.Streams, dynroute.ScopeStreams{ScopeID: scopeID, ConfigVersionID: release.ConfigVersionID,
 				Revision: release.SourceRevision, Runtime: *release.Streams})

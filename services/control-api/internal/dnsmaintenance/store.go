@@ -55,7 +55,7 @@ const repairTargetSQL = `SELECT allocation.tenant_id, allocation.tenant_scope_id
 	JOIN dns_zones zone ON zone.scope_id=frozen.tenant_scope_id AND zone.id=frozen.zone_id AND zone.status<>'failed'
 	JOIN node_line_groups line_group ON line_group.tenant_scope_id=frozen.node_group_scope_id
 	 AND line_group.id=frozen.node_group_id AND line_group.deleted_at IS NULL
-	WHERE allocation.state='done' AND allocation.tenant_scope_id=$1 AND zone.provider_id=$2
+	WHERE allocation.state='done' AND allocation.tenant_scope_id=$1 AND zone.provider_id = ANY($2)
 	  AND (EXISTS (SELECT 1 FROM cname_site_bindings binding
 	        JOIN sites site ON site.scope_id=binding.tenant_scope_id AND site.id=binding.site_id AND site.deleted_at IS NULL
 	        WHERE binding.tenant_scope_id=allocation.tenant_scope_id
@@ -74,9 +74,9 @@ func scanRepairTarget(row pgx.CollectableRow) (RepairTarget, error) {
 	return value, err
 }
 
-// RepairTargets lists the settled CNAME owners on the scope's provider.
-func (store *Store) RepairTargets(ctx context.Context, scopeID, providerID uuid.UUID) ([]RepairTarget, error) {
-	rows, err := store.pool.Query(ctx, repairTargetSQL+` ORDER BY frozen.owner_name`, scopeID, providerID)
+// RepairTargets lists the settled CNAME owners on the scope's providers.
+func (store *Store) RepairTargets(ctx context.Context, scopeID uuid.UUID, providerIDs []uuid.UUID) ([]RepairTarget, error) {
+	rows, err := store.pool.Query(ctx, repairTargetSQL+` ORDER BY frozen.owner_name`, scopeID, providerIDs)
 	if err != nil {
 		return nil, fmt.Errorf("list DNS repair targets: %w", err)
 	}
@@ -84,9 +84,9 @@ func (store *Store) RepairTargets(ctx context.Context, scopeID, providerID uuid.
 }
 
 // RepairTarget loads the settled CNAME owner of a repair item.
-func (store *Store) RepairTarget(ctx context.Context, scopeID, providerID uuid.UUID, owner string) (RepairTarget, error) {
+func (store *Store) RepairTarget(ctx context.Context, scopeID uuid.UUID, providerIDs []uuid.UUID, owner string) (RepairTarget, error) {
 	rows, err := store.pool.Query(ctx, repairTargetSQL+` AND lower(rtrim(frozen.owner_name, '.'))=lower(rtrim($3, '.')) LIMIT 1`,
-		scopeID, providerID, owner)
+		scopeID, providerIDs, owner)
 	if err != nil {
 		return RepairTarget{}, fmt.Errorf("load DNS repair target: %w", err)
 	}

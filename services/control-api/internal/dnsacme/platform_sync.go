@@ -3,7 +3,6 @@ package dnsacme
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -127,12 +126,14 @@ func (s *Store) PlatformTenants(ctx context.Context) ([]PlatformTenant, error) {
 		return nil, err
 	}
 	copies := make([]uuid.UUID, len(scopes))
-	byCopy := make(map[uuid.UUID]PlatformTenant, len(scopes))
+	byScope := make(map[uuid.UUID]PlatformTenant, len(scopes))
 	for index, scope := range scopes {
 		copies[index] = PlatformProviderCopyID(scope.ScopeID)
-		byCopy[copies[index]] = scope
+		byScope[scope.ScopeID] = scope
 	}
-	rows, err = s.pool.Query(ctx, `SELECT id FROM dns_providers WHERE id = ANY($1) ORDER BY scope_id`, copies)
+	// Any DNS account's copy counts (the default one may be disconnected).
+	rows, err = s.pool.Query(ctx, `SELECT DISTINCT scope_id FROM dns_providers
+		WHERE managed_by='platform' OR id = ANY($1) ORDER BY scope_id`, copies)
 	if err != nil {
 		return nil, fmt.Errorf("list platform DNS provider copies: %w", err)
 	}
@@ -142,7 +143,9 @@ func (s *Store) PlatformTenants(ctx context.Context) ([]PlatformTenant, error) {
 	}
 	result := make([]PlatformTenant, 0, len(present))
 	for _, id := range present {
-		result = append(result, byCopy[id])
+		if tenant, ok := byScope[id]; ok {
+			result = append(result, tenant)
+		}
 	}
 	return result, nil
 }
@@ -156,15 +159,19 @@ func tenantScopes(ctx context.Context, database rowsQuerier) ([]uuid.UUID, error
 }
 
 // platformCopyIDs returns the derived provider copy ids of every tenant scope
-// and, per platform CNAME domain, the derived ids of its zone copies.
-func platformCopyIDs(ctx context.Context, database rowsQuerier, zones []platformZoneV) ([]uuid.UUID, map[uuid.UUID][]uuid.UUID, error) {
+// for every DNS account and, per platform CNAME domain, the derived ids of
+// its zone copies.
+func platformCopyIDs(ctx context.Context, database rowsQuerier, accounts []uuid.UUID,
+	zones []platformZoneV) ([]uuid.UUID, map[uuid.UUID][]uuid.UUID, error) {
 	scopes, err := tenantScopes(ctx, database)
 	if err != nil {
 		return nil, nil, err
 	}
-	providers := make([]uuid.UUID, len(scopes))
-	for index, scope := range scopes {
-		providers[index] = PlatformProviderCopyID(scope)
+	providers := make([]uuid.UUID, 0, len(scopes)*len(accounts))
+	for _, scope := range scopes {
+		for _, account := range accounts {
+			providers = append(providers, PlatformAccountCopyID(scope, account))
+		}
 	}
 	byZone := make(map[uuid.UUID][]uuid.UUID, len(zones))
 	for _, zone := range zones {
@@ -220,28 +227,34 @@ func (s *Service) SyncPlatformTenants(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if doc.ProviderType == "" {
-		return 0, s.store.disablePlatformCopies(ctx)
+	sources := doc.sources()
+	// Copies of a disconnected default account or a removed account are disabled.
+	firstFailure, err := s.store.disablePlatformCopies(ctx, sources)
+	if err != nil {
+		return 0, err
+	}
+	if len(sources) == 0 {
+		return 0, s.store.recordPlatformSync(ctx, firstFailure)
 	}
 	boundCipher, ok := s.cipher.(BoundCredentialCipher)
 	if !ok {
 		return 0, s.store.recordPlatformSync(ctx, "credential_encryption_unavailable")
 	}
-	plaintext, err := boundCipher.DecryptCredential(platformBinding(doc.BindingID), doc.KeyID, doc.Ciphertext)
+	plaintexts, err := decryptPlatformSources(boundCipher, sources)
 	if err != nil {
 		return 0, s.store.recordPlatformSync(ctx, "credential_encryption_unavailable")
 	}
-	defer clear(plaintext)
+	defer clearPlaintexts(plaintexts)
 	tenants, err := s.store.platformSyncTenants(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
-	synced, firstFailure := 0, ""
+	synced := 0
 	for _, tenant := range tenants {
 		if ctx.Err() != nil {
 			return synced, ctx.Err()
 		}
-		code := s.syncPlatformTenant(ctx, boundCipher, doc, plaintext, tenant)
+		code := s.syncPlatformTenant(ctx, boundCipher, doc, sources, plaintexts, tenant)
 		if code == "" {
 			synced++
 		} else if firstFailure == "" {
@@ -251,25 +264,49 @@ func (s *Service) SyncPlatformTenants(ctx context.Context) (int, error) {
 	return synced, s.store.recordPlatformSync(ctx, firstFailure)
 }
 
-// disablePlatformCopies disables the enabled tenant provider copies of a
-// platform without a DNS provider (断开 DNS 服务商): the copy's credential is
-// revoked (migration 106) and allocation, 记录修复 and DNS-01 see no usable
-// provider; its zones and the records written stay. A copy held by an
-// in-flight DNS mutation claim (migration 089) is left for the next
-// synchronisation and reported as platform_sync_retry.
-func (s *Store) disablePlatformCopies(ctx context.Context) error {
+func decryptPlatformSources(cipher BoundCredentialCipher, sources []platformSource) (map[uuid.UUID][]byte, error) {
+	plaintexts := make(map[uuid.UUID][]byte, len(sources))
+	for _, source := range sources {
+		plaintext, err := cipher.DecryptCredential(platformBinding(source.BindingID), source.KeyID, source.Ciphertext)
+		if err != nil {
+			clearPlaintexts(plaintexts)
+			return nil, err
+		}
+		plaintexts[source.ID] = plaintext
+	}
+	return plaintexts, nil
+}
+
+func clearPlaintexts(plaintexts map[uuid.UUID][]byte) {
+	for _, plaintext := range plaintexts {
+		clear(plaintext)
+	}
+}
+
+// disablePlatformCopies disables the enabled tenant provider copies of DNS
+// accounts that are not configured (断开 DNS 服务商, a removed account): the
+// copy's credential is revoked (migration 106) and allocation, 记录修复 and
+// DNS-01 see no usable provider; its zones and the records written stay. A
+// copy held by an in-flight DNS mutation claim (migration 089) is left for
+// the next synchronisation and reported as platform_sync_retry.
+func (s *Store) disablePlatformCopies(ctx context.Context, sources []platformSource) (string, error) {
 	scopes, err := tenantScopes(ctx, s.pool)
 	if err != nil {
-		return err
+		return "", err
 	}
 	copies := make([]uuid.UUID, len(scopes))
+	active := make([]uuid.UUID, 0, len(scopes)*len(sources))
 	for index, scope := range scopes {
 		copies[index] = PlatformProviderCopyID(scope)
+		for _, source := range sources {
+			active = append(active, PlatformAccountCopyID(scope, source.ID))
+		}
 	}
 	rows, err := s.pool.Query(ctx, `SELECT scope_id, id FROM dns_providers
-		WHERE (managed_by='platform' OR id = ANY($1)) AND status<>'disabled' ORDER BY scope_id`, copies)
+		WHERE (managed_by='platform' OR id = ANY($1)) AND status<>'disabled' AND id <> ALL($2)
+		ORDER BY scope_id`, copies, active)
 	if err != nil {
-		return fmt.Errorf("list platform DNS provider copies: %w", err)
+		return "", fmt.Errorf("list platform DNS provider copies: %w", err)
 	}
 	type copyRow struct{ scopeID, id uuid.UUID }
 	enabled, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (copyRow, error) {
@@ -277,7 +314,7 @@ func (s *Store) disablePlatformCopies(ctx context.Context) error {
 		return value, row.Scan(&value.scopeID, &value.id)
 	})
 	if err != nil || len(enabled) == 0 {
-		return err
+		return "", err
 	}
 	failure := ""
 	for _, item := range enabled {
@@ -286,7 +323,7 @@ func (s *Store) disablePlatformCopies(ctx context.Context) error {
 			failure = "platform_sync_retry"
 		}
 	}
-	return s.recordPlatformSync(ctx, failure)
+	return failure, nil
 }
 
 var (
@@ -308,14 +345,6 @@ func (s *Service) EnsurePlatformTenantCopy(ctx context.Context, scopeID uuid.UUI
 	if s == nil || s.store == nil || s.store.pool == nil || ctx == nil || scopeID == uuid.Nil {
 		return false, ErrInvalidInput
 	}
-	var present bool
-	if err := s.store.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM dns_providers WHERE scope_id=$1 AND id=$2)`,
-		scopeID, PlatformProviderCopyID(scopeID)).Scan(&present); err != nil {
-		return false, err
-	}
-	if present {
-		return false, nil
-	}
 	_, doc, err := loadPlatformDocument(ctx, s.store.pool, false)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -323,18 +352,31 @@ func (s *Service) EnsurePlatformTenantCopy(ctx context.Context, scopeID uuid.UUI
 	if err != nil {
 		return false, err
 	}
-	if doc.ProviderType == "" {
+	sources := doc.sources()
+	if len(sources) == 0 {
+		return false, nil
+	}
+	wanted := make([]uuid.UUID, len(sources))
+	for index, source := range sources {
+		wanted[index] = PlatformAccountCopyID(scopeID, source.ID)
+	}
+	var present int
+	if err := s.store.pool.QueryRow(ctx, `SELECT count(*) FROM dns_providers WHERE scope_id=$1 AND id = ANY($2)`,
+		scopeID, wanted).Scan(&present); err != nil {
+		return false, err
+	}
+	if present == len(wanted) {
 		return false, nil
 	}
 	boundCipher, ok := s.cipher.(BoundCredentialCipher)
 	if !ok {
 		return false, fmt.Errorf("%w: credential_encryption_unavailable", ErrPlatformTenantSyncFailed)
 	}
-	plaintext, err := boundCipher.DecryptCredential(platformBinding(doc.BindingID), doc.KeyID, doc.Ciphertext)
+	plaintexts, err := decryptPlatformSources(boundCipher, sources)
 	if err != nil {
 		return false, fmt.Errorf("%w: credential_encryption_unavailable", ErrPlatformTenantSyncFailed)
 	}
-	defer clear(plaintext)
+	defer clearPlaintexts(plaintexts)
 	tenants, err := s.store.platformSyncTenants(ctx, &scopeID)
 	if err != nil {
 		return false, err
@@ -344,7 +386,7 @@ func (s *Service) EnsurePlatformTenantCopy(ctx context.Context, scopeID uuid.UUI
 	}
 	// A zone conflict still commits the provider copy and the other zones;
 	// the caller's zone resolution reports what is missing.
-	switch code := s.syncPlatformTenant(ctx, boundCipher, doc, plaintext, tenants[0]); code {
+	switch code := s.syncPlatformTenant(ctx, boundCipher, doc, sources, plaintexts, tenants[0]); code {
 	case "", "platform_zone_conflict":
 		return true, nil
 	case "platform_sync_retry":
@@ -370,16 +412,20 @@ var errPlatformZoneConflict = errors.New("tenant zone of the same name belongs t
 
 // syncPlatformTenant returns "" on success or a stable failure code.
 func (s *Service) syncPlatformTenant(ctx context.Context, cipher BoundCredentialCipher, doc platformDocument,
-	plaintext []byte, tenant platformSyncTenant) string {
+	sources []platformSource, plaintexts map[uuid.UUID][]byte, tenant platformSyncTenant) string {
 	conflict := false
 	err := pgx.BeginFunc(ctx, s.store.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('dns_zones.default:' || $1::text, 0))`,
 			tenant.scopeID); err != nil {
 			return err
 		}
-		providerID, err := syncPlatformProvider(ctx, tx, cipher, doc, plaintext, tenant)
-		if err != nil {
-			return err
+		providers := make(map[uuid.UUID]uuid.UUID, len(sources))
+		for _, source := range sources {
+			providerID, err := syncPlatformProvider(ctx, tx, cipher, source, plaintexts[source.ID], tenant)
+			if err != nil {
+				return err
+			}
+			providers[source.ID] = providerID
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO dns_legacy_settings(scope_id, tenant_id, ttl, revision, updated_by_user_id, updated_at)
@@ -390,7 +436,8 @@ func (s *Service) syncPlatformTenant(ctx context.Context, cipher BoundCredential
 			tenant.scopeID, tenant.tenantID, doc.TTL, tenant.userID); err != nil {
 			return err
 		}
-		conflict, err = syncPlatformZones(ctx, tx, providerID, doc.Zones, tenant)
+		var err error
+		conflict, err = syncPlatformZones(ctx, tx, providers, doc.accountIDs(), doc.Zones, tenant)
 		if err != nil {
 			return err
 		}
@@ -418,9 +465,9 @@ func (s *Service) syncPlatformTenant(ctx context.Context, cipher BoundCredential
 // row keeps its id across provider type and credential changes (zones and
 // CNAME claims reference it); an unchanged copy is left untouched so its
 // credential version does not move.
-func syncPlatformProvider(ctx context.Context, tx pgx.Tx, cipher BoundCredentialCipher, doc platformDocument,
+func syncPlatformProvider(ctx context.Context, tx pgx.Tx, cipher BoundCredentialCipher, source platformSource,
 	plaintext []byte, tenant platformSyncTenant) (uuid.UUID, error) {
-	providerID := PlatformProviderCopyID(tenant.scopeID)
+	providerID := PlatformAccountCopyID(tenant.scopeID, source.ID)
 	binding := CredentialBinding{TenantID: tenant.tenantID, ScopeID: tenant.scopeID, ProviderID: providerID}
 	var providerType, status, keyID, managedBy string
 	var ciphertext []byte
@@ -439,7 +486,7 @@ func syncPlatformProvider(ctx context.Context, tx pgx.Tx, cipher BoundCredential
 			return uuid.Nil, err
 		}
 	}
-	if exists && providerType == doc.ProviderType && status == "verified" {
+	if exists && providerType == source.ProviderType && status == "verified" {
 		current, decryptErr := cipher.DecryptCredential(binding, keyID, ciphertext)
 		same := decryptErr == nil && bytes.Equal(current, plaintext)
 		clear(current)
@@ -455,23 +502,26 @@ func syncPlatformProvider(ctx context.Context, tx pgx.Tx, cipher BoundCredential
 	if !exists {
 		_, err = tx.Exec(ctx, `INSERT INTO dns_providers(id, scope_id, name, provider_type, credential_key_id,
 				credential_ciphertext, status, created_by_user_id, updated_by_user_id, managed_by)
-			VALUES($1,$2,$3,$4,$5,$6,'verified',$7,$7,'platform')`, providerID, tenant.scopeID, platformProviderName, doc.ProviderType,
+			VALUES($1,$2,$3,$4,$5,$6,'verified',$7,$7,'platform')`, providerID, tenant.scopeID,
+			platformAccountProviderName(source.DisplayID), source.ProviderType,
 			newKeyID, newCiphertext, tenant.userID)
 		return providerID, err
 	}
 	_, err = tx.Exec(ctx, `UPDATE dns_providers SET provider_type=$3, credential_key_id=$4, credential_ciphertext=$5,
 			status='verified', revision=revision+1, updated_by_user_id=$6, updated_at=now()
-		WHERE scope_id=$1 AND id=$2`, tenant.scopeID, providerID, doc.ProviderType, newKeyID, newCiphertext, tenant.userID)
+		WHERE scope_id=$1 AND id=$2`, tenant.scopeID, providerID, source.ProviderType, newKeyID, newCiphertext, tenant.userID)
 	return providerID, err
 }
 
 // syncPlatformZones gives the tenant one dns_zones row per platform CNAME
-// domain; the first one becomes the tenant's default CNAME allocation zone
-// when the tenant has none. A tenant zone of the same name on another
-// provider is reported (conflict), never taken over. Copies of removed
-// platform domains without CNAME claims are deleted.
-func syncPlatformZones(ctx context.Context, tx pgx.Tx, providerID uuid.UUID, zones []platformZoneV,
-	tenant platformSyncTenant) (bool, error) {
+// domain, on the provider copy of the domain's DNS account; the first one
+// becomes the tenant's default CNAME allocation zone when the tenant has
+// none. A tenant zone of the same name on another provider is reported
+// (conflict), never taken over. A domain whose account is not configured
+// keeps the copy it has. Copies of removed platform domains without CNAME
+// claims are deleted.
+func syncPlatformZones(ctx context.Context, tx pgx.Tx, providers map[uuid.UUID]uuid.UUID, accounts []uuid.UUID,
+	zones []platformZoneV, tenant platformSyncTenant) (bool, error) {
 	conflict := false
 	keep := make([]uuid.UUID, 0, len(zones))
 	ordered := append([]platformZoneV(nil), zones...)
@@ -479,19 +529,20 @@ func syncPlatformZones(ctx context.Context, tx pgx.Tx, providerID uuid.UUID, zon
 	for _, zone := range ordered {
 		copyID := PlatformZoneCopyID(tenant.scopeID, zone.ID)
 		keep = append(keep, copyID)
-		rows, err := tx.Query(ctx, `SELECT id, name, COALESCE(provider_zone_apex,''), random_allocation FROM dns_zones
+		providerID, configured := providers[zone.AccountID]
+		rows, err := tx.Query(ctx, `SELECT id, name, COALESCE(provider_zone_apex,''), random_allocation, provider_id FROM dns_zones
 			WHERE scope_id=$1 AND (id=$2 OR name=$3)`, tenant.scopeID, copyID, zone.Name)
 		if err != nil {
 			return false, err
 		}
 		type existing struct {
-			id         uuid.UUID
-			name, apex string
-			random     bool
+			id, providerID uuid.UUID
+			name, apex     string
+			random         bool
 		}
 		found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (existing, error) {
 			var value existing
-			return value, row.Scan(&value.id, &value.name, &value.apex, &value.random)
+			return value, row.Scan(&value.id, &value.name, &value.apex, &value.random, &value.providerID)
 		})
 		if err != nil {
 			return false, err
@@ -508,6 +559,17 @@ func syncPlatformZones(ctx context.Context, tx pgx.Tx, providerID uuid.UUID, zon
 		switch {
 		case taken:
 			conflict = true
+		case copyRow == nil && !configured:
+			continue // created once its DNS account is configured
+		case copyRow != nil && configured && copyRow.providerID != providerID:
+			// The domain moved to another DNS account (only without
+			// allocated CNAMEs): the copy follows it.
+			if _, err := tx.Exec(ctx, `UPDATE dns_zones SET provider_id=$3, name=$4, provider_zone_apex=NULLIF($5,''),
+				revision=revision+1, updated_by_user_id=$6, updated_at=now()
+				WHERE scope_id=$1 AND id=$2`, tenant.scopeID, copyID, providerID, zone.Name, zone.ProviderZoneApex,
+				tenant.userID); err != nil {
+				return false, err
+			}
 		case copyRow != nil && copyRow.name != zone.Name:
 			if _, err := tx.Exec(ctx, `UPDATE dns_zones SET name=$3, provider_zone_apex=NULLIF($5,''), revision=revision+1,
 				updated_by_user_id=$4, updated_at=now()
@@ -538,39 +600,20 @@ func syncPlatformZones(ctx context.Context, tx pgx.Tx, providerID uuid.UUID, zon
 			}
 		}
 	}
-	_, err := tx.Exec(ctx, `DELETE FROM dns_zones zone WHERE zone.scope_id=$1 AND zone.provider_id=$2 AND zone.id <> ALL($3)
+	copies := make([]uuid.UUID, len(accounts))
+	for index, account := range accounts {
+		copies[index] = PlatformAccountCopyID(tenant.scopeID, account)
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM dns_zones zone WHERE zone.scope_id=$1 AND zone.provider_id = ANY($2) AND zone.id <> ALL($3)
 		AND NOT EXISTS (SELECT 1 FROM cname_hostname_claims claim WHERE claim.zone_id=zone.id)`,
-		tenant.scopeID, providerID, keep)
+		tenant.scopeID, copies, keep)
 	return conflict, err
 }
 
-// PlatformCredentials decrypts the platform DNS credentials for 记录修复 /
-// 清除CDN无关解析 provider listings. The caller clears the returned map.
+// PlatformCredentials decrypts the default DNS account's credentials for
+// 记录修复 / 清除CDN无关解析 provider listings. The caller clears the returned map.
 func (s *Service) PlatformCredentials(ctx context.Context) (string, map[string]string, error) {
-	if s == nil || s.store == nil || ctx == nil {
-		return "", nil, ErrInvalidInput
-	}
-	_, doc, err := loadPlatformDocument(ctx, s.store.pool, false)
-	if err != nil {
-		return "", nil, err
-	}
-	if doc.ProviderType == "" {
-		return "", nil, ErrPlatformNotConfigured
-	}
-	boundCipher, ok := s.cipher.(BoundCredentialCipher)
-	if !ok {
-		return "", nil, ErrCredentialUnavailable
-	}
-	plaintext, err := boundCipher.DecryptCredential(platformBinding(doc.BindingID), doc.KeyID, doc.Ciphertext)
-	if err != nil {
-		return "", nil, ErrCredentialUnavailable
-	}
-	defer clear(plaintext)
-	credentials := map[string]string{}
-	if err := json.Unmarshal(plaintext, &credentials); err != nil {
-		return "", nil, ErrCredentialUnavailable
-	}
-	return doc.ProviderType, credentials, nil
+	return s.PlatformAccountCredentials(ctx, uuid.Nil)
 }
 
 // PlatformZoneNames returns the platform CNAME domains by id.

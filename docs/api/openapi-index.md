@@ -1,8 +1,8 @@
 # OpenAPI operation 索引
 
 <!-- generated:openapi-index:begin -->
-本索引按契约完整列出当前四份 OpenAPI 的 969 个 operation，并包含
-942 个 distinct wire tuple。字段、参数、权限、错误和示例仍以源文件为准。
+本索引按契约完整列出当前四份 OpenAPI 的 991 个 operation，并包含
+959 个 distinct wire tuple。字段、参数、权限、错误和示例仍以源文件为准。
 跨契约重复只允许 method/path/operationId 完全一致。
 
 按契约跳转：[control.yaml](#controlyaml)、[dns-acme.yaml](#dns-acmeyaml)、
@@ -10,7 +10,7 @@
 
 ## 跨契约兼容重叠
 
-以下 27 个 wire tuple 在多个契约中完全一致：
+以下 32 个 wire tuple 在多个契约中完全一致：
 
 | 方法 | 路径 | operationId | 契约 |
 | --- | --- | --- | --- |
@@ -26,6 +26,11 @@
 | `GET` | `/v1/certificate-assets/{asset_id}/download` | `downloadCertificateAsset` | `control.yaml`、`dns-acme.yaml` |
 | `GET` | `/v1/certificate-assets/{asset_id}/pem` | `getCertificateAssetPEM` | `control.yaml`、`dns-acme.yaml` |
 | `POST` | `/v1/certificate-assets/{asset_id}/versions/{version_id}/activate` | `activateCertificateAssetVersion` | `control.yaml`、`dns-acme.yaml` |
+| `GET` | `/v1/dns/platform-accounts` | `listPlatformDNSAccounts` | `control.yaml`、`dns-acme.yaml` |
+| `POST` | `/v1/dns/platform-accounts` | `createPlatformDNSAccount` | `control.yaml`、`dns-acme.yaml` |
+| `PATCH` | `/v1/dns/platform-accounts/{id}` | `updatePlatformDNSAccount` | `control.yaml`、`dns-acme.yaml` |
+| `DELETE` | `/v1/dns/platform-accounts/{id}` | `deletePlatformDNSAccount` | `control.yaml`、`dns-acme.yaml` |
+| `POST` | `/v1/dns/platform-accounts/{id}/connection-test` | `testPlatformDNSAccount` | `control.yaml`、`dns-acme.yaml` |
 | `GET` | `/v1/dns/platform-config` | `getPlatformDNSConfig` | `control.yaml`、`dns-acme.yaml` |
 | `PUT` | `/v1/dns/platform-config` | `savePlatformDNSConfig` | `control.yaml`、`dns-acme.yaml` |
 | `DELETE` | `/v1/dns/platform-config` | `disconnectPlatformDNSConfig` | `control.yaml`、`dns-acme.yaml` |
@@ -44,7 +49,7 @@
 
 ## control.yaml
 
-源文件：[`control.yaml`](../../api/openapi/v1/control.yaml)，689 个 operation。
+源文件：[`control.yaml`](../../api/openapi/v1/control.yaml)，706 个 operation。
 
 | 契约 | 方法 | 路径 | operationId |
 | --- | --- | --- | --- |
@@ -154,6 +159,11 @@
 | `control.yaml` | `PUT` | `/v1/admin/cname-labels/{kind}/{id}` | `putCNAMELabel` |
 | `control.yaml` | `GET` | `/v1/admin/cname-labels/{kind}/{id}/affected` | `countCNAMELabelAffected` |
 | `control.yaml` | `POST` | `/v1/admin/cname-labels/{kind}/{id}/regenerate` | `regenerateCNAMELabelSites` |
+| `control.yaml` | `GET` | `/v1/admin/content-blocks` | `adminListContentBlocks` |
+| `control.yaml` | `POST` | `/v1/admin/content-blocks` | `adminCreateContentBlock` |
+| `control.yaml` | `POST` | `/v1/admin/content-blocks/import` | `adminImportContentBlocks` |
+| `control.yaml` | `DELETE` | `/v1/admin/content-blocks/{id}` | `adminDeleteContentBlock` |
+| `control.yaml` | `POST` | `/v1/admin/content-blocks/{id}/lift` | `adminLiftContentBlock` |
 | `control.yaml` | `GET` | `/v1/admin/control-backup` | `getControlBackupStatus` |
 | `control.yaml` | `POST` | `/v1/admin/control-backup/backups` | `requestControlBackup` |
 | `control.yaml` | `DELETE` | `/v1/admin/control-backup/backups/{backup_id}` | `deleteControlBackup` |
@@ -382,6 +392,11 @@
 | `control.yaml` | `GET` | `/v1/cname-allocations` | `listCnameAllocations` |
 | `control.yaml` | `GET` | `/v1/cname-allocations/diagnose` | `diagnoseCnameAllocation` |
 | `control.yaml` | `GET` | `/v1/cname-allocations/{allocation_id}` | `getCnameAllocation` |
+| `control.yaml` | `GET` | `/v1/content-blocks` | `listContentBlocks` |
+| `control.yaml` | `POST` | `/v1/content-blocks` | `createContentBlock` |
+| `control.yaml` | `POST` | `/v1/content-blocks/import` | `importContentBlocks` |
+| `control.yaml` | `DELETE` | `/v1/content-blocks/{id}` | `deleteContentBlock` |
+| `control.yaml` | `POST` | `/v1/content-blocks/{id}/lift` | `liftContentBlock` |
 | `control.yaml` | `GET` | `/v1/custom-rbac/grants` | `listTenantCustomRoleGrants` |
 | `control.yaml` | `POST` | `/v1/custom-rbac/grants` | `assignTenantCustomRole` |
 | `control.yaml` | `POST` | `/v1/custom-rbac/grants/{grant_id}/revoke` | `revokeTenantCustomRoleGrant` |
@@ -400,6 +415,11 @@
 | `control.yaml` | `PATCH` | `/v1/dns/hub/domains/{provider_id}/{apex}/records/{record_ref}` | `updateTenantDNSHubRecord` |
 | `control.yaml` | `DELETE` | `/v1/dns/hub/domains/{provider_id}/{apex}/records/{record_ref}` | `deleteTenantDNSHubRecord` |
 | `control.yaml` | `POST` | `/v1/dns/hub/records/batch` | `batchTenantDNSHubRecords` |
+| `control.yaml` | `GET` | `/v1/dns/platform-accounts` | `listPlatformDNSAccounts` |
+| `control.yaml` | `POST` | `/v1/dns/platform-accounts` | `createPlatformDNSAccount` |
+| `control.yaml` | `PATCH` | `/v1/dns/platform-accounts/{id}` | `updatePlatformDNSAccount` |
+| `control.yaml` | `DELETE` | `/v1/dns/platform-accounts/{id}` | `deletePlatformDNSAccount` |
+| `control.yaml` | `POST` | `/v1/dns/platform-accounts/{id}/connection-test` | `testPlatformDNSAccount` |
 | `control.yaml` | `GET` | `/v1/dns/platform-config` | `getPlatformDNSConfig` |
 | `control.yaml` | `PUT` | `/v1/dns/platform-config` | `savePlatformDNSConfig` |
 | `control.yaml` | `DELETE` | `/v1/dns/platform-config` | `disconnectPlatformDNSConfig` |
@@ -502,6 +522,8 @@
 | `control.yaml` | `DELETE` | `/v1/node-line-groups/{id}` | `deleteNodeLineGroup` |
 | `control.yaml` | `POST` | `/v1/node-line-groups/{id}/decisions` | `decideNodeLineGroupEndpoint` |
 | `control.yaml` | `GET` | `/v1/node-line-groups/{id}/latency-matrix` | `getNodeLineGroupLatencyMatrix` |
+| `control.yaml` | `GET` | `/v1/node-line-groups/{id}/peer-cache` | `getNodeLineGroupPeerCache` |
+| `control.yaml` | `PUT` | `/v1/node-line-groups/{id}/peer-cache` | `putNodeLineGroupPeerCache` |
 | `control.yaml` | `POST` | `/v1/node-line-groups/{id}/platform-default` | `setNodeLineGroupPlatformDefault` |
 | `control.yaml` | `GET` | `/v1/node-line-groups/{id}/revisions/{revision}` | `getNodeLineGroupRevision` |
 | `control.yaml` | `POST` | `/v1/node-line-groups/{id}/rollback` | `rollbackNodeLineGroup` |
@@ -740,7 +762,7 @@
 
 ## dns-acme.yaml
 
-源文件：[`dns-acme.yaml`](../../api/openapi/v1/dns-acme.yaml)，43 个 operation。
+源文件：[`dns-acme.yaml`](../../api/openapi/v1/dns-acme.yaml)，48 个 operation。
 
 | 契约 | 方法 | 路径 | operationId |
 | --- | --- | --- | --- |
@@ -761,6 +783,11 @@
 | `dns-acme.yaml` | `GET` | `/v1/certificate-issuers` | `listCertificateIssuers` |
 | `dns-acme.yaml` | `GET` | `/v1/certificate-orders` | `listCertificateOrders` |
 | `dns-acme.yaml` | `POST` | `/v1/certificate-orders` | `createCertificateOrder` |
+| `dns-acme.yaml` | `GET` | `/v1/dns/platform-accounts` | `listPlatformDNSAccounts` |
+| `dns-acme.yaml` | `POST` | `/v1/dns/platform-accounts` | `createPlatformDNSAccount` |
+| `dns-acme.yaml` | `PATCH` | `/v1/dns/platform-accounts/{id}` | `updatePlatformDNSAccount` |
+| `dns-acme.yaml` | `DELETE` | `/v1/dns/platform-accounts/{id}` | `deletePlatformDNSAccount` |
+| `dns-acme.yaml` | `POST` | `/v1/dns/platform-accounts/{id}/connection-test` | `testPlatformDNSAccount` |
 | `dns-acme.yaml` | `GET` | `/v1/dns/platform-config` | `getPlatformDNSConfig` |
 | `dns-acme.yaml` | `PUT` | `/v1/dns/platform-config` | `savePlatformDNSConfig` |
 | `dns-acme.yaml` | `DELETE` | `/v1/dns/platform-config` | `disconnectPlatformDNSConfig` |

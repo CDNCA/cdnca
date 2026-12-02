@@ -53,6 +53,9 @@ var (
 	// ErrStorageExceedsDisk: the cache limit is over the size of the disk
 	// the node reports for the cache directory.
 	ErrStorageExceedsDisk = errors.New("node cache limit exceeds the disk")
+	// ErrStorageSameDevice: two cache directories lie on the same device
+	// the node reports (NodeMountV1).
+	ErrStorageSameDevice = errors.New("node cache directories share a device")
 )
 
 // What holds a node a deletion was refused for (InUseReason.Kind).
@@ -109,14 +112,27 @@ type NodeAutoDisableSettings struct {
 	DisabledPeriods    string   `json:"disabled_periods"`
 }
 
+// NodeCacheDirectory is one cache directory of 节点设置 (LimitGB 0 = sized
+// by the node from the disk holding it).
+type NodeCacheDirectory struct {
+	Path    string `json:"path"`
+	LimitGB uint64 `json:"limit_gb"`
+}
+
 type NodeManagementSettings struct {
-	SchemaVersion  int            `json:"schema_version"`
-	Sort           int            `json:"sort"`
-	NodeType       string         `json:"node_type"`
-	CacheDirectory string         `json:"cache_directory"`
-	CacheLimitGB   uint64         `json:"cache_limit_gb"`
-	LogDirectory   string         `json:"log_directory"`
-	IPLocation     NodeIPLocation `json:"ip_location"`
+	SchemaVersion  int    `json:"schema_version"`
+	Sort           int    `json:"sort"`
+	NodeType       string `json:"node_type"`
+	CacheDirectory string `json:"cache_directory"`
+	CacheLimitGB   uint64 `json:"cache_limit_gb"`
+	LogDirectory   string `json:"log_directory"`
+	// CacheDirectories (migration 709): the node's cache
+	// directories, one per disk, LimitGB 0 sized by the node from the disk.
+	// A request without the field keeps the single cache_directory /
+	// cache_limit_gb meaning; with it, the first entry is mirrored into those
+	// two fields (older readers) and an empty list clears the directory.
+	CacheDirectories []NodeCacheDirectory `json:"cache_directories"`
+	IPLocation       NodeIPLocation       `json:"ip_location"`
 	// IPLocationManual lists the ip_location fields an administrator set;
 	// the others follow the automatic resolution (iplocation.go, 547).
 	IPLocationManual []string                `json:"ip_location_manual,omitempty"`
@@ -144,8 +160,9 @@ func DefaultNodeManagementSettings() NodeManagementSettings {
 			TrafficTotalGB:  500,
 			TrafficTypes:    []string{"outbound"},
 		},
-		SecondaryIPs:  []string{},
-		ExternalProbe: true,
+		CacheDirectories: []NodeCacheDirectory{},
+		SecondaryIPs:     []string{},
+		ExternalProbe:    true,
 	}
 }
 

@@ -23,10 +23,19 @@ import (
 
 type Service struct {
 	store *Store
+	// objectStorage signs private object storage origins; nil: such
+	// a write is refused (ErrObjectStorageSigningUnavailable).
+	objectStorage ObjectStorageSigner
 }
 
 func NewService(store *Store) *Service {
 	return &Service{store: store}
+}
+
+// WithObjectStorageSigner lets private object storage origins be written.
+func (s *Service) WithObjectStorageSigner(signer ObjectStorageSigner) *Service {
+	s.objectStorage = signer
+	return s
 }
 
 func (s *Service) Create(ctx context.Context, actor Actor, request CreateRequest) (WriteResult, error) {
@@ -133,20 +142,46 @@ func (s *Service) UpdateOrigin(ctx context.Context, actor Actor, request UpdateO
 		!validWriteMetadata(request.IdempotencyKey, request.RequestID) {
 		return WriteResult{}, ErrInvalidInput
 	}
+	// 对象存储源站: the access key leaves the pool here
+	keys, err := applyObjectStorage(&request.Pool)
+	if err != nil {
+		return WriteResult{}, err
+	}
 	if err := normalizeOriginPool(&request.Pool); err != nil {
 		return WriteResult{}, err
+	}
+	signing := objectStorageSigning(request.Pool)
+	if signing != nil && s.objectStorage == nil {
+		return WriteResult{}, ErrObjectStorageSigningUnavailable
 	}
 	digest, err := digestRequest(struct {
 		ID               uuid.UUID  `json:"id"`
 		ExpectedRevision int64      `json:"expected_revision"`
 		Pool             OriginPool `json:"origin_pool"`
-	}{request.ID, request.ExpectedRevision, request.Pool})
+		// a new key is a different write; the key itself is not digested
+		AccessKeyGiven bool `json:"access_key_given,omitempty"`
+	}{request.ID, request.ExpectedRevision, request.Pool, keys != nil})
 	if err != nil {
 		return WriteResult{}, err
+	}
+	if s.objectStorage != nil {
+		// before the pool changes: the rules the new pool would break go
+		if err := s.objectStorage.Prepare(ctx, request.ID, signing, keys); err != nil {
+			return WriteResult{}, err
+		}
 	}
 	result, err := s.store.UpdateOrigin(ctx, actor, request, digest)
 	if err != nil {
 		return WriteResult{}, err
+	}
+	if s.objectStorage != nil {
+		// a retry of the same write (replayed) applies it again
+		if err := s.objectStorage.Apply(ctx, request.ID, signing, keys, request.RequestID); err != nil {
+			return WriteResult{}, err
+		}
+		if storage := result.Site.OriginPool.ObjectStorage; storage != nil {
+			storage.CredentialSet = signing != nil // the rule Apply just kept or wrote
+		}
 	}
 	redact(&result.Site, actor.ScopeKind)
 	return result, nil
@@ -572,6 +607,11 @@ func normalizeTLSProfile(fields *SiteFields) error {
 }
 
 func normalizeOriginPool(pool *OriginPool) error {
+	// 对象存储源站: the bucket becomes the pool's only origin; the
+	// access key is not part of the pool (UpdateOrigin takes it first)
+	if _, err := applyObjectStorage(pool); err != nil {
+		return err
+	}
 	if err := expandBackupOrigins(pool); err != nil {
 		return err
 	}

@@ -389,7 +389,8 @@ export interface SiteOrigin {
   port_inherited?: boolean
 }
 
-export type OriginScheme = 'http' | 'https' | 'follow'
+// grpc / grpcs: gRPC 回源 (grpc_pass; grpc on the HTTP port, grpcs on the HTTPS port).
+export type OriginScheme = 'http' | 'https' | 'follow' | 'grpc' | 'grpcs'
 // visitor_port: 访问域名+端口 (the visitor's host with the visited port).
 export type OriginRequestHostMode = 'visitor' | 'visitor_port' | 'origin' | 'custom'
 // 'none': 不校验源站证书 (nodes need ORIGIN_TLS_NO_VERIFY)
@@ -423,6 +424,26 @@ export interface OriginForwarding {
   l2_config_id?: string | null
   // 回源鉴权开关: false keeps the rules but signs nothing (absent: on).
   origin_auth_enabled?: boolean
+  // 源站类型: object_storage proxies to the bucket in object_storage
+  // (the server rewrites origins to the bucket domain on HTTPS 443).
+  origin_type?: OriginType
+  object_storage?: OriginObjectStorage | null
+}
+
+export type OriginType = 'server' | 'object_storage'
+export type ObjectStorageProvider = 'aliyun_oss' | 'tencent_cos' | 'aws_s3' | 's3_compatible'
+
+// The bucket of an object storage origin. The access key is write only:
+// empty keeps the stored one; credential_set says one is stored.
+export interface OriginObjectStorage {
+  provider: ObjectStorageProvider
+  endpoint?: string
+  region: string
+  bucket: string
+  private: boolean
+  access_key_id?: string
+  secret_access_key?: string
+  credential_set?: boolean
 }
 
 export interface OriginFollowRedirect {
@@ -501,7 +522,7 @@ export function originForwarding(pool: SiteOriginPool): EffectiveOriginForwardin
 // the pool's HTTPS port for scheme https, else its HTTP port.
 export function inheritedOriginPort(pool: SiteOriginPool): number {
   const forwarding = originForwarding(pool)
-  return forwarding.scheme === 'https' ? forwarding.https_port : forwarding.http_port
+  return forwarding.scheme === 'https' || forwarding.scheme === 'grpcs' ? forwarding.https_port : forwarding.http_port
 }
 
 // withInheritedOriginPorts sets every port_inherited origin's port to the
@@ -958,7 +979,7 @@ function validOriginForwarding(pool: SiteOriginPool): boolean {
     (forwarding.sticky === undefined || (typeof forwarding.sticky.name === 'string' &&
       ['cookie', 'header', 'arg'].includes(forwarding.sticky.source))) &&
     ['visitor', 'visitor_port', 'origin', 'custom'].includes(forwarding.request_host.mode) &&
-    ['http', 'https', 'follow'].includes(forwarding.scheme) &&
+    ['http', 'https', 'follow', 'grpc', 'grpcs'].includes(forwarding.scheme) &&
     Number.isInteger(forwarding.http_port) && forwarding.http_port >= 1 && forwarding.http_port <= 65_535 &&
     Number.isInteger(forwarding.https_port) && forwarding.https_port >= 1 && forwarding.https_port <= 65_535 &&
     typeof forwarding.origin_auth_enabled === 'boolean' &&

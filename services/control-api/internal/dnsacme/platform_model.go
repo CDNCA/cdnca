@@ -147,8 +147,10 @@ type PlatformZone struct {
 	Remark    string    `json:"remark"`
 	InUse     bool      `json:"in_use"`
 	// RandomAllocation: the domain takes part in random CNAME allocation.
-	RandomAllocation bool      `json:"random_allocation"`
-	Revision         int64     `json:"version"`
+	RandomAllocation bool `json:"random_allocation"`
+	// AccountID is the DNS account hosting the domain; null = the default one.
+	AccountID *uuid.UUID `json:"account_id"`
+	Revision  int64      `json:"version"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
 }
@@ -170,6 +172,9 @@ type PlatformZoneRequest struct {
 	Remark string
 	// RandomAllocation: nil keeps the current mark (false on create).
 	RandomAllocation *bool
+	// AccountID: nil keeps the current DNS account (the default one on
+	// create); uuid.Nil names the default account.
+	AccountID *uuid.UUID
 	ExpectedRevision int64
 	IdempotencyKey   string
 	RequestID        string

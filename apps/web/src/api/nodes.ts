@@ -45,6 +45,8 @@ export interface NodeManagementSettings {
   cache_directory: string
   cache_limit_gb: number
   log_directory: string
+  /** Cache directories, one per disk (limit_gb 0 = sized from the disk); the first mirrors cache_directory / cache_limit_gb. */
+  cache_directories?: NodeCacheDirectory[]
   ip_location: NodeIPLocation
   // Fields an administrator corrected; the others follow the IP library.
   ip_location_manual?: NodeIPLocationField[]
@@ -425,6 +427,25 @@ export interface NodeTelemetry {
 
 export type NodeStorageState = 'applied' | 'default' | 'failed' | 'restart_pending'
 
+/** One cache directory of 节点设置 (management_settings.cache_directories). */
+export interface NodeCacheDirectory {
+  path: string
+  limit_gb: number
+}
+
+/** One cache directory the node reports (NodeCacheDirectoryV1). */
+export interface NodeCacheDirectoryStatus {
+  path: string
+  used_bytes: number
+  max_bytes: number
+  total_bytes: number
+  state: 'applied' | 'failed'
+  reason?: string
+}
+
+/** siteobject.MaxNodeCacheDirectories */
+export const nodeMaxCacheDirectories = 16
+
 /** What the node runs: cache directory and limit (reload) and the log directory of the running Agent. */
 export interface NodeStorageStatus {
   cache_directory: string
@@ -433,6 +454,8 @@ export interface NodeStorageStatus {
   state: NodeStorageState
   reason?: string
   requested_log_directory?: string
+  /** Each cache directory when the node caches on several disks. */
+  cache_directories?: NodeCacheDirectoryStatus[]
 }
 
 /** The roots a node storage directory must lie strictly below (siteobject.NodeStoragePrefixes). */
@@ -463,8 +486,23 @@ export function nodeStorageDirectoriesOverlap(left: string, right: string): bool
   return left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`)
 }
 
+function nodeCacheDirectoryStatus(value: unknown): value is NodeCacheDirectoryStatus {
+  return record(value) && exactKeys(value, ['path', 'used_bytes', 'max_bytes', 'total_bytes', 'state'], ['reason']) &&
+    boundedString(value.path, 1, 4096) && nonNegativeInteger(value.used_bytes) && nonNegativeInteger(value.max_bytes) &&
+    nonNegativeInteger(value.total_bytes) && ['applied', 'failed'].includes(String(value.state)) &&
+    (value.reason === undefined || boundedString(value.reason, 1, 512))
+}
+
+function nodeCacheDirectoryList(value: unknown): value is NodeCacheDirectory[] {
+  return Array.isArray(value) && value.length <= nodeMaxCacheDirectories && value.every((entry) => record(entry) &&
+    exactKeys(entry, ['path', 'limit_gb']) && boundedString(entry.path, 1, 256) && nonNegativeInteger(entry.limit_gb) &&
+    entry.limit_gb <= nodeStorageMaxCacheGB)
+}
+
 function nodeStorageStatus(value: unknown): value is NodeStorageStatus {
-  return record(value) && exactKeys(value, ['cache_directory', 'cache_max_bytes', 'log_directory', 'state'], ['reason', 'requested_log_directory']) &&
+  return record(value) && exactKeys(value, ['cache_directory', 'cache_max_bytes', 'log_directory', 'state'], ['reason', 'requested_log_directory', 'cache_directories']) &&
+    (value.cache_directories === undefined || (Array.isArray(value.cache_directories) && value.cache_directories.length <= 32 &&
+      value.cache_directories.every(nodeCacheDirectoryStatus))) &&
     boundedString(value.cache_directory, 1, 4096) && boundedString(value.log_directory, 1, 4096) && nonNegativeInteger(value.cache_max_bytes) &&
     ['applied', 'default', 'failed', 'restart_pending'].includes(String(value.state)) &&
     (value.reason === undefined || boundedString(value.reason, 1, 512)) &&
@@ -1177,7 +1215,7 @@ function managementSettings(value: unknown): value is NodeManagementSettings {
   if (!record(value) || !exactKeys(value, [
     'schema_version', 'sort', 'node_type', 'cache_directory', 'cache_limit_gb', 'log_directory',
     'ip_location', 'auto_disable', 'secondary_ips', 'external_probe',
-  ], ['schedule302_hostname', 'ip_location_manual']) || value.schema_version !== 1 || typeof value.external_probe !== 'boolean' || !nonNegativeInteger(value.sort) || value.sort > 999999 ||
+  ], ['schedule302_hostname', 'ip_location_manual', 'cache_directories']) || value.schema_version !== 1 || typeof value.external_probe !== 'boolean' || !nonNegativeInteger(value.sort) || value.sort > 999999 ||
     !['L1', 'L2'].includes(String(value.node_type)) || !boundedString(value.cache_directory, 0, 512) ||
     !nonNegativeInteger(value.cache_limit_gb) || value.cache_limit_gb > 1_000_000_000 ||
     !boundedString(value.log_directory, 0, 512) || !record(value.ip_location) ||
@@ -1201,7 +1239,8 @@ function managementSettings(value: unknown): value is NodeManagementSettings {
     value.secondary_ips.length > 64 || new Set(value.secondary_ips).size !== value.secondary_ips.length ||
     value.secondary_ips.some((address) => !ipv4(address) && !ipv6(address)) ||
     (value.schedule302_hostname !== undefined && !isSchedule302Hostname(value.schedule302_hostname)) ||
-    (value.ip_location_manual !== undefined && !ipLocationFieldList(value.ip_location_manual))) return false
+    (value.ip_location_manual !== undefined && !ipLocationFieldList(value.ip_location_manual)) ||
+    (value.cache_directories !== undefined && !nodeCacheDirectoryList(value.cache_directories))) return false
   return true
 }
 

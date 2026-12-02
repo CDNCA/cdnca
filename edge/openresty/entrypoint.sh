@@ -65,16 +65,16 @@ iplib_sha256="a50bfda12abcfac7906c405bd8d7eaf81010c29c840ddce2a4459ce453cebe83"
 rule_interp_sha256="a3b460a97eb27937730b8a28721bc2aba4a8309c80201a3a1204de3c1d068b46"
 ua_sha256="c1719686a77f8d1cdaffc35852c76c5c4200f5a44926b3cd49ac0b099c25586a"
 banlist_sha256="ac3bb86b0f0bde5fac47308a91213cedaab39e26dc827284a3aba31bbde58778"
-dynroute_sha256="a7002f699f349a3807adadcc1bef6e64235e4700e56eee5fdd6888a7601619b5"
+dynroute_sha256="77d3b8df9b688cbcce872a86d5dcd6df0accdbc9bb6fdc9efd363f5e1a349f17"
 dynroute_telemetry_sha256="1e9ff22748e05660ca4dc01f2340315c16f965357b880940a1504dd1bcfe9616"
 dynroute_webp_sha256="8bb4d8252e1d9179024902e3e0718c17f5389306162e0494908fcee7738019ba"
 dynroute_rum_sha256="0dca4914a233493be30273245f4a8674c9d24f35ad678d921d583a0817d6fcdb"
 dynroute_rewrite_sha256="e5177d96b91deb8681bfd94564f8b3fa73bcc1eac581b33ddc262965dbc23e66"
 dynroute_webp_codec_sha256="f25d44de9cb6919c7b8928df2a6b25df9c898884648ea3395b5959000351f481"
 dynroute_site_sha256="77a3b4fca1ccb88a275a56cab6e0a666001cc23d70aecaebf0a2088635d1a009"
-dynroute_origin_sha256="95b2185b927cdf68e8d83287080d678fafb93f90509899d1276827078684fe58"
-dynroute_origintls_sha256="bc97c630cf2dab304e8af431bb7c4aebe3f0da78e0d446ef071603a28101e72a"
-dynroute_cache_sha256="728800e18c96655628548037ac827e9fa93c383c2f5ab69e4035436a5998b639"
+dynroute_origin_sha256="00677291ed42993835677b9cacbfa1c3c78e152def7c530cb1473d0cac3c0556"
+dynroute_origintls_sha256="37fd7aa7e95868c424ddd4843e57696bb2e4a04227b50facc3042f9a5d555f45"
+dynroute_cache_sha256="bff7a2f9dab7620d4ad1ee44ed9cb3a26ba77c496f290f498f5a6372e1a93aae"
 dynroute_security_sha256="8072e2879a14aa7f908d9e032a8bfadef08b998519e75d4d49960465e2204bb8"
 dynroute_managed_waf_sha256="8526a9029ec4f0438dd4823cb1ac427ec6c5155d2a73927ec38e902522de0d91"
 dynroute_rule_plan_sha256="30514f7b4f896d696c48248db0e3674c1c99d0d7ce167b4eb9d92ae8dcfb9afc"
@@ -85,6 +85,8 @@ dynroute_originauth_sha256="3df863a8177361103a0deb58cc1a8291f636f5a85c9d4d47f561
 dynroute_site_admin_sha256="92e59b1f7abe2fa3dba6f180e890ec12164f60c36ac9e20783817dd23343e0bb"
 dynroute_tls_sha256="66bc1559487b74f24cc5219df766ed46987e19785feb9b6cb4eeb8a8250c686f"
 sched302_sha256="d5da71ac193e8d904b4aa447bde442bd0ffd3ff316b89ec8908657fb5ed9712e"
+dynroute_content_block_sha256="d929145e84aadaf437384daf7d7b5c04449b13dcdcab8f1e731820bc2f18e615"
+dynroute_peer_sha256="dbc747e411b951a238f3957feee17a80b3ab76619b0ce9cd861c3288787590e4"
 printf '%s  %s\n' "${range_sha256}" /usr/local/share/cdnca/range/guard.lua | sha256sum -c -
 printf '%s  %s\n' "${waf_sha256}" /usr/local/share/cdnca/security/cdnca_waf.lua | sha256sum -c -
 printf '%s  %s\n' "${rule_interp_sha256}" /usr/local/share/cdnca/security/cdnca_rule_interp.lua | sha256sum -c -
@@ -125,6 +127,8 @@ printf '%s  %s\n' "${dynroute_webp_sha256}" /usr/local/share/cdnca/dynroute/cdnc
 printf '%s  %s\n' "${dynroute_rum_sha256}" /usr/local/share/cdnca/dynroute/cdnca_rum.lua | sha256sum -c -
 printf '%s  %s\n' "${dynroute_rewrite_sha256}" /usr/local/share/cdnca/dynroute/cdnca_rewrite.lua | sha256sum -c -
 printf '%s  %s\n' "${dynroute_webp_codec_sha256}" /usr/local/share/cdnca/dynroute/cdnca_webp_codec.lua | sha256sum -c -
+printf '%s  %s\n' "${dynroute_content_block_sha256}" /usr/local/share/cdnca/dynroute/cdnca_content_block.lua | sha256sum -c -
+printf '%s  %s\n' "${dynroute_peer_sha256}" /usr/local/share/cdnca/dynroute/cdnca_peer.lua | sha256sum -c -
 printf '%s  %s\n' "${sched302_sha256}" /usr/local/share/cdnca/sched302/cdnca_sched302.lua | sha256sum -c -
 /usr/local/openresty/bin/resty -e 'package.path = "/usr/local/share/cdnca/?.lua;" .. package.path; local range_guard = require("range.guard"); assert(type(range_guard.access) == "function"); assert(type(range_guard.header_filter) == "function"); assert(type(range_guard.body_filter) == "function"); assert(loadfile("/usr/local/share/cdnca/security/cdnca_waf.lua")); assert(loadfile("/usr/local/share/cdnca/security/cc.lua")); assert(loadfile("/usr/local/share/cdnca/security/cc_adaptive.lua")); package.path = "/usr/local/share/cdnca/security/?.lua;" .. package.path; local url_auth = require("url_auth"); assert(type(url_auth.init) == "function"); assert(type(url_auth.init_worker) == "function"); assert(type(url_auth.access) == "function"); package.path = "/usr/local/share/cdnca/challenge/?.lua;" .. package.path; local challenge = require("engine"); assert(type(challenge.init) == "function"); assert(type(challenge.access) == "function"); assert(type(require("crypto")) == "table"); assert(type(require("ip")) == "table")'
 /usr/local/openresty/bin/openresty -t -p "${current}/" -c nginx.conf

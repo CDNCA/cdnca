@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '../../api/auth'
-import { httpPoliciesApi, type HttpPolicy, type HttpPolicyPublicationPreview } from '../../api/httpPolicies'
+import { httpPoliciesApi, type HttpPolicy } from '../../api/httpPolicies'
 import '../../i18n/httpPolicies'
 import HTTPPolicyPanel from './HTTPPolicyPanel'
 
@@ -30,13 +30,6 @@ const policy: HttpPolicy = {
   created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
 }
 
-const preview: HttpPolicyPublicationPreview = {
-  state: 'preview', sha256: 'a'.repeat(64),
-  snapshot: { schema_version: 'cdnca.edge.http-policy/v1', policy_version: 12, sites: [{ site_id: siteID,
-    max_upload_bytes: policy.max_upload_bytes, request_headers: [], response_headers: [], rewrites: [],
-    redirect_allowed_hosts: [], redirects: [], cors: null, referer_check: null }] },
-}
-
 function renderPanel(permissions: string[], canManage = true, siteName?: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   render(<QueryClientProvider client={client}><HTTPPolicyPanel
@@ -49,7 +42,6 @@ function renderPanel(permissions: string[], canManage = true, siteName?: string)
 beforeEach(() => {
   vi.restoreAllMocks()
   vi.spyOn(httpPoliciesApi, 'list').mockResolvedValue({ items: [], system_max_upload_bytes: 104857600 })
-  vi.spyOn(httpPoliciesApi, 'preview').mockResolvedValue(preview)
   // fix-siteinstant：保存返回保存后的内容（与服务端一致），改动即保存时草稿不被旧值覆盖。
   vi.spyOn(httpPoliciesApi, 'create').mockImplementation(async (_token, _scope, _site, config) => ({ ...policy, ...config }))
   vi.spyOn(httpPoliciesApi, 'update').mockImplementation(async (_token, _scope, _id, revision, config) => ({ ...policy, ...config, revision: revision + 1 }))
@@ -62,7 +54,6 @@ describe('HTTPPolicyPanel', () => {
     renderPanel([])
     expect(screen.getByText('当前账号无权查看 HTTP 策略')).toBeInTheDocument()
     expect(httpPoliciesApi.list).not.toHaveBeenCalled()
-    expect(httpPoliciesApi.preview).not.toHaveBeenCalled()
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
   })
@@ -302,13 +293,11 @@ describe('HTTPPolicyPanel', () => {
     expect(httpPoliciesApi.update).toHaveBeenCalledTimes(2)
   })
 
-  it('uses the current revision for disable and delete, and exposes only the current-site preview summary', async () => {
+  it('uses the current revision for disable and delete', async () => {
     vi.mocked(httpPoliciesApi.list).mockResolvedValue({ items: [policy], system_max_upload_bytes: 104857600 })
     const user = userEvent.setup()
     renderPanel(['http_policies.read', 'http_policies.manage'], true, 'www.example.test')
-    expect(await screen.findByText('策略版本 12，当前站点已包含')).toBeInTheDocument()
-    expect(screen.getByText(preview.sha256)).toBeInTheDocument()
-    await user.click(screen.getByRole('switch', { name: '停用 HTTP 策略' }))
+    await user.click(await screen.findByRole('switch', { name: '停用 HTTP 策略' }))
     await waitFor(() => expect(httpPoliciesApi.setEnabled).toHaveBeenCalledTimes(1))
     expect(vi.mocked(httpPoliciesApi.setEnabled).mock.calls[0]?.slice(0, 5)).toEqual(['token', scopeID, policy.id, 7, false])
     await screen.findByRole('switch', { name: '启用 HTTP 策略' })
@@ -410,7 +399,6 @@ describe('HTTPPolicyPanel administrator target (C28)', () => {
     renderAdmin(scopeID)
     await screen.findByRole('heading', { name: 'HTTP 策略' })
     expect(httpPoliciesApi.list).toHaveBeenCalledWith('token', scopeID, siteID, undefined)
-    expect(httpPoliciesApi.preview).toHaveBeenCalledWith('token', scopeID)
     expect(await screen.findByRole('switch', { name: '启用防盗链' })).toBeEnabled()
     expect(screen.queryByText('当前账号只能查看 HTTP 策略')).not.toBeInTheDocument()
   })
@@ -429,6 +417,5 @@ describe('HTTPPolicyPanel administrator target (C28)', () => {
   it('requests nothing when the site tenant scope is unknown', () => {
     renderAdmin(undefined)
     expect(httpPoliciesApi.list).not.toHaveBeenCalled()
-    expect(httpPoliciesApi.preview).not.toHaveBeenCalled()
   })
 })

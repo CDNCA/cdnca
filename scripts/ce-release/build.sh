@@ -6,13 +6,14 @@
 #   正式：CE_SIGNER=<命令> CE_PUBLIC_KEY=<公钥 PEM> CE_KEY_ID=<key id>，脚本对每份 signing-data 调用
 #         "$CE_SIGNER <signing-data> <输出.sig.raw>"（原始 64 字节 Ed25519 签名），私钥不进构建机
 # 用法：scripts/ce-release/build.sh <out>
-# 产出：<out>/downloads/（发布站 /downloads 树：control-native、edge-agent、control-api、install-*.sh）
+# 产出：<out>/downloads/（发布站 /downloads 树：control-native、edge-agent、control-api、install-*.sh；
+#   Docker 安装镜像包 control-native/docker/<版本>/、edge-agent/docker/<版本>/，见 docker-images.sh）
 # 必填环境变量：CE_DOWNLOAD_BASE（发布站 /downloads 的 HTTPS 地址，写进节点升级包）、
 #   CE_SOURCE_REPOSITORY（https 源码仓库地址，写进节点二进制来源证明；默认 https://github.com/CDNCA/cdnca.git）
 # 官方发布公钥：CE_OFFICIAL_RELEASE_KEYS=<官方 artifacts.json>（默认 ~/.cache/cdnca-release-inputs/trust/<current-key-id>/artifacts.json）
 # 节点 bootstrap 公钥：CE_BOOTSTRAP_PUBLIC_KEY=<PEM> CE_BOOTSTRAP_KEY_ID=<id>；不设时同测试签名，现场生成测试钥
 # 可选：CDNCA_REMOTE_REF（默认 refs/heads/<当前分支>）、CDNCA_VERSION（默认 1.0.35）、
-#   CDNCA_NATS_BUILD_DIR、CDNCA_OPENRESTY_ARCHIVE、CDNCA_SKIP=<runtime,edge,control>
+#   CDNCA_NATS_BUILD_DIR、CDNCA_OPENRESTY_ARCHIVE、CDNCA_SKIP=<runtime,edge,control,docker>、CDNCA_DOCKER_BUILDER
 set -Eeuo pipefail
 umask 022
 trap 'printf "ce-release: 第 %s 行失败：%s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
@@ -235,6 +236,9 @@ cp "$US/native-management.tar" "$US/release.manifest.json" "$D/control-api/$VERS
 bn=$(jq -r .download_path "$OUT/bundle/bundle.json" | sed 's#.*/##'); cp "$OUT/bundle/$bn" "$D/edge-agent/$VERSION/"
 cp "$N/cdnca-edge-agent.tar.gz" "$N/SHA256SUMS" "$D/edge-agent/$VERSION/"; chmod u+w "$D/edge-agent/$VERSION/SHA256SUMS"
 (cd "$D/edge-agent/$VERSION" && shasum -a 256 "$bn" >>SHA256SUMS)
+# Docker 安装镜像包（deploy/docker）：内嵌上面同一份已签名主控整包与安装器，随本树与 artifacts.sha256 一起产出
+skip docker || step docker-images bash "$ROOT/scripts/ce-release/docker-images.sh" --downloads "$D" --version "$VERSION" \
+  --repo "$ROOT" --commit "$COMMIT" --work "$OUT/docker-build"
 find "$D" -type d -exec chmod 0755 {} +; find "$D" -type f -exec chmod 0644 {} +
 (cd "$OUT" && find downloads -type f | LC_ALL=C sort | xargs shasum -a 256) >"$OUT/artifacts.sha256"
 log "完成：$(wc -l <"$OUT/artifacts.sha256" | tr -d ' ') 个文件，清单 $OUT/artifacts.sha256"

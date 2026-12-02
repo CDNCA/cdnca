@@ -126,6 +126,13 @@ const (
 	ContentRewriteAPIVersion uint32 = 1
 )
 
+// ContentBlockCapability (内容封禁; CAPABILITY_NAME_SITE_CONTENT_BLOCK =
+// 96): a site object with content_block needs it (strict decoding).
+const (
+	ContentBlockCapability        = "site_content_block"
+	ContentBlockAPIVersion uint32 = 1
+)
+
 // SlotNodePageStatus is the status a slot node page answers with.
 var SlotNodePageStatus = map[string]int{
 	NodePageBlacklist: 403, NodePageHTTP403: 403, NodePageTrafficExceeded: 509, NodePagePackageExpired: 403,

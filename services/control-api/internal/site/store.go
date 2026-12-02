@@ -670,6 +670,10 @@ func (s *Store) Update(ctx context.Context, actor Actor, request UpdateRequest, 
 		if err := http3NewlyDenied(tlsBefore.HTTP3, item); err != nil {
 			return err
 		}
+		// a gRPC origin keeps HTTPS access with HTTP/2
+		if err := checkOriginGRPCIngress(ctx, tx, item.ID, ""); err != nil {
+			return err
+		}
 		if cnameIntent != nil {
 			if err := insertCNAMEIntentFact(ctx, tx, *cnameIntent, s.now().UTC()); err != nil {
 				return err
@@ -863,6 +867,9 @@ func (s *Store) UpdateOrigin(
 			request.Pool.L2Mode, request.Pool.L2ConfigID = previous.L2Mode, previous.L2ConfigID
 		}
 		if err := checkOriginAuthHTTPS(ctx, tx, request.ID, request.Pool); err != nil {
+			return err
+		}
+		if err := checkOriginGRPCIngress(ctx, tx, request.ID, request.Pool.Scheme); err != nil {
 			return err
 		}
 		now := s.now().UTC()
@@ -1419,6 +1426,9 @@ func (s *Store) setBatchSiteProtocols(
 	if err != nil {
 		return Site{}, siteTLSProfileViolation(err)
 	}
+	if err := checkOriginGRPCIngress(ctx, tx, updated.ID, ""); err != nil {
+		return Site{}, err
+	}
 	before, after := siteTLSAuditOf(current), siteTLSAuditOf(updated)
 	if reflect.DeepEqual(before, after) {
 		return updated, nil
@@ -1797,6 +1807,12 @@ func updateOriginForwarding(ctx context.Context, tx pgx.Tx, siteID uuid.UUID, po
 	if pool.FollowRedirect != nil {
 		redirect = *pool.FollowRedirect
 	}
+	if pool.OriginType != OriginTypeObjectStorage {
+		// no bucket before the pool may leave HTTPS (708 check)
+		if err := updateOriginObjectStorage(ctx, tx, siteID, pool); err != nil {
+			return err
+		}
+	}
 	command, err := tx.Exec(ctx, `
 		UPDATE site_origin_pools SET
 			hash_key = $2, sticky_source = $3, sticky_name = $4, request_host_mode = $5, request_host = $6,
@@ -1823,6 +1839,12 @@ func updateOriginForwarding(ctx context.Context, tx pgx.Tx, siteID uuid.UUID, po
 	}
 	if command.RowsAffected() != 1 {
 		return ErrNotFound
+	}
+	// a bucket needs the HTTPS pool written first (708 check)
+	if pool.OriginType == OriginTypeObjectStorage {
+		if err := updateOriginObjectStorage(ctx, tx, siteID, pool); err != nil {
+			return err
+		}
 	}
 	if caPEM != nil {
 		if _, err := tx.Exec(ctx, `
@@ -1965,6 +1987,9 @@ func selectOriginPool(ctx context.Context, tx pgx.Tx, siteID uuid.UUID) (OriginP
 		pool.TLS.CAPEM = *caPEM
 	}
 	pool.WebSocket = &websocket
+	if err := selectOriginObjectStorage(ctx, tx, siteID, &pool); err != nil {
+		return OriginPool{}, err
+	}
 	rows, err := tx.Query(ctx, `
 		SELECT host, port, weight, enabled, level, max_conns, port_inherited
 		FROM site_origins
@@ -2696,6 +2721,7 @@ func siteColumns(alias string) string {
 		'response_buffering', pool.response_buffering,
 		'request_buffering', pool.request_buffering,
 		'origin_auth_enabled', pool.origin_auth_enabled,
+		` + originObjectStorageJSON + `
 		'l2_mode', pool.l2_mode,
 		'l2_config_id', pool.l2_config_id,
 		'origins', COALESCE((

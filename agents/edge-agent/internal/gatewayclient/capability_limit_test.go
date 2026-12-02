@@ -23,7 +23,7 @@ func TestAgentCapabilityLimitIsShared128(t *testing.T) {
 		t.Fatalf("71 capabilities rejected: %v", err)
 	}
 	// Without the two client-added capabilities the node still reports 70,
-	// above the old 64 cutoff: both must be appended, ending at 76 (CHALLENGE_POW 81, SITE_SELECTION 82, PACKAGING_TOOLSET_REPORT 83).
+	// above the old 64 cutoff: both must be appended, ending at 86 (CHALLENGE_POW 81, SITE_SELECTION 82, PACKAGING_TOOLSET_REPORT 83, SITE_ORIGIN_GRPC 93, NODE_MULTI_CACHE_DIRECTORY 95, SITE_CONTENT_BLOCK 96, PEER_CACHE 97).
 	capabilities := &agentv1.AgentCapabilities{}
 	for _, feature := range knownCapabilities() {
 		if feature.Name != agentv1.CapabilityName_CAPABILITY_NAME_ACTIVE_CONFIG_IDENTITY &&
@@ -37,8 +37,8 @@ func TestAgentCapabilityLimitIsShared128(t *testing.T) {
 	if err := ensureDeploymentStatusAckReceiptCapability(capabilities); err != nil {
 		t.Fatalf("ack receipt capability not added beyond 64: %v", err)
 	}
-	if len(capabilities.Features) != 82 {
-		t.Fatalf("capabilities=%d, want 82", len(capabilities.Features))
+	if len(capabilities.Features) != 86 {
+		t.Fatalf("capabilities=%d, want 86", len(capabilities.Features))
 	}
 	config.Capabilities.Features = features(agentv1.MaxCapabilities + 1)
 	if err := config.validate(); err == nil {

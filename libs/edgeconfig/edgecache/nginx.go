@@ -179,8 +179,9 @@ func HTTP(pool Pool, cacheRoot, zoneSuffix string, sites int) string {
 		fmt.Fprintf(&output, "  lua_shared_dict %s %dm;\n  lua_capture_error_log %dm;\n", ChunkDictionary, ChunkDictionaryBytes>>20, ChunkErrorLogBytes>>20)
 	}
 	for index := range pool.Zones {
+		zone := pool.zone(index, cacheRoot, zoneSuffix)
 		fmt.Fprintf(&output, "  proxy_cache_path %q levels=1:2 keys_zone=%s:%dm max_size=%dm",
-			filepath.Join(cacheRoot, "cdnca-"+strconv.Itoa(index)), ZoneName(index, zoneSuffix), pool.KeysZoneBytes>>20, pool.MaxBytes>>20)
+			filepath.Join(zone.Root, "cdnca-"+strconv.Itoa(index)), ZoneName(index, zone.Suffix), zone.KeysZoneBytes>>20, zone.MaxBytes>>20)
 		if pool.MinFreeBytes > 0 {
 			fmt.Fprintf(&output, " min_free=%dm", pool.MinFreeBytes>>20)
 		}
@@ -213,7 +214,7 @@ func HTTP(pool Pool, cacheRoot, zoneSuffix string, sites int) string {
 	// the request's (cache module, v7 names and order) or the response's
 	// (set_cookie, origin_no_store, object_size, response_rule).
 	// the pool's zone names (ZoneName; the suffix is hex, no regex escape)
-	zone := "cdnca_cache_[0-9]+" + zoneSuffix
+	zone := pool.zoneNamePattern(zoneSuffix)
 	output.WriteString("  map \"$cdnca_cache_enabled|$cdnca_cache_zone|$cdnca_cache_response_cookie$cdnca_cache_response_control$cdnca_cache_size_bypass$cdnca_cache_rule_bypass|$upstream_cache_status\" $cdnca_cache_status {\n" +
 		"    volatile;\n    \"~^\\|\" \"\";\n")
 	for _, status := range []string{"HIT", "STALE", "UPDATING", "REVALIDATED", "MISS", "EXPIRED"} {

@@ -253,6 +253,11 @@ type OriginPool struct {
 	// FollowRedirect (ge36): the edge follows the origin's redirects for a
 	// bodyless GET/HEAD (absent: off). Needs ORIGIN_FOLLOW_REDIRECT.
 	FollowRedirect *OriginFollowRedirect `json:"follow_redirect,omitempty"`
+	// OriginType (migration 708): server (default) or object_storage,
+	// whose bucket ObjectStorage is the pool's only origin
+	// (origin_object_storage.go).
+	OriginType    string               `json:"origin_type,omitempty"`
+	ObjectStorage *OriginObjectStorage `json:"object_storage,omitempty"`
 	// BackupOrigins (write only) are the backup origins in switch order,
 	// one "host[:port]" per entry like basic.origins: entry n becomes level
 	// n. Blank entries are ignored and repeats dropped; when present, Origins

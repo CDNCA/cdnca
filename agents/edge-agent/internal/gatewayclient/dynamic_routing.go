@@ -10,6 +10,7 @@ import (
 
 	"github.com/cdnca/cdnca/agents/edge-agent/internal/deployment"
 	"github.com/cdnca/cdnca/libs/edgeconfig"
+	"github.com/cdnca/cdnca/libs/edgeconfig/edgeskeleton"
 	"github.com/cdnca/cdnca/libs/edgeconfig/siteobject"
 	agentv1 "github.com/cdnca/cdnca/proto/gen/go/agent/v1"
 )
@@ -63,6 +64,10 @@ type DynamicRoutingRelease struct {
 	// release (NODE_STORAGE v2, Unix microseconds; 0 = a key document
 	// without it). The node takes both from the release with the largest.
 	NodeFactsAt int64
+	// PeerRings: the node peer cache rings of this release (key document
+	// peer_cache, PEER_CACHE v1, ADR 0035) with their websites and the ring
+	// keys derived from the content key (nil = none).
+	PeerRings []edgeskeleton.PeerRing
 }
 
 // DynamicRoutingApplier activates releases on the node (the daemon's
@@ -353,7 +358,7 @@ func (c *Client) fetchDynamicRoutingRelease(ctx context.Context, gateway agentv1
 		ScopeFiles: make(map[string][]byte, len(scope.Files)), System: scope.System,
 		SourceRevision: root.SourceRevision, NodePages: scope.NodePages,
 		InstallationID: scope.InstallationID, TrafficStop: key.TrafficStopStreams, NodeRegion: key.NodeRegion, NodeStorage: key.NodeStorage,
-		NodeFactsAt: key.NodeFactsAt,
+		NodeFactsAt: key.NodeFactsAt, PeerRings: peerRings(root.ConfigurationScopeID, key.PeerCache, key.ContentKey, entries),
 	}
 	// L4_STREAM_SELECTION: this node's key document names the forwards
 	// none of whose line groups has it.

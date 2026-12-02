@@ -1,13 +1,13 @@
 import { useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Button, Dropdown, Form, Grid, Input, Modal, Switch } from 'antd'
+import { Button, Dropdown, Form, Grid, Input, Modal, Select, Switch } from 'antd'
 import { useFeedbackMessage, useFeedback, FeedbackWhen, InlineNotice, Pagination, Table } from '@cdnca/ui'
 import type { InputRef, TableColumnsType } from 'antd'
 import { Ellipsis, Plus, Search, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { ApiError } from '../../api/auth'
-import { dnsPlatformApi, type PlatformDNSZone } from '../../api/dnsPlatform'
+import { dnsPlatformApi, platformDNSAccountsKey, type PlatformDNSZone } from '../../api/dnsPlatform'
 import '../../i18n/dnsConfig'
 import { useNamedRowSelection } from '../../components/namedRowSelection'
 
@@ -18,7 +18,8 @@ type Editor = { mode: 'create' } | { mode: 'edit'; zone: PlatformDNSZone }
 type ZoneField = 'name' | 'remark'
 
 // C11: refusals that are about the domain field are shown on it, not as a toast.
-const nameFieldCodes = new Set(['dns_zone_not_hosted', 'dns_resource_conflict', 'platform_zone_conflict', 'dns_zone_in_use'])
+const nameFieldCodes = new Set(['dns_zone_not_hosted', 'dns_resource_conflict', 'platform_zone_conflict', 'dns_zone_in_use',
+  'dns_zone_account_locked'])
 
 // CNAME域名: the domains site CNAMEs are allocated under (dns_zones copies in
 // every tenant; the first one is the default allocation zone). 参与随机分配
@@ -38,7 +39,8 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
   const [draftSearch, setDraftSearch] = useState('')
   const [selected, setSelected] = useState<PlatformDNSZone[]>([])
   const [editor, setEditor] = useState<Editor | null>(null)
-  const [form, setForm] = useState({ name: '', remark: '', random: false })
+  // account '' = the default account (DNS配置).
+  const [form, setForm] = useState({ name: '', remark: '', random: false, account: '' })
   // C04：输入错误显示在字段下并聚焦，不再叠第二层弹窗。
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<ZoneField, string>>>({})
   const nameInput = useRef<InputRef>(null)
@@ -46,6 +48,16 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
   const prefix = ['dns-platform-zones', ...owner]
   // 窄屏行操作合成一个「更多」。
   const compact = Grid.useBreakpoint().xs === true
+  // The DNS accounts a domain can use: the default one and 其他 DNS 账号.
+  const configQuery = useQuery({ queryKey: ['dns-platform-config', ...owner], queryFn: () => dnsPlatformApi.config(accessToken), retry: false })
+  const accountsQuery = useQuery({ queryKey: platformDNSAccountsKey(owner), queryFn: () => dnsPlatformApi.accounts(accessToken), retry: false })
+  const defaultProvider = configQuery.data?.provider_type
+  const accountOptions = [
+    { value: '', label: defaultProvider ? t('zone.accountDefault', { provider: t(`providers.${defaultProvider}`, { defaultValue: defaultProvider }) })
+      : t('zone.accountDefaultUnset') },
+    ...(accountsQuery.data ?? []).map((account) => ({ value: account.id, label: `${account.name}（${t(`providers.${account.provider_type}`, { defaultValue: account.provider_type })}）` })),
+  ]
+  const accountLabel = (id: string | null) => accountOptions.find((option) => option.value === (id ?? ''))?.label ?? id ?? ''
   const zonesQuery = useQuery({
     queryKey: [...prefix, page, limit, search], placeholderData: keepPreviousData, retry: false,
     queryFn: () => dnsPlatformApi.zones(accessToken, { page, limit, search }),
@@ -64,7 +76,8 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
   const saveMutation = useMutation({
     mutationFn: (sentFrom: Editor | null) => {
       saveKey.current ??= newKey(sentFrom?.mode ?? 'create')
-      const input = { name: form.name.trim().toLowerCase().replace(/\.$/, ''), remark: form.remark.trim(), random_allocation: form.random }
+      const input = { name: form.name.trim().toLowerCase().replace(/\.$/, ''), remark: form.remark.trim(), random_allocation: form.random,
+        account_id: form.account }
       return sentFrom?.mode === 'edit'
         ? dnsPlatformApi.updateZone(accessToken, sentFrom.zone, input, saveKey.current)
         : dnsPlatformApi.createZone(accessToken, input, saveKey.current)
@@ -76,6 +89,7 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
       }
       messageApi.success(t('messages.zoneSaved'))
       await refresh()
+      await queryClient.invalidateQueries({ queryKey: platformDNSAccountsKey(owner) })
     },
     onError: (cause, sentFrom) => {
       // An older editor is gone: report it, never on the fields of the new one.
@@ -99,7 +113,8 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
   // The list switch saves the mark alone (name and remark as listed).
   const randomMutation = useMutation({
     mutationFn: ({ zone, random }: { zone: PlatformDNSZone; random: boolean }) =>
-      dnsPlatformApi.updateZone(accessToken, zone, { name: zone.name, remark: zone.remark, random_allocation: random }, newKey('random')),
+      dnsPlatformApi.updateZone(accessToken, zone, { name: zone.name, remark: zone.remark, random_allocation: random,
+        account_id: zone.account_id ?? '' }, newKey('random')),
     onSuccess: async () => {
       messageApi.success(t('zone.randomSaved'))
       await refresh()
@@ -144,8 +159,8 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
   const open = (next: Editor) => {
     saveKey.current = null
     setFieldErrors({})
-    setForm(next.mode === 'edit' ? { name: next.zone.name, remark: next.zone.remark, random: next.zone.random_allocation }
-      : { name: '', remark: '', random: false })
+    setForm(next.mode === 'edit' ? { name: next.zone.name, remark: next.zone.remark, random: next.zone.random_allocation, account: next.zone.account_id ?? '' }
+      : { name: '', remark: '', random: false, account: '' })
     setEditor(next)
   }
   const submit = () => {
@@ -157,6 +172,7 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
   const columns: TableColumnsType<PlatformDNSZone> = [
     { title: t('zone.id'), dataIndex: 'display_id', width: 220 },
     { title: t('zone.name'), dataIndex: 'name', width: 300 },
+    { title: t('zone.account'), key: 'account', width: 220, render: (_, zone) => accountLabel(zone.account_id) },
     { title: t('zone.remark'), dataIndex: 'remark' },
     {
       title: t('zone.random'), key: 'random', align: 'center', width: 140, render: (_, zone) => <Switch size="small"
@@ -227,6 +243,11 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
           <Input ref={nameInput} aria-label={t('zone.cnameDomain')} value={form.name} placeholder={t('zone.namePlaceholder')} autoComplete="off"
             aria-invalid={fieldErrors.name ? true : undefined} aria-describedby={fieldErrors.name ? 'dns-zone-name-error' : undefined}
             onChange={(event) => { saveKey.current = null; setFieldErrors({}); setForm((value) => ({ ...value, name: event.target.value })) }} />
+        </Form.Item>
+        <Form.Item label={t('zone.accountLabel')} extra={<span id="dns-zone-account-help">{t('zone.accountHelp')}</span>}>
+          <Select aria-label={t('zone.account')} aria-describedby="dns-zone-account-help" value={form.account} options={accountOptions}
+            loading={accountsQuery.isFetching} virtual={false}
+            onChange={(account: string) => { saveKey.current = null; setFieldErrors({}); setForm((value) => ({ ...value, account })) }} />
         </Form.Item>
         <Form.Item label={t('zone.remarkLabel')} validateStatus={fieldErrors.remark ? 'error' : undefined} help={fieldErrors.remark}>
           <Input aria-label={t('zone.remark')} value={form.remark} placeholder={t('zone.remarkPlaceholder')} autoComplete="off" maxLength={255}

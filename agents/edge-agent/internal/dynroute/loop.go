@@ -76,7 +76,7 @@ func (runtime *Runtime) Run(ctx context.Context, intervals Intervals) error {
 func (runtime *Runtime) indexLayout() dyncache.IndexLayout {
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
-	layout := dyncache.IndexLayout{Root: runtime.zones.Root, Zones: runtime.zones.Count, Prefixes: map[string]string{}}
+	layout := dyncache.IndexLayout{Root: runtime.zones.Root, Zones: runtime.zones.Count, Dirs: runtime.zones.Dirs, Prefixes: map[string]string{}}
 	if layout.Zones > 0 {
 		layout.ZoneBytes = runtime.cacheBudget() / int64(layout.Zones)
 	}
