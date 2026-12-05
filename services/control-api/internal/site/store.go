@@ -2745,14 +2745,14 @@ func siteColumns(alias string) string {
 		alias + ".is_default", currentPackageIDColumn(alias), currentPackageNameColumn(alias), alias + ".group_id",
 		alias + ".group_name", alias + ".region_id", alias + ".region_name", alias + ".node_group_id",
 		alias + ".node_group_name", alias + ".lock_reason", alias + ".locked_at",
-		alias + ".package_subscription_id", alias + ".cname_state", alias + ".cname_task_id",
+		alias + ".package_subscription_id", "CASE WHEN site_cname_zone_retired_713(" + alias + ".scope_id," + alias + ".id) THEN 'failed' ELSE " + alias + ".cname_state END", alias + ".cname_task_id",
 		alias + ".cname_current_revision", alias + ".cname_lkg_revision",
 		alias + ".cname_mode", alias + ".cname_domain", alias + ".cname_hostname2",
 		// Why the current CNAME task failed (intent or allocation job item).
 		// jobstate's own end codes name the CNAME failure (cnameallocation ended.go).
-		"(SELECT CASE item.error_code WHEN 'retries_exhausted' THEN 'cname_allocation_exhausted'" +
+		"CASE WHEN site_cname_zone_retired_713(" + alias + ".scope_id," + alias + ".id) THEN 'cname_zone_reassigned' ELSE (SELECT CASE item.error_code WHEN 'retries_exhausted' THEN 'cname_allocation_exhausted'" +
 			" WHEN 'cancelled' THEN 'cname_allocation_cancelled' ELSE item.error_code END FROM background_job_items item JOIN access_scopes cname_scope ON cname_scope.id = " + alias + ".scope_id" +
-			" WHERE " + alias + ".cname_state = 'failed' AND item.tenant_id = cname_scope.tenant_id AND item.job_id = " + alias + ".cname_task_id LIMIT 1)",
+			" WHERE " + alias + ".cname_state = 'failed' AND item.tenant_id = cname_scope.tenant_id AND item.job_id = " + alias + ".cname_task_id LIMIT 1) END",
 		cnamePendingCodeColumn(alias),
 		"(SELECT display_name FROM users WHERE id = " + alias + ".locked_by_user_id)",
 		alias + ".ipv6_enabled", alias + ".ipv6_runtime_state",
@@ -3116,8 +3116,10 @@ func prepareCNAMEWriteIntent(ctx context.Context, tx pgx.Tx, actor Actor, ownerI
 	}
 	var currentSubscription *uuid.UUID
 	var currentMode, currentDomain, currentHostname, currentState *string
-	err = tx.QueryRow(ctx, `SELECT package_subscription_id,cname_mode,cname_domain,cname_hostname2,cname_state
-		FROM sites WHERE scope_id=$1 AND id=$2 FOR UPDATE`, scopeID, siteID).Scan(&currentSubscription, &currentMode, &currentDomain, &currentHostname, &currentState)
+	var currentZoneRetired bool
+	err = tx.QueryRow(ctx, `SELECT package_subscription_id,cname_mode,cname_domain,cname_hostname2,
+		CASE WHEN site_cname_zone_retired_713(scope_id,id) THEN 'failed' ELSE cname_state END,site_cname_zone_retired_713(scope_id,id)
+		FROM sites WHERE scope_id=$1 AND id=$2 FOR UPDATE`, scopeID, siteID).Scan(&currentSubscription, &currentMode, &currentDomain, &currentHostname, &currentState, &currentZoneRetired)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
@@ -3131,15 +3133,32 @@ func prepareCNAMEWriteIntent(ctx context.Context, tx pgx.Tx, actor Actor, ownerI
 			JOIN cname_allocations allocation ON allocation.tenant_scope_id=binding.tenant_scope_id
 			 AND allocation.id=binding.current_allocation_id
 			JOIN cname_hostname_claims claim ON claim.id=allocation.current_claim_id AND claim.allocation_id=allocation.id
-			JOIN dns_zones zone ON zone.scope_id=claim.tenant_scope_id AND zone.id=claim.zone_id AND zone.is_default
 			WHERE binding.tenant_scope_id=$1 AND binding.site_id=$2`, scopeID, siteID).Scan(&claimDomain)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
 		currentDomain = &claimDomain
 	}
+	var policyZonesRetired bool
+	if found && stringValue(currentDomain) != domain {
+		// A forced deletion may have moved this site's CNAME outside the
+		// package's retired domains. An ordinary site edit keeps that recovery.
+		err = tx.QueryRow(ctx, `WITH policy AS (
+			SELECT package_subscription_current_product_snapshot($2,now())#>'{spec,cname}' AS cname
+		), names AS (
+			SELECT lower(cname->>'domain') AS name FROM policy WHERE COALESCE(cname->>'domain','')<>''
+			UNION SELECT lower(value) FROM policy CROSS JOIN LATERAL jsonb_array_elements_text(
+			  CASE WHEN jsonb_typeof(cname->'domains')='array' THEN cname->'domains' ELSE '[]'::jsonb END) value
+		) SELECT EXISTS(SELECT 1 FROM names) AND
+			EXISTS(SELECT 1 FROM dns_zones zone JOIN names ON names.name=zone.name WHERE zone.scope_id=$1 AND zone.allocation_disabled) AND
+			NOT EXISTS(SELECT 1 FROM dns_zones zone JOIN names ON names.name=zone.name WHERE zone.scope_id=$1 AND NOT zone.allocation_disabled)`,
+			scopeID, *fields.PackageSubscriptionID).Scan(&policyZonesRetired)
+		if err != nil {
+			return nil, err
+		}
+	}
 	samePolicy := found && currentSubscription != nil && *currentSubscription == *fields.PackageSubscriptionID &&
-		stringValue(currentMode) == mode && stringValue(currentDomain) == domain && stringValue(currentHostname) == hostname
+		stringValue(currentMode) == mode && (currentZoneRetired || policyZonesRetired || stringValue(currentDomain) == domain && stringValue(currentHostname) == hostname)
 	if samePolicy && !fields.CNAMERegenerate {
 		return nil, nil
 	}
@@ -3205,7 +3224,8 @@ func prepareNoPackageCNAMEIntent(ctx context.Context, tx pgx.Tx, actor Actor, te
 	}
 	var currentSubscription *uuid.UUID
 	var currentMode, currentState, currentDomain *string
-	err := tx.QueryRow(ctx, `SELECT package_subscription_id,cname_mode,cname_state,cname_domain
+	err := tx.QueryRow(ctx, `SELECT package_subscription_id,cname_mode,
+		CASE WHEN site_cname_zone_retired_713(scope_id,id) THEN 'failed' ELSE cname_state END,cname_domain
 		FROM sites WHERE scope_id=$1 AND id=$2 FOR UPDATE`, scopeID, siteID).Scan(&currentSubscription, &currentMode,
 		&currentState, &currentDomain)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {

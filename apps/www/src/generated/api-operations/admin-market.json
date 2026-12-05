@@ -11,7 +11,7 @@
    "auth": [
     "bearer"
    ],
-   "description": "A live licence this installation holds is returned; a free plan issues the installation's free licence (repeat calls return the same one); otherwise the market answers 402 purchase_required. Naturally idempotent, so no Idempotency-Key is required. Market errors other than 401 and 5xx are passed through.",
+   "description": "A live licence this installation holds is returned; a free plan issues the installation's free licence (repeat calls return the same one); otherwise the market answers 402 purchase_required. Naturally idempotent, so no Idempotency-Key is required. Market errors other than 401 and 5xx are relayed with their code.",
    "permissions": [
     "marketplace.purchase"
    ],
@@ -71,7 +71,7 @@
     },
     {
      "status": "402",
-     "description": "Market error passed through (e.g. purchase_required, not_found)"
+     "description": "Market refusal relayed with its code (e.g. purchase_required, not_found)"
     },
     {
      "status": "403",
@@ -79,7 +79,7 @@
     },
     {
      "status": "404",
-     "description": "Market error passed through (e.g. purchase_required, not_found)"
+     "description": "Market refusal relayed with its code (e.g. purchase_required, not_found)"
     },
     {
      "status": "501",
@@ -87,7 +87,7 @@
     },
     {
      "status": "502",
-     "description": "Market unreachable, 401 or 5xx (market_unavailable, market_response_invalid)"
+     "description": "Market unreachable, 401 or 5xx (market_unavailable, market_response_invalid, or the market's own code)"
     }
    ]
   },

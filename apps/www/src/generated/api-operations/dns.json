@@ -775,6 +775,383 @@
    ]
   },
   {
+   "operation_id": "listPlatformDNSAccounts",
+   "method": "GET",
+   "path": "/v1/dns/platform-accounts",
+   "summary": "List the DNS accounts besides the default one",
+   "summary_zh": "列出其他 DNS 账号（默认账号之外）",
+   "auth": [
+    "bearer"
+   ],
+   "responses": [
+    {
+     "status": "200",
+     "description": "The additional DNS accounts in display order.",
+     "fields": [
+      {
+       "name": "items",
+       "type": "array<PlatformDNSAccount>",
+       "required": true
+      }
+     ]
+    },
+    {
+     "status": "401",
+     "description": "Authentication failed or the session is invalid.",
+     "description_zh": "认证失败或会话已失效。"
+    },
+    {
+     "status": "403",
+     "description": "The authenticated principal is not allowed to perform the action.",
+     "description_zh": "当前身份没有执行该操作的权限。"
+    }
+   ]
+  },
+  {
+   "operation_id": "createPlatformDNSAccount",
+   "method": "POST",
+   "path": "/v1/dns/platform-accounts",
+   "summary": "Add a DNS account (credentials verified with the provider first, then copied into every tenant)",
+   "summary_zh": "新增 DNS 账号（凭据先经服务商校验，随后同步到每个租户）",
+   "auth": [
+    "bearer"
+   ],
+   "params": [
+    {
+     "name": "Idempotency-Key",
+     "in": "header",
+     "type": "string",
+     "required": true
+    }
+   ],
+   "body": {
+    "content_types": [
+     "application/json"
+    ],
+    "required": true,
+    "fields": [
+     {
+      "name": "name",
+      "type": "string",
+      "required": true
+     },
+     {
+      "name": "provider_type",
+      "type": "string",
+      "required": true
+     },
+     {
+      "name": "credentials",
+      "type": "object",
+      "description": "All credential fields of the provider; required on create, omitted on update keeps the stored ones."
+     }
+    ]
+   },
+   "responses": [
+    {
+     "status": "201",
+     "description": "Created DNS account.",
+     "fields": [
+      {
+       "name": "id",
+       "type": "string(uuid)",
+       "required": true
+      },
+      {
+       "name": "display_id",
+       "type": "integer",
+       "required": true,
+       "description": "The original saved account has display ID 0 and an all-zero UUID."
+      },
+      {
+       "name": "name",
+       "type": "string",
+       "required": true
+      },
+      {
+       "name": "provider_type",
+       "type": "string",
+       "required": true
+      },
+      {
+       "name": "identifiers",
+       "type": "object",
+       "required": true,
+       "description": "Non-secret credential fields."
+      },
+      {
+       "name": "secret_saved",
+       "type": "boolean",
+       "required": true
+      },
+      {
+       "name": "is_default",
+       "type": "boolean",
+       "required": true,
+       "description": "Used by newly created CNAME domains when no account is specified. Existing domains retain their account."
+      },
+      {
+       "name": "zones",
+       "type": "integer",
+       "required": true,
+       "description": "Number of CNAME domains using the account."
+      },
+      {
+       "name": "version",
+       "type": "integer",
+       "required": true
+      },
+      {
+       "name": "created_at",
+       "type": "string(date-time)",
+       "required": true
+      },
+      {
+       "name": "updated_at",
+       "type": "string(date-time)",
+       "required": true
+      }
+     ]
+    },
+    {
+     "status": "400",
+     "description": "The request body or parameters are invalid.",
+     "description_zh": "请求体或参数不合法。"
+    },
+    {
+     "status": "401",
+     "description": "Authentication failed or the session is invalid.",
+     "description_zh": "认证失败或会话已失效。"
+    },
+    {
+     "status": "403",
+     "description": "The authenticated principal is not allowed to perform the action.",
+     "description_zh": "当前身份没有执行该操作的权限。"
+    },
+    {
+     "status": "409",
+     "description": "The requested state conflicts with an existing resource or idempotency fact.",
+     "description_zh": "请求的状态与已有资源或幂等记录冲突。"
+    },
+    {
+     "status": "422",
+     "description": "provider_credentials_rejected or provider_credentials_invalid."
+    },
+    {
+     "status": "503",
+     "description": "provider_verification_unavailable or credential_encryption_unavailable."
+    }
+   ]
+  },
+  {
+   "operation_id": "updatePlatformDNSAccount",
+   "method": "PATCH",
+   "path": "/v1/dns/platform-accounts/{id}",
+   "summary": "Edit a DNS account; without credentials the stored ones stay (the provider cannot change)",
+   "summary_zh": "编辑 DNS 账号，或仅提交 is_default=true 将已有账号设为默认，无需重填密钥",
+   "auth": [
+    "bearer"
+   ],
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "type": "string(uuid)",
+     "required": true
+    },
+    {
+     "name": "Idempotency-Key",
+     "in": "header",
+     "type": "string",
+     "required": true
+    },
+    {
+     "name": "If-Match",
+     "in": "header",
+     "type": "string",
+     "required": true
+    }
+   ],
+   "body": {
+    "content_types": [
+     "application/json"
+    ],
+    "required": true
+   },
+   "responses": [
+    {
+     "status": "200",
+     "description": "Updated DNS account."
+    },
+    {
+     "status": "400",
+     "description": "The request body or parameters are invalid.",
+     "description_zh": "请求体或参数不合法。"
+    },
+    {
+     "status": "401",
+     "description": "Authentication failed or the session is invalid.",
+     "description_zh": "认证失败或会话已失效。"
+    },
+    {
+     "status": "403",
+     "description": "The authenticated principal is not allowed to perform the action.",
+     "description_zh": "当前身份没有执行该操作的权限。"
+    },
+    {
+     "status": "404",
+     "description": "The requested resource was not found.",
+     "description_zh": "请求的资源不存在。"
+    },
+    {
+     "status": "409",
+     "description": "The requested state conflicts with an existing resource or idempotency fact.",
+     "description_zh": "请求的状态与已有资源或幂等记录冲突。"
+    },
+    {
+     "status": "422",
+     "description": "provider_credentials_rejected or provider_credentials_invalid."
+    }
+   ]
+  },
+  {
+   "operation_id": "deletePlatformDNSAccount",
+   "method": "DELETE",
+   "path": "/v1/dns/platform-accounts/{id}",
+   "summary": "Delete a DNS account; refused while CNAME domains use it (dns_account_in_use)",
+   "summary_zh": "删除 DNS 账号；仍有 CNAME 域名使用时拒绝（dns_account_in_use）",
+   "auth": [
+    "bearer"
+   ],
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "type": "string(uuid)",
+     "required": true
+    },
+    {
+     "name": "Idempotency-Key",
+     "in": "header",
+     "type": "string",
+     "required": true
+    },
+    {
+     "name": "If-Match",
+     "in": "header",
+     "type": "string",
+     "required": true
+    }
+   ],
+   "responses": [
+    {
+     "status": "204",
+     "description": "Deleted."
+    },
+    {
+     "status": "400",
+     "description": "The request body or parameters are invalid.",
+     "description_zh": "请求体或参数不合法。"
+    },
+    {
+     "status": "401",
+     "description": "Authentication failed or the session is invalid.",
+     "description_zh": "认证失败或会话已失效。"
+    },
+    {
+     "status": "403",
+     "description": "The authenticated principal is not allowed to perform the action.",
+     "description_zh": "当前身份没有执行该操作的权限。"
+    },
+    {
+     "status": "404",
+     "description": "The requested resource was not found.",
+     "description_zh": "请求的资源不存在。"
+    },
+    {
+     "status": "409",
+     "description": "The requested state conflicts with an existing resource or idempotency fact.",
+     "description_zh": "请求的状态与已有资源或幂等记录冲突。"
+    }
+   ]
+  },
+  {
+   "operation_id": "testPlatformDNSAccount",
+   "method": "POST",
+   "path": "/v1/dns/platform-accounts/{id}/connection-test",
+   "summary": "Connection test - verify a DNS account's credentials and its CNAME domains (read-only)",
+   "summary_zh": "连接测试 - 校验 DNS 账号凭据并检查使用它的 CNAME 域名（只读）",
+   "auth": [
+    "bearer"
+   ],
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "type": "string(uuid)",
+     "required": true
+    }
+   ],
+   "body": {
+    "content_types": [
+     "application/json"
+    ],
+    "required": true,
+    "fields": [
+     {
+      "name": "provider_type",
+      "type": "string",
+      "required": true
+     },
+     {
+      "name": "credentials",
+      "type": "object"
+     }
+    ]
+   },
+   "responses": [
+    {
+     "status": "200",
+     "description": "The provider accepted the credentials.",
+     "fields": [
+      {
+       "name": "provider_type",
+       "type": "string",
+       "required": true
+      },
+      {
+       "name": "zones",
+       "type": "array<object>",
+       "required": true
+      }
+     ]
+    },
+    {
+     "status": "400",
+     "description": "The request body or parameters are invalid.",
+     "description_zh": "请求体或参数不合法。"
+    },
+    {
+     "status": "401",
+     "description": "Authentication failed or the session is invalid.",
+     "description_zh": "认证失败或会话已失效。"
+    },
+    {
+     "status": "403",
+     "description": "The authenticated principal is not allowed to perform the action.",
+     "description_zh": "当前身份没有执行该操作的权限。"
+    },
+    {
+     "status": "409",
+     "description": "dns_not_configured (the account is unknown or has no saved credentials)."
+    },
+    {
+     "status": "422",
+     "description": "provider_credentials_rejected or provider_credentials_invalid."
+    }
+   ]
+  },
+  {
    "operation_id": "getPlatformDNSConfig",
    "method": "GET",
    "path": "/v1/dns/platform-config",
@@ -788,6 +1165,11 @@
      "status": "200",
      "description": "Provider, non-secret identifiers, TTL, IP weight, tenant sync summary and the last DNS write failure.",
      "fields": [
+      {
+       "name": "account_id",
+       "type": "string(uuid)",
+       "description": "Selected default account. The all-zero UUID identifies the original saved account."
+      },
       {
        "name": "provider_type",
        "type": "string"
@@ -910,6 +1292,11 @@
      "description": "Saved configuration.",
      "fields": [
       {
+       "name": "account_id",
+       "type": "string(uuid)",
+       "description": "Selected default account. The all-zero UUID identifies the original saved account."
+      },
+      {
        "name": "provider_type",
        "type": "string"
       },
@@ -1016,6 +1403,11 @@
      "status": "200",
      "description": "The configuration read back (provider_type absent, secret_saved false).",
      "fields": [
+      {
+       "name": "account_id",
+       "type": "string(uuid)",
+       "description": "Selected default account. The all-zero UUID identifies the original saved account."
+      },
       {
        "name": "provider_type",
        "type": "string"
@@ -1342,6 +1734,12 @@
       "type": "boolean",
       "description": "Random allocation. New sites without a CNAME domain draw one of the marked domains (any DNS provider); with none marked they use the default CNAME domain. Allocated CNAMEs do not move. Omitted on update keeps the current value; omitted on create is false.",
       "description_zh": "参与随机分配. New sites without a CNAME domain draw one of the marked domains (any DNS provider); with none marked they use the default CNAME domain. Allocated CNAMEs do not move. Omitted on update keeps the current value; omitted on create is false."
+     },
+     {
+      "name": "account_id",
+      "type": "string",
+      "description": "Saved DNS account UUID, including the all-zero UUID for the original account. Omitted on create uses the selected default; omitted on update keeps the account. Account changes preserve the old immutable authority and create a new active tenant copy.",
+      "description_zh": "托管该域名的已保存 DNS 账号 ID，零 UUID 表示原始账号；新增时省略使用所选默认账号，更新时省略保持原账号。更换账号保留历史写入事实。"
      }
     ]
    },
@@ -1382,6 +1780,11 @@
        "required": true,
        "description": "Random allocation (see PlatformDNSZoneInput).",
        "description_zh": "参与随机分配 (see PlatformDNSZoneInput)."
+      },
+      {
+       "name": "account_id",
+       "type": "string(uuid)",
+       "description": "The DNS account hosting the domain; null is the default account."
       },
       {
        "name": "version",
@@ -1472,6 +1875,12 @@
       "type": "boolean",
       "description": "Random allocation. New sites without a CNAME domain draw one of the marked domains (any DNS provider); with none marked they use the default CNAME domain. Allocated CNAMEs do not move. Omitted on update keeps the current value; omitted on create is false.",
       "description_zh": "参与随机分配. New sites without a CNAME domain draw one of the marked domains (any DNS provider); with none marked they use the default CNAME domain. Allocated CNAMEs do not move. Omitted on update keeps the current value; omitted on create is false."
+     },
+     {
+      "name": "account_id",
+      "type": "string",
+      "description": "Saved DNS account UUID, including the all-zero UUID for the original account. Omitted on create uses the selected default; omitted on update keeps the account. Account changes preserve the old immutable authority and create a new active tenant copy.",
+      "description_zh": "托管该域名的已保存 DNS 账号 ID，零 UUID 表示原始账号；新增时省略使用所选默认账号，更新时省略保持原账号。更换账号保留历史写入事实。"
      }
     ]
    },
@@ -1512,6 +1921,11 @@
        "required": true,
        "description": "Random allocation (see PlatformDNSZoneInput).",
        "description_zh": "参与随机分配 (see PlatformDNSZoneInput)."
+      },
+      {
+       "name": "account_id",
+       "type": "string(uuid)",
+       "description": "The DNS account hosting the domain; null is the default account."
       },
       {
        "name": "version",
@@ -1561,8 +1975,8 @@
    "operation_id": "deletePlatformDNSZone",
    "method": "DELETE",
    "path": "/v1/dns/platform-zones/{id}",
-   "summary": "Delete a CNAME domain and its tenant copies; refused while sites use it (dns_zone_in_use)",
-   "summary_zh": "删除 CNAME 域名及其租户副本；仍有网站使用时拒绝（dns_zone_in_use）",
+   "summary": "Retire a CNAME domain; platform administrators may force retirement while retaining historical DNS authority",
+   "summary_zh": "删除 CNAME 域名；管理员可强制删除占用，网站随后重新分配，历史解析事实保留",
    "auth": [
     "bearer"
    ],
@@ -1572,6 +1986,12 @@
      "in": "path",
      "type": "string(uuid)",
      "required": true
+    },
+    {
+     "name": "force",
+     "in": "query",
+     "type": "boolean",
+     "description": "Requires platform scope and dns.manage. Affected sites can regenerate using an available domain. Existing records and immutable receipts are retained."
     },
     {
      "name": "Idempotency-Key",

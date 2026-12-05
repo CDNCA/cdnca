@@ -169,6 +169,15 @@ func (store *Store) Allocate(ctx context.Context, req AllocateRequest) (Allocati
 		if err != nil {
 			return err
 		}
+		var reassign bool
+		if req.Regenerate {
+			if err := tx.QueryRow(ctx, `SELECT site_cname_zone_retired_713($1,$2)`, req.TargetScopeID, req.SiteID).Scan(&reassign); err != nil {
+				return err
+			}
+			if reassign {
+				req.Domain, req.Hostname = "", ""
+			}
+		}
 		// The platform blocklist (#11) also covers CNAME names: a root entry
 		// on the zone or any parent blocks every hostname under it.
 		blockCheck := []string{req.Domain}
@@ -1199,7 +1208,7 @@ func (store *Store) ensurePlatformDNS(ctx context.Context, scopeID uuid.UUID) er
 const usableZone = `SELECT zone.provider_id,zone.id,zone.name,zone.revision
 	FROM dns_zones AS zone
 	JOIN dns_providers AS provider ON provider.scope_id=zone.scope_id AND provider.id=zone.provider_id
-	WHERE zone.scope_id=$1 AND zone.status<>'failed' AND provider.status<>'disabled'`
+	WHERE zone.scope_id=$1 AND zone.status<>'failed' AND NOT zone.allocation_disabled AND provider.status<>'disabled'`
 
 // resolveZoneAuthority picks the zone of a new claim. A domain names its
 // zone. Without one (a site without a package, a stream without a domain) the

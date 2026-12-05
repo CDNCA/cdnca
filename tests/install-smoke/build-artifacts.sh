@@ -6,7 +6,7 @@
 # 产出：
 #   <out>/downloads/                 冒烟发布站 /downloads 树
 #   <out>/keys/release/              测试发布密钥（private.pem 只在本机）
-# 可选环境变量：CDNCA_REMOTE_REF（默认 refs/heads/<当前分支>）、CDNCA_VERSION（默认 1.0.39）、
+# 可选环境变量：CDNCA_REMOTE_REF（默认 refs/heads/<当前分支>）、CDNCA_VERSION（默认 1.0.45）、
 #   CDNCA_G3_MODSECURITY、STD_DIR、CDNCA_NATS_BUILD_DIR、CDNCA_OPENRESTY_ARCHIVE、CDNCA_SKIP=<阶段,...>
 
 set -Eeuo pipefail
@@ -15,7 +15,7 @@ trap 'printf "build-artifacts: 第 %s 行失败：%s\n" "$LINENO" "$BASH_COMMAND
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 OUT=${1:?usage: build-artifacts.sh <out>}
 mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd -P)
-VERSION=${CDNCA_VERSION:-1.0.39}
+VERSION=${CDNCA_VERSION:-1.0.45}
 COMMIT=$(git -C "$ROOT" rev-parse HEAD); TREE=$(git -C "$ROOT" rev-parse 'HEAD^{tree}')
 REMOTE_REF=${CDNCA_REMOTE_REF:-refs/heads/$(git -C "$ROOT" branch --show-current)}
 G3_MODSEC=${CDNCA_G3_MODSECURITY:?set CDNCA_G3_MODSECURITY to the amd64 ModSecurity build directory}

@@ -64,7 +64,7 @@ func (s *Store) CreatePlatformZone(ctx context.Context, actor Actor, request Pla
 				return ErrConflict
 			}
 		}
-		accountID := uuid.Nil
+		accountID := doc.DefaultAccountID
 		if request.AccountID != nil {
 			accountID = *request.AccountID
 		}
@@ -80,6 +80,14 @@ func (s *Store) CreatePlatformZone(ctx context.Context, actor Actor, request Pla
 		zone := platformZoneV{ID: id, DisplayID: doc.NextZoneID, Name: request.Name, Remark: request.Remark,
 			ProviderZoneApex: request.ProviderZoneApex, RandomAllocation: request.RandomAllocation != nil && *request.RandomAllocation,
 			AccountID: accountID, Revision: 1, CreatedAt: now, UpdatedAt: now}
+		for index, retired := range doc.RetiredZones {
+			if retired.Name == request.Name {
+				zone.ID, zone.Revision = retired.ID, retired.Revision+1
+				doc.RetiredZones = append(doc.RetiredZones[:index], doc.RetiredZones[index+1:]...)
+				break
+			}
+		}
+		id = zone.ID
 		doc.Zones = append(doc.Zones, zone)
 		if err := savePlatformDocument(ctx, tx, scopeID, doc); err != nil {
 			return err
@@ -133,8 +141,14 @@ func (s *Store) UpdatePlatformZone(ctx context.Context, actor Actor, request Pla
 			return err
 		}
 		// Allocated hostnames end in the domain name; a used domain keeps its name.
-		if zone.Name != request.Name && inUse[zone.ID] {
-			return ErrPlatformZoneInUse
+		if zone.Name != request.Name {
+			var referenced bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cname_hostname_claims WHERE zone_id=ANY($1))`, copies[zone.ID]).Scan(&referenced); err != nil {
+				return err
+			}
+			if referenced {
+				return ErrPlatformZoneInUse
+			}
 		}
 		accountChanged := request.AccountID != nil && *request.AccountID != zone.AccountID
 		if accountChanged {
@@ -142,7 +156,7 @@ func (s *Store) UpdatePlatformZone(ctx context.Context, actor Actor, request Pla
 				return invalidField("account_id", fielderr.Invalid)
 			}
 			// Allocated CNAME records live in the current account.
-			if inUse[zone.ID] {
+			if inUse[zone.ID] && actor.ScopeKind != "platform" {
 				return ErrPlatformZoneAccountLocked
 			}
 			zone.AccountID = *request.AccountID
@@ -205,30 +219,29 @@ func (s *Store) DeletePlatformZone(ctx context.Context, actor Actor, request Pla
 		if err != nil {
 			return err
 		}
-		if inUse[zone.ID] {
+		if inUse[zone.ID] && !request.Force {
 			return ErrPlatformZoneInUse
 		}
 		if len(providers) > 0 {
-			if _, err := tx.Exec(ctx, `DELETE FROM dns_zones WHERE id = ANY($1)`, copies[zone.ID]); err != nil {
-				if isForeignKeyViolation(err) {
-					return ErrPlatformZoneInUse
-				}
+			if _, err := tx.Exec(ctx, `UPDATE dns_zones SET allocation_disabled=true,is_default=false,random_allocation=false
+				WHERE id=ANY($1) OR (name=$2 AND provider_id=ANY($3))`, copies[zone.ID], zone.Name, providers); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `UPDATE dns_zones SET is_default=true
 				WHERE id IN (SELECT DISTINCT ON (candidate.scope_id) candidate.id FROM dns_zones candidate
-				  WHERE candidate.provider_id = ANY($1) AND NOT EXISTS (
+				  WHERE candidate.provider_id = ANY($1) AND NOT candidate.allocation_disabled AND NOT EXISTS (
 				    SELECT 1 FROM dns_zones current WHERE current.scope_id=candidate.scope_id AND current.is_default)
 				  ORDER BY candidate.scope_id, candidate.created_at, candidate.id)`, providers); err != nil {
 				return err
 			}
 		}
+		doc.RetiredZones = append(doc.RetiredZones, zone)
 		doc.Zones = append(doc.Zones[:index], doc.Zones[index+1:]...)
 		if err := savePlatformDocument(ctx, tx, scopeID, doc); err != nil {
 			return err
 		}
 		if err := s.appendAudit(ctx, tx, actor, actor.ScopeID, request.RequestID, "dns.platform.zone.delete",
-			"dns_platform_zone", zone.ID, map[string]any{"name": zone.Name}); err != nil {
+			"dns_platform_zone", zone.ID, map[string]any{"name": zone.Name, "force": request.Force, "in_use": inUse[zone.ID]}); err != nil {
 			return err
 		}
 		return completeWrite(ctx, tx, actor, "dns.platform.zone.delete", request.IdempotencyKey, zone.ID,

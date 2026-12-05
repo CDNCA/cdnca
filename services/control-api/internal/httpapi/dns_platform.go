@@ -29,22 +29,21 @@ type platformDNSZoneRequest struct {
 	Remark string `json:"remark"`
 	// RandomAllocation 参与随机分配; omitted keeps it.
 	RandomAllocation *bool `json:"random_allocation"`
-	// AccountID is the DNS account hosting the domain: "" = the
-	// default account, omitted (or null) keeps it (the default one on create).
+	// AccountID is the DNS account hosting the domain: "" or omitted (or null)
+	// keeps it (the selected default on create); the zero UUID is the original account.
 	AccountID *string `json:"account_id"`
 }
 
-// accountID reads account_id: nil when omitted, uuid.Nil for "".
+// accountID reads account_id: nil when omitted or empty; an explicit zero UUID selects the original account.
 func (body platformDNSZoneRequest) accountID() (*uuid.UUID, bool) {
 	if body.AccountID == nil {
 		return nil, true
 	}
 	if *body.AccountID == "" {
-		id := uuid.Nil
-		return &id, true
+		return nil, true
 	}
 	id, err := uuid.Parse(*body.AccountID)
-	if err != nil || id == uuid.Nil {
+	if err != nil {
 		return nil, false
 	}
 	return &id, true
@@ -312,6 +311,13 @@ func (s *Server) handleDeletePlatformDNSZone(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
+	values := r.URL.Query()
+	if len(values) > 1 || len(values["force"]) > 1 || (len(values) == 1 && len(values["force"]) == 0) ||
+		(values.Get("force") != "" && values.Get("force") != "true" && values.Get("force") != "false") {
+		s.writeAPIError(w, r, http.StatusBadRequest, "validation_error", "force must be true or false")
+		return
+	}
+	request.Force = values.Get("force") == "true"
 	if err := s.dnsacme.DeletePlatformZone(r.Context(), dnsActor(principal), request); err != nil {
 		s.writeError(w, r, err)
 		return

@@ -33,9 +33,12 @@ type platformDocument struct {
 	SyncedAt          *time.Time      `json:"synced_at,omitempty"`
 	NextZoneID        int64           `json:"next_zone_id,omitempty"`
 	Zones             []platformZoneV `json:"zones,omitempty"`
-	// Accounts are the DNS accounts besides the default one (the fields above).
-	Accounts      []platformAccountV `json:"accounts,omitempty"`
-	NextAccountID int64              `json:"next_account_id,omitempty"`
+	RetiredZones      []platformZoneV `json:"retired_zones,omitempty"`
+	// Accounts are the DNS accounts besides the original one (the fields above).
+	Accounts         []platformAccountV `json:"accounts,omitempty"`
+	NextAccountID    int64              `json:"next_account_id,omitempty"`
+	DefaultAccountID uuid.UUID          `json:"default_account_id,omitempty"`
+	AccountName      string             `json:"account_name,omitempty"`
 }
 
 type platformZoneV struct {
@@ -49,11 +52,11 @@ type platformZoneV struct {
 	// RandomAllocation: new CNAMEs without a domain draw one of the marked
 	// zones (fix-cnamerand, copied to dns_zones.random_allocation, 549).
 	RandomAllocation bool `json:"random_allocation,omitempty"`
-	// AccountID is the DNS account hosting the domain; uuid.Nil = the default one.
+	// AccountID is the DNS account hosting the domain; uuid.Nil = the original one.
 	AccountID uuid.UUID `json:"account_id,omitempty"`
 	Revision  int64     `json:"revision"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func (doc *platformDocument) normalize() {
@@ -133,6 +136,16 @@ func (s *Store) PlatformConfig(ctx context.Context) (PlatformConfig, error) {
 		TTL: doc.TTL, IPWeight: doc.IPWeight, WeightSupported: PlatformWeightSupported(doc.ProviderType),
 		Revision: doc.Revision, UpdatedAt: doc.UpdatedAt,
 		Sync: PlatformSync{Error: doc.SyncError, At: doc.SyncedAt},
+	}
+	result.AccountID = doc.DefaultAccountID
+	if doc.DefaultAccountID != uuid.Nil {
+		result.ProviderType, result.Identifiers, result.SecretSaved = "", map[string]string{}, false
+		for _, account := range doc.Accounts {
+			if account.ID == doc.DefaultAccountID && len(account.Ciphertext) > 0 {
+				result.ProviderType, result.Identifiers, result.SecretSaved = account.ProviderType, account.Identifiers, true
+			}
+		}
+		result.WeightSupported = PlatformWeightSupported(result.ProviderType)
 	}
 	tenants, err := s.PlatformTenants(ctx)
 	if err != nil {
@@ -221,17 +234,43 @@ func (s *Store) SavePlatformConfig(ctx context.Context, actor Actor, request Sav
 		if doc.Revision != request.ExpectedRevision {
 			return ErrRevisionConflict
 		}
-		if credentials == nil && (doc.ProviderType == "" || doc.ProviderType != request.ProviderType) {
+		selected, configured := doc.source(doc.DefaultAccountID)
+		if credentials == nil && (!configured || selected.ProviderType != request.ProviderType) {
 			return ErrInvalidInput
 		}
 		// The record TTL is shared by every DNS account (dns_legacy_settings).
-		if request.TTL < doc.minTTL(request.ProviderType) {
+		if request.TTL < max(doc.minTTL(doc.ProviderType), PlatformMinTTLFor(request.ProviderType)) {
 			return invalidField("ttl", fielderr.OutOfRange)
 		}
 		if credentials != nil {
-			doc.ProviderType, doc.Identifiers = request.ProviderType, credentials.identifiers
-			doc.BindingID, doc.KeyID, doc.Ciphertext = credentials.bindingID, credentials.keyID, credentials.ciphertext
-			doc.CredentialVersion++
+			if configured && selected.ProviderType != request.ProviderType {
+				id, err := uuid.NewV7()
+				if err != nil {
+					return err
+				}
+				doc.NextAccountID++
+				now := time.Now().UTC()
+				doc.Accounts = append(doc.Accounts, platformAccountV{ID: id, DisplayID: doc.NextAccountID,
+					Name: fmt.Sprintf("DNS %d", doc.NextAccountID), ProviderType: request.ProviderType,
+					Identifiers: credentials.identifiers, BindingID: credentials.bindingID, KeyID: credentials.keyID,
+					Ciphertext: credentials.ciphertext, Revision: 1, CreatedAt: now, UpdatedAt: now})
+				doc.DefaultAccountID = id
+			} else if doc.DefaultAccountID == uuid.Nil {
+				doc.ProviderType, doc.Identifiers = request.ProviderType, credentials.identifiers
+				doc.BindingID, doc.KeyID, doc.Ciphertext = credentials.bindingID, credentials.keyID, credentials.ciphertext
+				doc.CredentialVersion++
+			} else {
+				for index := range doc.Accounts {
+					account := &doc.Accounts[index]
+					if account.ID != doc.DefaultAccountID {
+						continue
+					}
+					account.ProviderType, account.Identifiers = request.ProviderType, credentials.identifiers
+					account.BindingID, account.KeyID, account.Ciphertext = credentials.bindingID, credentials.keyID, credentials.ciphertext
+					account.Revision++
+					account.UpdatedAt = time.Now().UTC()
+				}
+			}
 		}
 		now := time.Now().UTC()
 		doc.TTL, doc.IPWeight, doc.Revision, doc.UpdatedAt = request.TTL, request.IPWeight, doc.Revision+1, &now
@@ -265,6 +304,30 @@ func (s *Store) DisconnectPlatformConfig(ctx context.Context, actor Actor, reque
 		}
 		if doc.Revision != request.ExpectedRevision {
 			return ErrRevisionConflict
+		}
+		if doc.DefaultAccountID != uuid.Nil {
+			for index := range doc.Accounts {
+				account := &doc.Accounts[index]
+				if account.ID != doc.DefaultAccountID {
+					continue
+				}
+				previous := account.ProviderType
+				now := time.Now().UTC()
+				account.Ciphertext, account.KeyID, account.BindingID = nil, "", uuid.Nil
+				account.Revision++
+				account.UpdatedAt = now
+				doc.Revision, doc.UpdatedAt = doc.Revision+1, &now
+				if err := savePlatformDocument(ctx, tx, scopeID, doc); err != nil {
+					return err
+				}
+				if err := s.appendAudit(ctx, tx, actor, actor.ScopeID, request.RequestID, "dns.platform.config.disconnect",
+					"dns_platform_account", account.ID, map[string]any{"provider_type": previous, "version": doc.Revision}); err != nil {
+					return err
+				}
+				return completeWrite(ctx, tx, actor, "dns.platform.disconnect", request.IdempotencyKey, account.ID,
+					map[string]int64{"version": doc.Revision})
+			}
+			return ErrNotFound
 		}
 		previous := doc.ProviderType
 		if previous != "" || len(doc.Ciphertext) > 0 {

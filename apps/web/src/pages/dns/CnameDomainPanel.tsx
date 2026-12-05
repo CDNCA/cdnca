@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Button, Dropdown, Form, Grid, Input, Modal, Select, Switch } from 'antd'
+import { Button, Checkbox, Dropdown, Form, Grid, Input, Modal, Select, Switch } from 'antd'
 import { useFeedbackMessage, useFeedback, FeedbackWhen, InlineNotice, Pagination, Table } from '@cdnca/ui'
 import type { InputRef, TableColumnsType } from 'antd'
 import { Ellipsis, Plus, Search, Trash2 } from 'lucide-react'
@@ -52,12 +52,14 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
   const configQuery = useQuery({ queryKey: ['dns-platform-config', ...owner], queryFn: () => dnsPlatformApi.config(accessToken), retry: false })
   const accountsQuery = useQuery({ queryKey: platformDNSAccountsKey(owner), queryFn: () => dnsPlatformApi.accounts(accessToken), retry: false })
   const defaultProvider = configQuery.data?.provider_type
+  const legacyAccountID = '00000000-0000-0000-0000-000000000000'
   const accountOptions = [
     { value: '', label: defaultProvider ? t('zone.accountDefault', { provider: t(`providers.${defaultProvider}`, { defaultValue: defaultProvider }) })
       : t('zone.accountDefaultUnset') },
     ...(accountsQuery.data ?? []).map((account) => ({ value: account.id, label: `${account.name}（${t(`providers.${account.provider_type}`, { defaultValue: account.provider_type })}）` })),
   ]
-  const accountLabel = (id: string | null) => accountOptions.find((option) => option.value === (id ?? ''))?.label ?? id ?? ''
+  const accountLabel = (id: string | null) => accountOptions.find((option) => option.value === (id ?? legacyAccountID))?.label
+    ?? (id === null && !configQuery.data?.account_id ? accountOptions[0].label : id ?? '—')
   const zonesQuery = useQuery({
     queryKey: [...prefix, page, limit, search], placeholderData: keepPreviousData, retry: false,
     queryFn: () => dnsPlatformApi.zones(accessToken, { page, limit, search }),
@@ -77,7 +79,7 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
     mutationFn: (sentFrom: Editor | null) => {
       saveKey.current ??= newKey(sentFrom?.mode ?? 'create')
       const input = { name: form.name.trim().toLowerCase().replace(/\.$/, ''), remark: form.remark.trim(), random_allocation: form.random,
-        account_id: form.account }
+        account_id: form.account || configQuery.data?.account_id || legacyAccountID }
       return sentFrom?.mode === 'edit'
         ? dnsPlatformApi.updateZone(accessToken, sentFrom.zone, input, saveKey.current)
         : dnsPlatformApi.createZone(accessToken, input, saveKey.current)
@@ -114,7 +116,7 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
   const randomMutation = useMutation({
     mutationFn: ({ zone, random }: { zone: PlatformDNSZone; random: boolean }) =>
       dnsPlatformApi.updateZone(accessToken, zone, { name: zone.name, remark: zone.remark, random_allocation: random,
-        account_id: zone.account_id ?? '' }, newKey('random')),
+        account_id: zone.account_id ?? legacyAccountID }, newKey('random')),
     onSuccess: async () => {
       messageApi.success(t('zone.randomSaved'))
       await refresh()
@@ -124,11 +126,11 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
       await refresh()
     },
   })
-  const deleteZones = async (zones: PlatformDNSZone[]) => {
+  const deleteZones = async (zones: PlatformDNSZone[], force: boolean) => {
     const failures: string[] = []
     for (const zone of zones) {
       try {
-        await dnsPlatformApi.deleteZone(accessToken, zone, newKey('delete'))
+        await dnsPlatformApi.deleteZone(accessToken, zone, newKey('delete'), force)
       } catch (cause) {
         failures.push(`${zone.name}：${failure(t('errors.deleteFailed'), cause)}`)
       }
@@ -148,18 +150,23 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
       return
     }
     setSelectNotice(false)
+    let force = false
     void modal.confirm({
       title: t('actions.delete'), okText: t('actions.ok'), cancelText: t('actions.cancel'), okButtonProps: { danger: true },
-      content: zones.length === 1 ? t('messages.deleteOneConfirm', { name: zones[0].name })
-        : <>{t('messages.deleteConfirm', { count: zones.length })}<ul className="dns-zone-delete-list">
-          {zones.map((zone) => <li key={zone.id}>{zone.name}</li>)}</ul></>,
-      onOk: () => deleteZones(zones),
+      content: <>
+        {zones.length === 1 ? t('messages.deleteOneConfirm', { name: zones[0].name })
+          : <>{t('messages.deleteConfirm', { count: zones.length })}<ul className="dns-zone-delete-list">
+            {zones.map((zone) => <li key={zone.id}>{zone.name}</li>)}</ul></>}
+        <p><Checkbox onChange={(event) => { force = event.target.checked }}>{t('messages.forceDelete')}</Checkbox></p>
+        {t('messages.forceDeleteEffect')}
+      </>,
+      onOk: () => deleteZones(zones, force),
     })
   }
   const open = (next: Editor) => {
     saveKey.current = null
     setFieldErrors({})
-    setForm(next.mode === 'edit' ? { name: next.zone.name, remark: next.zone.remark, random: next.zone.random_allocation, account: next.zone.account_id ?? '' }
+    setForm(next.mode === 'edit' ? { name: next.zone.name, remark: next.zone.remark, random: next.zone.random_allocation, account: next.zone.account_id ?? legacyAccountID }
       : { name: '', remark: '', random: false, account: '' })
     setEditor(next)
   }

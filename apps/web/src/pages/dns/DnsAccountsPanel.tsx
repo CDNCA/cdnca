@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Button, Form, Input, Modal, Select } from 'antd'
+import { Badge, Button, Form, Input, Modal, Select } from 'antd'
 import { useFeedbackMessage, useFeedback, FeedbackWhen, Table } from '@cdnca/ui'
 import type { TableColumnsType } from 'antd'
 import { Plus } from 'lucide-react'
@@ -32,8 +32,7 @@ function draftFrom(account: PlatformDNSAccount | null): Draft {
   }
 }
 
-// 节点管理 > DNS配置 › 其他 DNS 账号: DNS accounts besides the default one
-// (the form above); each CNAME domain picks the account hosting it.
+// 节点管理 > DNS配置 › DNS 账号: each CNAME domain keeps its hosting account.
 export default function DnsAccountsPanel({ accessToken, owner, canManage }: { accessToken: string; owner: string[]; canManage: boolean }) {
   const { t } = useTranslation('dnsConfig')
   const queryClient = useQueryClient()
@@ -57,6 +56,7 @@ export default function DnsAccountsPanel({ accessToken, owner, canManage }: { ac
   }
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: key })
+    await queryClient.invalidateQueries({ queryKey: ['dns-platform-config', ...owner] })
     await queryClient.invalidateQueries({ queryKey: ['dns-platform-zones', ...owner] })
   }
   const edit = (patch: Partial<Draft>) => {
@@ -141,24 +141,44 @@ export default function DnsAccountsPanel({ accessToken, owner, canManage }: { ac
       await refresh()
     },
   })
+  const defaultMutation = useMutation({
+    mutationFn: (target: PlatformDNSAccount) => dnsPlatformApi.setDefaultAccount(accessToken, target, newKey('default')),
+    onSuccess: async () => {
+      messageApi.success(t('accounts.defaultSaved'))
+      await refresh()
+    },
+    onError: async (cause) => {
+      feedback.error(failure(t('errors.saveFailed'), cause))
+      await refresh()
+    },
+  })
   const confirmDelete = (target: PlatformDNSAccount) => void modal.confirm({
     title: t('actions.delete'), content: t('accounts.deleteConfirm', { name: target.name }), okText: t('actions.ok'),
     cancelText: t('actions.cancel'), okButtonProps: { danger: true }, onOk: () => deleteMutation.mutateAsync(target),
   })
   const columns: TableColumnsType<PlatformDNSAccount> = [
-    { title: t('accounts.id'), dataIndex: 'display_id', width: 80 },
-    { title: t('accounts.name'), dataIndex: 'name', width: 220 },
-    { title: t('accounts.provider'), dataIndex: 'provider_type', render: (value: string) => t(`providers.${value}`, { defaultValue: value }) },
-    { title: t('accounts.zones'), dataIndex: 'zones', width: 160, align: 'center' },
+    { title: t('accounts.id'), key: 'display_id', width: 80, render: (_, row) => row.display_id },
+    { title: t('accounts.name'), key: 'name', width: 220,
+      render: (_, row) => <span>{row.name === row.provider_type ? t(`providers.${row.provider_type}`, { defaultValue: row.name }) : row.name}
+        {row.is_default ? <> <Badge color="blue" text={t('accounts.defaultBadge')} /></> : null}</span> },
+    { title: t('accounts.provider'), key: 'provider_type',
+      render: (_, row) => t(`providers.${row.provider_type}`, { defaultValue: row.provider_type }) },
+    { title: t('accounts.zones'), key: 'zones', width: 160, align: 'center',
+      render: (_, row) => row.zones },
     {
-      title: t('accounts.actions'), key: 'actions', width: 240, align: 'center', render: (_, row) => <span className="dns-zone-actions">
-        <Button type="link" size="small" disabled={!canManage} aria-label={t('accounts.editRow', { name: row.name })}
-          onClick={() => open(row)}>{t('actions.edit')}</Button>
-        <Button type="link" size="small" disabled={!canManage || testMutation.isPending} aria-label={t('accounts.testRow', { name: row.name })}
-          onClick={() => testMutation.mutate(row)}>{t('actions.test')}</Button>
-        <Button type="link" size="small" danger disabled={!canManage} aria-label={t('accounts.deleteRow', { name: row.name })}
-          onClick={() => confirmDelete(row)}>{t('actions.delete')}</Button>
-      </span>,
+      title: t('accounts.actions'), key: 'actions', width: 320, align: 'center', render: (_, row) => {
+        return <span className="dns-zone-actions">
+          {!row.is_default ? <Button type="link" size="small" disabled={!canManage || !row.secret_saved || defaultMutation.isPending}
+            aria-label={t('accounts.setDefaultRow', { name: row.name })} loading={defaultMutation.isPending && defaultMutation.variables?.id === row.id}
+            onClick={() => defaultMutation.mutate(row)}>{t('accounts.setDefault')}</Button> : null}
+          <Button type="link" size="small" disabled={!canManage} aria-label={t('accounts.editRow', { name: row.name })}
+            onClick={() => open(row)}>{t('actions.edit')}</Button>
+          <Button type="link" size="small" disabled={!canManage || testMutation.isPending} aria-label={t('accounts.testRow', { name: row.name })}
+            onClick={() => testMutation.mutate(row)}>{t('actions.test')}</Button>
+          <Button type="link" size="small" danger disabled={!canManage || row.is_default} aria-label={t('accounts.deleteRow', { name: row.name })}
+            onClick={() => confirmDelete(row)}>{t('actions.delete')}</Button>
+        </span>
+      },
     },
   ]
   const enter = (label: string) => t('placeholders.enter', { label })
@@ -169,11 +189,12 @@ export default function DnsAccountsPanel({ accessToken, owner, canManage }: { ac
       <h2 id="dns-accounts-title">{t('accounts.title')}</h2>
       <Button icon={<Plus size={14} />} disabled={!canManage} onClick={() => open(null)}>{t('accounts.add')}</Button>
     </div>
-    <p className="dns-field-note">{t('accounts.hint')}</p>
     {accountsQuery.isError ? <FeedbackWhen title={t('accounts.loadFailed')}
       action={<Button size="small" onClick={() => void accountsQuery.refetch()}>{t('actions.retry')}</Button>} /> : null}
-    <Table<PlatformDNSAccount> rowKey="id" size="middle" columns={columns} dataSource={accountsQuery.isError ? [] : accountsQuery.data ?? []}
-      loading={accountsQuery.isFetching} pagination={false} scroll={{ x: 'max-content' }} locale={{ emptyText: t('accounts.empty') }} />
+    <Table<PlatformDNSAccount> rowKey="id" size="middle" columns={columns}
+      dataSource={accountsQuery.isError ? [] : accountsQuery.data ?? []}
+      loading={accountsQuery.isFetching} pagination={false} scroll={{ x: 'max-content' }}
+      locale={{ emptyText: t('accounts.empty') }} />
     <Modal open={editor !== null} title={account ? t('accounts.editTitle') : t('accounts.addTitle')} width={560} destroyOnHidden
       onCancel={() => setEditor(null)} footer={[
         <Button key="test" loading={testMutation.isPending} onClick={() => {

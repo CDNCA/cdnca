@@ -11,6 +11,7 @@ export interface PlatformDNSError {
 }
 
 export interface PlatformDNSConfig {
+  account_id?: string
   provider_type?: string
   identifiers: Record<string, string>
   secret_saved: boolean
@@ -74,6 +75,7 @@ export interface PlatformDNSAccount {
   provider_type: string
   identifiers: Record<string, string>
   secret_saved: boolean
+  is_default?: boolean
   // Number of CNAME domains using the account.
   zones: number
   version: number
@@ -157,8 +159,8 @@ export const dnsPlatformApi = {
       method: 'PATCH', headers: writeHeaders(idempotencyKey, zone.version), body: JSON.stringify(input),
     })
   },
-  deleteZone(accessToken: string, zone: PlatformDNSZone, idempotencyKey: string): Promise<void> {
-    return request(accessToken, `/v1/dns/platform-zones/${encodeURIComponent(zone.id)}`, {
+  deleteZone(accessToken: string, zone: PlatformDNSZone, idempotencyKey: string, force = false): Promise<void> {
+    return request(accessToken, `/v1/dns/platform-zones/${encodeURIComponent(zone.id)}${force ? '?force=true' : ''}`, {
       method: 'DELETE', headers: writeHeaders(idempotencyKey, zone.version),
     })
   },
@@ -167,6 +169,11 @@ export const dnsPlatformApi = {
   },
   createAccount(accessToken: string, input: PlatformDNSAccountInput, idempotencyKey: string): Promise<PlatformDNSAccount> {
     return request(accessToken, '/v1/dns/platform-accounts', { method: 'POST', headers: writeHeaders(idempotencyKey), body: JSON.stringify(input) })
+  },
+  setDefaultAccount(accessToken: string, account: PlatformDNSAccount, idempotencyKey: string): Promise<PlatformDNSConfig> {
+    return request(accessToken, `/v1/dns/platform-accounts/${encodeURIComponent(account.id)}`, {
+      method: 'PATCH', headers: writeHeaders(idempotencyKey, account.version), body: JSON.stringify({ is_default: true }),
+    })
   },
   updateAccount(accessToken: string, account: PlatformDNSAccount, input: PlatformDNSAccountInput, idempotencyKey: string): Promise<PlatformDNSAccount> {
     return request(accessToken, `/v1/dns/platform-accounts/${encodeURIComponent(account.id)}`, {

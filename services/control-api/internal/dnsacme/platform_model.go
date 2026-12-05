@@ -67,7 +67,8 @@ var weightProviders = map[string]bool{"dnspod_cn": true}
 func PlatformWeightSupported(providerType string) bool { return weightProviders[providerType] }
 
 type PlatformConfig struct {
-	ProviderType string `json:"provider_type,omitempty"`
+	AccountID    uuid.UUID `json:"account_id"`
+	ProviderType string    `json:"provider_type,omitempty"`
 	// Identifiers are the non-secret credential fields (ID, Huawei region and
 	// project); secrets are never returned.
 	Identifiers     map[string]string `json:"identifiers"`
@@ -151,8 +152,8 @@ type PlatformZone struct {
 	// AccountID is the DNS account hosting the domain; null = the default one.
 	AccountID *uuid.UUID `json:"account_id"`
 	Revision  int64      `json:"version"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }
 
 type PlatformZonePage struct {
@@ -173,11 +174,12 @@ type PlatformZoneRequest struct {
 	// RandomAllocation: nil keeps the current mark (false on create).
 	RandomAllocation *bool
 	// AccountID: nil keeps the current DNS account (the default one on
-	// create); uuid.Nil names the default account.
-	AccountID *uuid.UUID
+	// create); uuid.Nil names the original account.
+	AccountID        *uuid.UUID
 	ExpectedRevision int64
 	IdempotencyKey   string
 	RequestID        string
+	Force            bool
 	// ProviderZoneApex is set by the service from the provider's domain list.
 	ProviderZoneApex string
 }

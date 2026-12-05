@@ -785,6 +785,7 @@ describe('ControlUpgradesPage', () => {
     const row = (await screen.findByText('Node 1')).closest('tr')!
     expect(await within(row).findByText('升级已暂停')).toBeInTheDocument()
     expect(within(row).getByText('节点未回报升级结果')).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: '升级' })).toBeEnabled()
     const cancel = within(row).getByRole('button', { name: '取消' })
     await waitFor(() => expect(cancel).toBeEnabled())
     await user.click(cancel)

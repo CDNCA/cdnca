@@ -4,8 +4,8 @@
   "api/openapi/v1/sites.yaml",
   "api/openapi/v1/dns-acme.yaml"
  ],
- "total": 725,
- "api_key_count": 159,
+ "total": 742,
+ "api_key_count": 161,
  "groups": [
   {
    "id": "-health-live",
@@ -1416,6 +1416,89 @@
      "api_key": false,
      "source": "api/openapi/v1/control.yaml",
      "operation_id": "regenerateCNAMELabelSites"
+    }
+   ]
+  },
+  {
+   "id": "admin-content-blocks",
+   "prefix": "/v1/admin/content-blocks",
+   "count": 5,
+   "api_key_count": 0,
+   "operations": [
+    {
+     "method": "GET",
+     "path": "/v1/admin/content-blocks",
+     "summary": "List every content block (platform, security_policies.read)",
+     "summary_zh": "列出全部内容封禁（平台，security_policies.read）",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "tags": [
+      "Content blocks"
+     ],
+     "source": "api/control-content-blocks.openapi.yaml",
+     "operation_id": "adminListContentBlocks"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/admin/content-blocks",
+     "summary": "Block a URL platform-wide or a URL or path of any website (platform, security_policies.manage)",
+     "summary_zh": "新增内容封禁（平台，可全局，security_policies.manage）",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "tags": [
+      "Content blocks"
+     ],
+     "source": "api/control-content-blocks.openapi.yaml",
+     "operation_id": "adminCreateContentBlock"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/admin/content-blocks/import",
+     "summary": "Import up to 5000 content blocks (platform, security_policies.manage)",
+     "summary_zh": "批量导入内容封禁（平台，security_policies.manage）",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "tags": [
+      "Content blocks"
+     ],
+     "source": "api/control-content-blocks.openapi.yaml",
+     "operation_id": "adminImportContentBlocks"
+    },
+    {
+     "method": "DELETE",
+     "path": "/v1/admin/content-blocks/{id}",
+     "summary": "Delete a content block (platform, security_policies.manage)",
+     "summary_zh": "删除内容封禁（平台，security_policies.manage）",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "tags": [
+      "Content blocks"
+     ],
+     "source": "api/control-content-blocks.openapi.yaml",
+     "operation_id": "adminDeleteContentBlock"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/admin/content-blocks/{id}/lift",
+     "summary": "Lift an active content block (platform, security_policies.manage)",
+     "summary_zh": "解封内容封禁（平台，security_policies.manage）",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "tags": [
+      "Content blocks"
+     ],
+     "source": "api/control-content-blocks.openapi.yaml",
+     "operation_id": "adminLiftContentBlock"
     }
    ]
   },
@@ -4725,6 +4808,89 @@
    ]
   },
   {
+   "id": "content-blocks",
+   "prefix": "/v1/content-blocks",
+   "count": 5,
+   "api_key_count": 0,
+   "operations": [
+    {
+     "method": "GET",
+     "path": "/v1/content-blocks",
+     "summary": "List the content blocks of the tenant's websites (security_policies.read)",
+     "summary_zh": "列出本账号网站的内容封禁（security_policies.read）",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "tags": [
+      "Content blocks"
+     ],
+     "source": "api/control-content-blocks.openapi.yaml",
+     "operation_id": "listContentBlocks"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/content-blocks",
+     "summary": "Block a URL or path of one of the tenant's websites (security_policies.manage)",
+     "summary_zh": "新增内容封禁（security_policies.manage）",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "tags": [
+      "Content blocks"
+     ],
+     "source": "api/control-content-blocks.openapi.yaml",
+     "operation_id": "createContentBlock"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/content-blocks/import",
+     "summary": "Import up to 5000 content blocks (security_policies.manage)",
+     "summary_zh": "批量导入内容封禁（security_policies.manage）",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "tags": [
+      "Content blocks"
+     ],
+     "source": "api/control-content-blocks.openapi.yaml",
+     "operation_id": "importContentBlocks"
+    },
+    {
+     "method": "DELETE",
+     "path": "/v1/content-blocks/{id}",
+     "summary": "Delete a content block (security_policies.manage)",
+     "summary_zh": "删除内容封禁（security_policies.manage）",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "tags": [
+      "Content blocks"
+     ],
+     "source": "api/control-content-blocks.openapi.yaml",
+     "operation_id": "deleteContentBlock"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/content-blocks/{id}/lift",
+     "summary": "Lift an active content block, keeping it for the record (security_policies.manage)",
+     "summary_zh": "解封内容封禁（security_policies.manage）",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "tags": [
+      "Content blocks"
+     ],
+     "source": "api/control-content-blocks.openapi.yaml",
+     "operation_id": "liftContentBlock"
+    }
+   ]
+  },
+  {
    "id": "custom-rbac",
    "prefix": "/v1/custom-rbac",
    "count": 10,
@@ -4908,7 +5074,7 @@
   {
    "id": "dns",
    "prefix": "/v1/dns",
-   "count": 32,
+   "count": 37,
    "api_key_count": 7,
    "operations": [
     {
@@ -5001,6 +5167,66 @@
      "api_key": true,
      "source": "api/control-dns-hub.openapi.yaml",
      "operation_id": "batchTenantDNSHubRecords"
+    },
+    {
+     "method": "GET",
+     "path": "/v1/dns/platform-accounts",
+     "summary": "List the DNS accounts besides the default one",
+     "summary_zh": "列出其他 DNS 账号（默认账号之外）",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "source": "api/openapi/v1/control.yaml",
+     "operation_id": "listPlatformDNSAccounts"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/dns/platform-accounts",
+     "summary": "Add a DNS account (credentials verified with the provider first, then copied into every tenant)",
+     "summary_zh": "新增 DNS 账号（凭据先经服务商校验，随后同步到每个租户）",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "source": "api/openapi/v1/control.yaml",
+     "operation_id": "createPlatformDNSAccount"
+    },
+    {
+     "method": "PATCH",
+     "path": "/v1/dns/platform-accounts/{id}",
+     "summary": "Edit a DNS account; without credentials the stored ones stay (the provider cannot change)",
+     "summary_zh": "编辑 DNS 账号，或仅提交 is_default=true 将已有账号设为默认，无需重填密钥",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "source": "api/openapi/v1/control.yaml",
+     "operation_id": "updatePlatformDNSAccount"
+    },
+    {
+     "method": "DELETE",
+     "path": "/v1/dns/platform-accounts/{id}",
+     "summary": "Delete a DNS account; refused while CNAME domains use it (dns_account_in_use)",
+     "summary_zh": "删除 DNS 账号；仍有 CNAME 域名使用时拒绝（dns_account_in_use）",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "source": "api/openapi/v1/control.yaml",
+     "operation_id": "deletePlatformDNSAccount"
+    },
+    {
+     "method": "POST",
+     "path": "/v1/dns/platform-accounts/{id}/connection-test",
+     "summary": "Connection test - verify a DNS account's credentials and its CNAME domains (read-only)",
+     "summary_zh": "连接测试 - 校验 DNS 账号凭据并检查使用它的 CNAME 域名（只读）",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "source": "api/openapi/v1/control.yaml",
+     "operation_id": "testPlatformDNSAccount"
     },
     {
      "method": "GET",
@@ -5101,8 +5327,8 @@
     {
      "method": "DELETE",
      "path": "/v1/dns/platform-zones/{id}",
-     "summary": "Delete a CNAME domain and its tenant copies; refused while sites use it (dns_zone_in_use)",
-     "summary_zh": "删除 CNAME 域名及其租户副本；仍有网站使用时拒绝（dns_zone_in_use）",
+     "summary": "Retire a CNAME domain; platform administrators may force retirement while retaining historical DNS authority",
+     "summary_zh": "删除 CNAME 域名；管理员可强制删除占用，网站随后重新分配，历史解析事实保留",
      "auth": [
       "bearer"
      ],
@@ -6461,8 +6687,8 @@
   {
    "id": "node-line-groups",
    "prefix": "/v1/node-line-groups",
-   "count": 14,
-   "api_key_count": 3,
+   "count": 16,
+   "api_key_count": 5,
    "operations": [
     {
      "method": "GET",
@@ -6548,6 +6774,32 @@
      "api_key": true,
      "source": "api/control-node-scheduling.openapi.yaml",
      "operation_id": "getNodeLineGroupLatencyMatrix"
+    },
+    {
+     "method": "GET",
+     "path": "/v1/node-line-groups/{id}/peer-cache",
+     "summary": "Read the node peer cache configuration of a line group",
+     "summary_zh": "查询线路组节点共享缓存配置",
+     "auth": [
+      "apiKey",
+      "bearer"
+     ],
+     "api_key": true,
+     "source": "api/control-node-scheduling.openapi.yaml",
+     "operation_id": "getNodeLineGroupPeerCache"
+    },
+    {
+     "method": "PUT",
+     "path": "/v1/node-line-groups/{id}/peer-cache",
+     "summary": "Configure node peer cache of a line group",
+     "summary_zh": "配置线路组节点共享缓存",
+     "auth": [
+      "apiKey",
+      "bearer"
+     ],
+     "api_key": true,
+     "source": "api/control-node-scheduling.openapi.yaml",
+     "operation_id": "putNodeLineGroupPeerCache"
     },
     {
      "method": "POST",

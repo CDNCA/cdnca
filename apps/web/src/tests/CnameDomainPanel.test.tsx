@@ -69,7 +69,7 @@ function mockAPI(state: { zones: ReturnType<typeof zone>[]; accounts?: Account[]
       return json(target)
     }
     if (target && method === 'DELETE') {
-      if (target.in_use) return json({ error: { code: 'dns_zone_in_use', message: 'in use' } }, 409)
+      if (target.in_use && url.searchParams.get('force') !== 'true') return json({ error: { code: 'dns_zone_in_use', message: 'in use' } }, 409)
       state.zones = state.zones.filter((item) => item !== target)
       return json(null, 204)
     }
@@ -168,7 +168,7 @@ describe('节点管理 DNS配置 CNAME域名 tab', () => {
     await user.click(within(dialog).getByRole('button', { name: /确\s*定/ }))
     expect(await screen.findByText('cdn2.example.com', undefined, { timeout: 5000 })).toBeInTheDocument()
     const create = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')!
-    expect(JSON.parse(String(create[1]!.body))).toEqual({ name: 'cdn2.example.com', remark: '备用', random_allocation: false, account_id: '' })
+    expect(JSON.parse(String(create[1]!.body))).toEqual({ name: 'cdn2.example.com', remark: '备用', random_allocation: false, account_id: '00000000-0000-0000-0000-000000000000' })
     const row = screen.getByText('cdn2.example.com').closest('tr')!
     await user.click(within(row).getByText('编辑'))
     dialog = await findDialog('编辑域名')
@@ -261,7 +261,7 @@ describe('节点管理 DNS配置 CNAME域名 tab', () => {
     await user.click(switchA)
     await waitFor(() => expect(state.zones[0].random_allocation).toBe(true))
     const patch = fetchMock.mock.calls.find(([, init]) => init?.method === 'PATCH')!
-    expect(JSON.parse(String(patch[1]!.body))).toEqual({ name: 'a.example.com', remark: '', random_allocation: true, account_id: '' })
+    expect(JSON.parse(String(patch[1]!.body))).toEqual({ name: 'a.example.com', remark: '', random_allocation: true, account_id: '00000000-0000-0000-0000-000000000000' })
     expect(new Headers(patch[1]!.headers).get('If-Match')).toBe('"1"')
     await waitFor(() => expect(within(screen.getByText('a.example.com').closest('tr')!).getByRole('switch')).toBeChecked())
     // The edit dialog shows the mark and sends it back unchanged.
@@ -271,7 +271,7 @@ describe('节点管理 DNS配置 CNAME域名 tab', () => {
     await user.click(within(dialog).getByRole('button', { name: /确\s*定/ }))
     await waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toHaveLength(2))
     const second = fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH')[1]
-    expect(JSON.parse(String(second[1]!.body))).toEqual({ name: 'b.example.com', remark: '', random_allocation: true, account_id: '' })
+    expect(JSON.parse(String(second[1]!.body))).toEqual({ name: 'b.example.com', remark: '', random_allocation: true, account_id: '00000000-0000-0000-0000-000000000000' })
   })
 
   it('cannot toggle random allocation without dns.manage', async () => {
@@ -280,6 +280,22 @@ describe('节点管理 DNS配置 CNAME域名 tab', () => {
     await openCnameTab()
     const row = (await screen.findByText('a.example.com')).closest('tr')!
     expect(within(row).getByRole('switch')).toBeDisabled()
+  })
+  it('requires an explicit force selection to delete an occupied CNAME domain', async () => {
+    authenticate()
+    const state = { zones: [zone(1, 'occupied.example.com', '', true)] }
+    const fetchMock = mockAPI(state)
+    const user = userEvent.setup()
+    await openCnameTab()
+    const row = (await screen.findByText('occupied.example.com')).closest('tr')!
+    await user.click(within(row).getByRole('button', { name: '删除 occupied.example.com' }))
+    const dialog = await findDialog('删除')
+    const force = within(dialog).getByRole('checkbox', { name: '强制删除被占用的域名' })
+    expect(force).not.toBeChecked()
+    await user.click(force)
+    await user.click(within(dialog).getByRole('button', { name: /确\s*定/ }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([input, init]) => init?.method === 'DELETE' && String(input).endsWith('?force=true'))).toBe(true))
+    await waitFor(() => expect(screen.queryByText('occupied.example.com')).not.toBeInTheDocument())
   })
   it('saves a domain on another DNS account and shows the account in the list', async () => {
     authenticate()

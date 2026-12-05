@@ -749,6 +749,181 @@
    ]
   },
   {
+   "operation_id": "getNodeLineGroupPeerCache",
+   "method": "GET",
+   "path": "/v1/node-line-groups/{id}/peer-cache",
+   "summary": "Read the node peer cache configuration of a line group",
+   "summary_zh": "查询线路组节点共享缓存配置",
+   "auth": [
+    "apiKey",
+    "bearer"
+   ],
+   "description": "Defaults (disabled, connect_timeout_ms 300) when never configured. With it on, the line group's nodes share their caches: a node that misses a cacheable request asks the node that owns the cache key in the group before going to L2 or the origin.",
+   "permissions": [
+    "node_scheduling.read"
+   ],
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "type": "string(uuid)",
+     "required": true
+    },
+    {
+     "name": "target_scope_id",
+     "in": "query",
+     "type": "string(uuid)",
+     "description": "Tenant credentials may omit this value or repeat their own scope. Platform Bearer credentials omit it to target the platform scope; an explicit tenant scope is allowed only on read or decision operations."
+    }
+   ],
+   "responses": [
+    {
+     "status": "200",
+     "description": "Peer cache configuration.",
+     "fields": [
+      {
+       "name": "enabled",
+       "type": "boolean",
+       "required": true,
+       "description": "The line group's nodes share their caches."
+      },
+      {
+       "name": "connect_timeout_ms",
+       "type": "integer",
+       "required": true,
+       "description": "Connect timeout to the owning node, in milliseconds."
+      }
+     ]
+    },
+    {
+     "status": "400",
+     "description": "Stable error envelope; messages are not localization keys."
+    },
+    {
+     "status": "401",
+     "description": "Stable error envelope; messages are not localization keys."
+    },
+    {
+     "status": "403",
+     "description": "Stable error envelope; messages are not localization keys."
+    },
+    {
+     "status": "404",
+     "description": "Stable error envelope; messages are not localization keys."
+    },
+    {
+     "status": "503",
+     "description": "Stable error envelope; messages are not localization keys."
+    }
+   ]
+  },
+  {
+   "operation_id": "putNodeLineGroupPeerCache",
+   "method": "PUT",
+   "path": "/v1/node-line-groups/{id}/peer-cache",
+   "summary": "Configure node peer cache of a line group",
+   "summary_zh": "配置线路组节点共享缓存",
+   "auth": [
+    "apiKey",
+    "bearer"
+   ],
+   "description": "Replaces the configuration (audited as node_scheduling.group.peer_cache). The sites on the line group are published again with the new setting. The Idempotency-Key is bound to the line group and the settings: other settings under the same key are 409; a replay writes nothing and returns the current configuration.",
+   "description_zh": "整体替换配置（审计动作 node_scheduling.group.peer_cache）。使用该线路组的网站随之重新发布。Idempotency-Key 绑定线路组与配置：同键换配置返回 409；同键重放不再写入，返回当前配置。",
+   "permissions": [
+    "node_scheduling.manage"
+   ],
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "type": "string(uuid)",
+     "required": true
+    },
+    {
+     "name": "target_scope_id",
+     "in": "query",
+     "type": "string(uuid)",
+     "description": "Tenant credentials may omit this value or repeat their own scope. Platform Bearer credentials omit it to target the platform scope; an explicit tenant scope is allowed only on read or decision operations."
+    },
+    {
+     "name": "Idempotency-Key",
+     "in": "header",
+     "type": "string",
+     "required": true
+    },
+    {
+     "name": "X-Request-ID",
+     "in": "header",
+     "type": "string",
+     "required": true
+    }
+   ],
+   "body": {
+    "content_types": [
+     "application/json"
+    ],
+    "required": true,
+    "fields": [
+     {
+      "name": "enabled",
+      "type": "boolean",
+      "required": true,
+      "description": "The line group's nodes share their caches."
+     },
+     {
+      "name": "connect_timeout_ms",
+      "type": "integer",
+      "required": true,
+      "description": "Connect timeout to the owning node, in milliseconds."
+     }
+    ]
+   },
+   "responses": [
+    {
+     "status": "200",
+     "description": "Peer cache configuration after the change.",
+     "fields": [
+      {
+       "name": "enabled",
+       "type": "boolean",
+       "required": true,
+       "description": "The line group's nodes share their caches."
+      },
+      {
+       "name": "connect_timeout_ms",
+       "type": "integer",
+       "required": true,
+       "description": "Connect timeout to the owning node, in milliseconds."
+      }
+     ]
+    },
+    {
+     "status": "400",
+     "description": "Stable error envelope; messages are not localization keys."
+    },
+    {
+     "status": "401",
+     "description": "Stable error envelope; messages are not localization keys."
+    },
+    {
+     "status": "403",
+     "description": "Stable error envelope; messages are not localization keys."
+    },
+    {
+     "status": "404",
+     "description": "Stable error envelope; messages are not localization keys."
+    },
+    {
+     "status": "409",
+     "description": "node_scheduling_idempotency_conflict: the Idempotency-Key was used for a different request"
+    },
+    {
+     "status": "503",
+     "description": "Stable error envelope; messages are not localization keys."
+    }
+   ]
+  },
+  {
    "operation_id": "setNodeLineGroupPlatformDefault",
    "method": "POST",
    "path": "/v1/node-line-groups/{id}/platform-default",

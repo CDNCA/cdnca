@@ -74,8 +74,8 @@ func TestPlatformDNSAccountsSyncPerAccount(t *testing.T) {
 	zoneProvider := func(zone dnsacme.PlatformZone) uuid.UUID {
 		t.Helper()
 		var provider uuid.UUID
-		if err := pool.QueryRow(ctx, `SELECT provider_id FROM dns_zones WHERE scope_id=$1 AND id=$2`,
-			tenant.scopeID, dnsacme.PlatformZoneCopyID(tenant.scopeID, zone.ID)).Scan(&provider); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT provider_id FROM dns_zones WHERE scope_id=$1 AND name=$2 AND NOT allocation_disabled`,
+			tenant.scopeID, zone.Name).Scan(&provider); err != nil {
 			t.Fatalf("zone copy %s: %v", zone.Name, err)
 		}
 		return provider
@@ -105,11 +105,11 @@ func TestPlatformDNSAccountsSyncPerAccount(t *testing.T) {
 		t.Fatalf("moved zone copy stayed on the default account (sync %+v)", state.Sync)
 	}
 	accounts, err := dns.ListPlatformAccounts(ctx, platform)
-	if err != nil || len(accounts) != 1 || accounts[0].Zones != 2 {
+	if err != nil || len(accounts) != 2 || accounts[1].Zones != 2 {
 		t.Fatalf("accounts = %+v %v", accounts, err)
 	}
 	if err := dns.DeletePlatformAccount(ctx, platform, dnsacme.PlatformAccountRequest{ID: account.ID,
-		ExpectedRevision: accounts[0].Revision, IdempotencyKey: "accounts-delete", RequestID: "accounts-delete"}); !errors.Is(err, dnsacme.ErrPlatformAccountInUse) {
+		ExpectedRevision: accounts[1].Revision, IdempotencyKey: "accounts-delete", RequestID: "accounts-delete"}); !errors.Is(err, dnsacme.ErrPlatformAccountInUse) {
 		t.Fatalf("delete account in use: %v", err)
 	}
 

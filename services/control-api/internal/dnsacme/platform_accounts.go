@@ -16,11 +16,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// 节点管理 > DNS配置 can hold more DNS accounts than the default one (the
+// 节点管理 > DNS配置 can hold more DNS accounts than the original one (the
 // top-level fields of the document, account id uuid.Nil): each CNAME domain
 // names the account whose provider hosts it, so one platform can keep a
 // domain at Cloudflare and another at DNSPod. Every account gets its own
-// provider copy in each tenant scope; the default account keeps the copy id
+// provider copy in each tenant scope; the original account keeps the copy id
 // it always had, so CNAMEs allocated before stay where they are.
 
 var (
@@ -32,7 +32,7 @@ var (
 
 const platformAccountNameMax = 64
 
-// platformAccountV is a DNS account of the document besides the default one.
+// platformAccountV is an additional DNS account of the document.
 type platformAccountV struct {
 	ID           uuid.UUID         `json:"id"`
 	DisplayID    int64             `json:"display_id"`
@@ -48,7 +48,7 @@ type platformAccountV struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
-// PlatformAccount is a DNS account besides the default one, as the page shows it.
+// PlatformAccount is a saved DNS account, as the page shows it.
 type PlatformAccount struct {
 	ID           uuid.UUID         `json:"id"`
 	DisplayID    int64             `json:"display_id"`
@@ -56,6 +56,7 @@ type PlatformAccount struct {
 	ProviderType string            `json:"provider_type"`
 	Identifiers  map[string]string `json:"identifiers"`
 	SecretSaved  bool              `json:"secret_saved"`
+	IsDefault    bool              `json:"is_default"`
 	// Zones is the number of CNAME domains using the account.
 	Zones     int       `json:"zones"`
 	Revision  int64     `json:"version"`
@@ -75,7 +76,7 @@ type PlatformAccountRequest struct {
 	RequestID        string
 }
 
-// platformSource is one configured DNS account: the default (ID uuid.Nil)
+// platformSource is one configured DNS account: the original (ID uuid.Nil)
 // or an additional one.
 type platformSource struct {
 	ID           uuid.UUID
@@ -87,7 +88,7 @@ type platformSource struct {
 }
 
 // source returns the configured account id; ok is false for an unknown id or
-// a default account without a provider (断开 DNS 服务商).
+// an original account without a provider (断开 DNS 服务商).
 func (doc platformDocument) source(id uuid.UUID) (platformSource, bool) {
 	if id == uuid.Nil {
 		if doc.ProviderType == "" {
@@ -98,6 +99,9 @@ func (doc platformDocument) source(id uuid.UUID) (platformSource, bool) {
 	}
 	for _, account := range doc.Accounts {
 		if account.ID == id {
+			if len(account.Ciphertext) == 0 {
+				return platformSource{}, false
+			}
 			return platformSource{ID: account.ID, DisplayID: account.DisplayID, ProviderType: account.ProviderType,
 				BindingID: account.BindingID, KeyID: account.KeyID, Ciphertext: account.Ciphertext}, true
 		}
@@ -105,20 +109,21 @@ func (doc platformDocument) source(id uuid.UUID) (platformSource, bool) {
 	return platformSource{}, false
 }
 
-// sources lists the configured accounts, the default one first.
+// sources lists the configured accounts, the original one first.
 func (doc platformDocument) sources() []platformSource {
 	result := make([]platformSource, 0, len(doc.Accounts)+1)
 	if source, ok := doc.source(uuid.Nil); ok {
 		result = append(result, source)
 	}
 	for _, account := range doc.Accounts {
-		source, _ := doc.source(account.ID)
-		result = append(result, source)
+		if source, ok := doc.source(account.ID); ok {
+			result = append(result, source)
+		}
 	}
 	return result
 }
 
-// accountIDs is the default account and every additional one, configured or not.
+// accountIDs is the original account and every additional one, configured or not.
 func (doc platformDocument) accountIDs() []uuid.UUID {
 	ids := make([]uuid.UUID, 0, len(doc.Accounts)+1)
 	ids = append(ids, uuid.Nil)
@@ -141,7 +146,7 @@ func (doc platformDocument) hasAccount(id uuid.UUID) bool {
 }
 
 // minTTL is the lowest TTL every configured account's provider accepts;
-// providerType, when set, stands for the default account's provider.
+// providerType, when set, stands for the original account's provider.
 func (doc platformDocument) minTTL(providerType string) int {
 	lowest := PlatformMinTTL
 	if providerType != "" {
@@ -200,16 +205,31 @@ func zonesByAccount(doc platformDocument) map[uuid.UUID]int {
 	return counts
 }
 
-// ListPlatformAccounts returns the additional DNS accounts in display order.
+// ListPlatformAccounts returns all saved DNS accounts in display order.
 func (s *Store) ListPlatformAccounts(ctx context.Context) ([]PlatformAccount, error) {
 	_, doc, err := loadPlatformDocument(ctx, s.pool, false)
 	if err != nil {
 		return nil, err
 	}
 	counts := zonesByAccount(doc)
-	result := make([]PlatformAccount, 0, len(doc.Accounts))
+	result := make([]PlatformAccount, 0, len(doc.Accounts)+1)
+	if doc.ProviderType != "" {
+		name := doc.AccountName
+		if name == "" {
+			name = doc.ProviderType
+		}
+		legacy := PlatformAccount{ID: uuid.Nil, Name: name, ProviderType: doc.ProviderType,
+			Identifiers: doc.Identifiers, SecretSaved: len(doc.Ciphertext) > 0, Revision: doc.Revision,
+			Zones: counts[uuid.Nil], IsDefault: doc.DefaultAccountID == uuid.Nil}
+		if doc.UpdatedAt != nil {
+			legacy.CreatedAt, legacy.UpdatedAt = *doc.UpdatedAt, *doc.UpdatedAt
+		}
+		result = append(result, legacy)
+	}
 	for _, account := range doc.Accounts {
-		result = append(result, platformAccountView(account, counts[account.ID]))
+		view := platformAccountView(account, counts[account.ID])
+		view.IsDefault = account.ID == doc.DefaultAccountID
+		result = append(result, view)
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].DisplayID < result[j].DisplayID })
 	return result, nil
@@ -217,7 +237,7 @@ func (s *Store) ListPlatformAccounts(ctx context.Context) ([]PlatformAccount, er
 
 func (s *Store) SavePlatformAccount(ctx context.Context, actor Actor, request PlatformAccountRequest,
 	credentials *platformCredentialWrite, digest [32]byte) (PlatformAccount, error) {
-	create := request.ID == uuid.Nil
+	create := request.ID == uuid.Nil && request.ExpectedRevision == 0
 	operation := "dns.platform.account.update"
 	if create {
 		operation = "dns.platform.account.create"
@@ -256,6 +276,18 @@ func (s *Store) SavePlatformAccount(ctx context.Context, actor Actor, request Pl
 			}
 			doc.NextAccountID++
 			account = platformAccountV{ID: id, DisplayID: doc.NextAccountID, CreatedAt: now}
+		case request.ID == uuid.Nil:
+			if doc.ProviderType == "" {
+				return ErrNotFound
+			}
+			account = platformAccountV{Name: doc.AccountName, ProviderType: doc.ProviderType, Identifiers: doc.Identifiers,
+				BindingID: doc.BindingID, KeyID: doc.KeyID, Ciphertext: doc.Ciphertext, Revision: doc.Revision}
+			if account.Revision != request.ExpectedRevision {
+				return ErrRevisionConflict
+			}
+			if credentials == nil && account.ProviderType != request.ProviderType {
+				return invalidField("credentials", fielderr.Required)
+			}
 		case index < 0:
 			return ErrNotFound
 		default:
@@ -275,6 +307,12 @@ func (s *Store) SavePlatformAccount(ctx context.Context, actor Actor, request Pl
 		}
 		if create {
 			doc.Accounts = append(doc.Accounts, account)
+		} else if request.ID == uuid.Nil {
+			doc.AccountName, doc.ProviderType, doc.Identifiers = account.Name, account.ProviderType, account.Identifiers
+			doc.BindingID, doc.KeyID, doc.Ciphertext = account.BindingID, account.KeyID, account.Ciphertext
+			if credentials != nil {
+				doc.CredentialVersion++
+			}
 		} else {
 			doc.Accounts[index] = account
 		}
@@ -287,6 +325,10 @@ func (s *Store) SavePlatformAccount(ctx context.Context, actor Actor, request Pl
 			return err
 		}
 		result = platformAccountView(account, zonesByAccount(doc)[account.ID])
+		result.IsDefault = account.ID == doc.DefaultAccountID
+		if account.ID == uuid.Nil {
+			result.Revision = doc.Revision
+		}
 		if err := s.appendAudit(ctx, tx, actor, actor.ScopeID, request.RequestID, operation,
 			"dns_platform_account", account.ID, map[string]any{"name": account.Name, "provider_type": account.ProviderType,
 				"credentials_replaced": credentials != nil, "version": account.Revision}); err != nil {
@@ -315,18 +357,32 @@ func (s *Store) DeletePlatformAccount(ctx context.Context, actor Actor, request 
 				index = position
 			}
 		}
-		if index < 0 {
+		if index < 0 && request.ID != uuid.Nil {
 			return ErrNotFound
 		}
-		account := doc.Accounts[index]
+		var account platformAccountV
+		if request.ID == uuid.Nil {
+			if doc.ProviderType == "" {
+				return ErrNotFound
+			}
+			account = platformAccountV{Name: doc.AccountName, ProviderType: doc.ProviderType, Revision: doc.Revision}
+		} else {
+			account = doc.Accounts[index]
+		}
 		if account.Revision != request.ExpectedRevision {
 			return ErrRevisionConflict
 		}
-		if zonesByAccount(doc)[account.ID] > 0 {
+		if account.ID == doc.DefaultAccountID || zonesByAccount(doc)[account.ID] > 0 {
 			return ErrPlatformAccountInUse
 		}
 		now := time.Now().UTC()
-		doc.Accounts = append(doc.Accounts[:index], doc.Accounts[index+1:]...)
+		if request.ID == uuid.Nil {
+			doc.ProviderType, doc.Identifiers, doc.AccountName = "", map[string]string{}, ""
+			doc.BindingID, doc.KeyID, doc.Ciphertext = uuid.Nil, "", nil
+			doc.CredentialVersion++
+		} else {
+			doc.Accounts = append(doc.Accounts[:index], doc.Accounts[index+1:]...)
+		}
 		doc.Revision, doc.UpdatedAt = doc.Revision+1, &now
 		if err := savePlatformDocument(ctx, tx, scopeID, doc); err != nil {
 			return err
@@ -391,7 +447,7 @@ func (s *Service) DeletePlatformAccount(ctx context.Context, actor Actor, reques
 	if !platformActor(actor) {
 		return ErrPlatformOnly
 	}
-	if request.ID == uuid.Nil || request.ExpectedRevision < 1 || !validMetadata(request.IdempotencyKey, request.RequestID) {
+	if request.ExpectedRevision < 1 || !validMetadata(request.IdempotencyKey, request.RequestID) {
 		return ErrInvalidInput
 	}
 	digest, _ := digestRequest(struct {
@@ -412,9 +468,6 @@ func (s *Service) TestPlatformAccount(ctx context.Context, actor Actor, accountI
 	credentials map[string]string) (PlatformConnection, error) {
 	if !platformActor(actor) {
 		return PlatformConnection{}, ErrPlatformOnly
-	}
-	if accountID == uuid.Nil {
-		return PlatformConnection{}, ErrInvalidInput
 	}
 	return s.testPlatformSource(ctx, accountID, providerType, credentials)
 }
@@ -461,7 +514,7 @@ func (s *Service) platformCredentialWrite(ctx context.Context, providerType stri
 }
 
 // PlatformAccountCredentials decrypts one DNS account's credentials
-// (uuid.Nil = the default account). The caller clears the returned map.
+// (uuid.Nil = the original account). The caller clears the returned map.
 func (s *Service) PlatformAccountCredentials(ctx context.Context, accountID uuid.UUID) (string, map[string]string, error) {
 	if s == nil || s.store == nil || ctx == nil {
 		return "", nil, ErrInvalidInput
@@ -491,7 +544,7 @@ func (s *Service) PlatformAccountCredentials(ctx context.Context, accountID uuid
 }
 
 // PlatformZoneAccounts maps each platform CNAME domain to its DNS account
-// (uuid.Nil = the default account).
+// (uuid.Nil = the original account).
 func (s *Service) PlatformZoneAccounts(ctx context.Context) (map[uuid.UUID]uuid.UUID, error) {
 	if s == nil || s.store == nil || ctx == nil {
 		return nil, ErrInvalidInput
@@ -502,7 +555,7 @@ func (s *Service) PlatformZoneAccounts(ctx context.Context) (map[uuid.UUID]uuid.
 	}
 	result := make(map[uuid.UUID]uuid.UUID, len(doc.Zones))
 	for _, zone := range doc.Zones {
-		result[zone.ID] = zone.AccountID
+		result[platformZoneIdentity(zone)] = zone.AccountID
 	}
 	return result, nil
 }

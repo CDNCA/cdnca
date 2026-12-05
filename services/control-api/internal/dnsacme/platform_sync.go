@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"time"
 
@@ -24,6 +25,15 @@ func PlatformProviderCopyID(scopeID uuid.UUID) uuid.UUID {
 
 func PlatformZoneCopyID(scopeID, platformZoneID uuid.UUID) uuid.UUID {
 	return uuid.NewSHA1(platformCopyNamespace, []byte("zone/"+scopeID.String()+"/"+platformZoneID.String()))
+}
+
+// The account is part of a domain's write authority. Keep the previous copy
+// immutable when a domain moves, including its pending provider receipts.
+func platformZoneIdentity(zone platformZoneV) uuid.UUID {
+	if zone.AccountID == uuid.Nil {
+		return zone.ID
+	}
+	return uuid.NewSHA1(zone.ID, []byte("dns-account/"+zone.AccountID.String()))
 }
 
 // IsPlatformManagedProvider: the row is the platform DNS copy of its tenant
@@ -175,9 +185,12 @@ func platformCopyIDs(ctx context.Context, database rowsQuerier, accounts []uuid.
 	}
 	byZone := make(map[uuid.UUID][]uuid.UUID, len(zones))
 	for _, zone := range zones {
-		ids := make([]uuid.UUID, len(scopes))
-		for index, scope := range scopes {
-			ids[index] = PlatformZoneCopyID(scope, zone.ID)
+		ids := make([]uuid.UUID, 0, len(scopes)*2)
+		for _, scope := range scopes {
+			ids = append(ids, PlatformZoneCopyID(scope, platformZoneIdentity(zone)))
+			if zone.AccountID != uuid.Nil {
+				ids = append(ids, PlatformZoneCopyID(scope, zone.ID))
+			}
 		}
 		byZone[zone.ID] = ids
 	}
@@ -199,7 +212,14 @@ func platformZonesInUse(ctx context.Context, database rowsQuerier, copies map[uu
 	if len(all) == 0 {
 		return result, nil
 	}
-	rows, err := database.Query(ctx, `SELECT DISTINCT claim.zone_id FROM cname_hostname_claims claim WHERE claim.zone_id = ANY($1)`, all)
+	rows, err := database.Query(ctx, `SELECT DISTINCT claim.zone_id FROM cname_hostname_claims claim
+		JOIN cname_allocations allocation ON allocation.tenant_scope_id=claim.tenant_scope_id AND allocation.id=claim.allocation_id
+		WHERE claim.zone_id = ANY($1) AND claim.id IN (allocation.current_claim_id,allocation.lkg_claim_id) AND (
+		 EXISTS(SELECT 1 FROM cname_site_bindings binding JOIN sites site ON site.scope_id=binding.tenant_scope_id AND site.id=binding.site_id
+		   WHERE binding.tenant_scope_id=claim.tenant_scope_id AND site.deleted_at IS NULL
+		     AND allocation.id IN (binding.current_allocation_id,binding.lkg_allocation_id))
+		 OR EXISTS(SELECT 1 FROM cname_stream_bindings binding JOIN l4_forwards stream ON stream.scope_id=binding.tenant_scope_id AND stream.id=binding.stream_id
+		   WHERE binding.tenant_scope_id=claim.tenant_scope_id AND stream.deleted_at IS NULL AND binding.allocation_id=allocation.id))`, all)
 	if err != nil {
 		return nil, fmt.Errorf("load platform CNAME domain usage: %w", err)
 	}
@@ -415,6 +435,13 @@ func (s *Service) syncPlatformTenant(ctx context.Context, cipher BoundCredential
 	sources []platformSource, plaintexts map[uuid.UUID][]byte, tenant platformSyncTenant) string {
 	conflict := false
 	err := pgx.BeginFunc(ctx, s.store.pool, func(tx pgx.Tx) error {
+		_, current, err := loadPlatformDocument(ctx, tx, true)
+		if err != nil {
+			return err
+		}
+		if current.Revision != doc.Revision || !reflect.DeepEqual(current.Zones, doc.Zones) {
+			return ErrRevisionConflict
+		}
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('dns_zones.default:' || $1::text, 0))`,
 			tenant.scopeID); err != nil {
 			return err
@@ -436,7 +463,6 @@ func (s *Service) syncPlatformTenant(ctx context.Context, cipher BoundCredential
 			tenant.scopeID, tenant.tenantID, doc.TTL, tenant.userID); err != nil {
 			return err
 		}
-		var err error
 		conflict, err = syncPlatformZones(ctx, tx, providers, doc.accountIDs(), doc.Zones, tenant)
 		if err != nil {
 			return err
@@ -518,8 +544,7 @@ func syncPlatformProvider(ctx context.Context, tx pgx.Tx, cipher BoundCredential
 // becomes the tenant's default CNAME allocation zone when the tenant has
 // none. A tenant zone of the same name on another provider is reported
 // (conflict), never taken over. A domain whose account is not configured
-// keeps the copy it has. Copies of removed platform domains without CNAME
-// claims are deleted.
+// keeps the copy it has. Copies of removed platform domains leave allocation and keep their history.
 func syncPlatformZones(ctx context.Context, tx pgx.Tx, providers map[uuid.UUID]uuid.UUID, accounts []uuid.UUID,
 	zones []platformZoneV, tenant platformSyncTenant) (bool, error) {
 	conflict := false
@@ -527,11 +552,13 @@ func syncPlatformZones(ctx context.Context, tx pgx.Tx, providers map[uuid.UUID]u
 	ordered := append([]platformZoneV(nil), zones...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].DisplayID < ordered[j].DisplayID })
 	for _, zone := range ordered {
-		copyID := PlatformZoneCopyID(tenant.scopeID, zone.ID)
+		copyID := PlatformZoneCopyID(tenant.scopeID, platformZoneIdentity(zone))
 		keep = append(keep, copyID)
 		providerID, configured := providers[zone.AccountID]
-		rows, err := tx.Query(ctx, `SELECT id, name, COALESCE(provider_zone_apex,''), random_allocation, provider_id FROM dns_zones
-			WHERE scope_id=$1 AND (id=$2 OR name=$3)`, tenant.scopeID, copyID, zone.Name)
+		rows, err := tx.Query(ctx, `SELECT zone.id, zone.name, COALESCE(zone.provider_zone_apex,''), zone.random_allocation, zone.provider_id,
+			zone.allocation_disabled, provider.managed_by FROM dns_zones zone
+			JOIN dns_providers provider ON provider.scope_id=zone.scope_id AND provider.id=zone.provider_id
+			WHERE zone.scope_id=$1 AND (zone.id=$2 OR zone.name=$3)`, tenant.scopeID, copyID, zone.Name)
 		if err != nil {
 			return false, err
 		}
@@ -539,10 +566,12 @@ func syncPlatformZones(ctx context.Context, tx pgx.Tx, providers map[uuid.UUID]u
 			id, providerID uuid.UUID
 			name, apex     string
 			random         bool
+			disabled       bool
+			managedBy      string
 		}
 		found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (existing, error) {
 			var value existing
-			return value, row.Scan(&value.id, &value.name, &value.apex, &value.random, &value.providerID)
+			return value, row.Scan(&value.id, &value.name, &value.apex, &value.random, &value.providerID, &value.disabled, &value.managedBy)
 		})
 		if err != nil {
 			return false, err
@@ -552,8 +581,19 @@ func syncPlatformZones(ctx context.Context, tx pgx.Tx, providers map[uuid.UUID]u
 		for index := range found {
 			if found[index].id == copyID {
 				copyRow = &found[index]
-			} else {
-				taken = true
+			} else if !found[index].disabled {
+				if IsPlatformManagedProvider(found[index].managedBy, tenant.scopeID, found[index].providerID) {
+					if _, err := tx.Exec(ctx, `UPDATE dns_zones SET allocation_disabled=true,is_default=false,random_allocation=false WHERE scope_id=$1 AND id=$2`, tenant.scopeID, found[index].id); err != nil {
+						return false, err
+					}
+				} else {
+					taken = true
+				}
+			}
+		}
+		if copyRow != nil && copyRow.disabled {
+			if _, err := tx.Exec(ctx, `UPDATE dns_zones SET allocation_disabled=false WHERE scope_id=$1 AND id=$2`, tenant.scopeID, copyID); err != nil {
+				return false, err
 			}
 		}
 		switch {
@@ -604,16 +644,26 @@ func syncPlatformZones(ctx context.Context, tx pgx.Tx, providers map[uuid.UUID]u
 	for index, account := range accounts {
 		copies[index] = PlatformAccountCopyID(tenant.scopeID, account)
 	}
-	_, err := tx.Exec(ctx, `DELETE FROM dns_zones zone WHERE zone.scope_id=$1 AND zone.provider_id = ANY($2) AND zone.id <> ALL($3)
-		AND NOT EXISTS (SELECT 1 FROM cname_hostname_claims claim WHERE claim.zone_id=zone.id)`,
+	_, err := tx.Exec(ctx, `UPDATE dns_zones zone SET allocation_disabled=true,is_default=false,random_allocation=false
+		WHERE zone.scope_id=$1 AND zone.provider_id = ANY($2) AND zone.id <> ALL($3) AND NOT zone.allocation_disabled`,
 		tenant.scopeID, copies, keep)
+	if err == nil {
+		_, err = tx.Exec(ctx, `UPDATE dns_zones SET is_default=true WHERE id=(SELECT id FROM dns_zones candidate
+			WHERE candidate.scope_id=$1 AND NOT candidate.allocation_disabled AND candidate.provider_id=ANY($2)
+			AND NOT EXISTS(SELECT 1 FROM dns_zones current WHERE current.scope_id=$1 AND current.is_default)
+			ORDER BY candidate.created_at,candidate.id LIMIT 1)`, tenant.scopeID, copies)
+	}
 	return conflict, err
 }
 
 // PlatformCredentials decrypts the default DNS account's credentials for
 // 记录修复 / 清除CDN无关解析 provider listings. The caller clears the returned map.
 func (s *Service) PlatformCredentials(ctx context.Context) (string, map[string]string, error) {
-	return s.PlatformAccountCredentials(ctx, uuid.Nil)
+	_, doc, err := loadPlatformDocument(ctx, s.store.pool, false)
+	if err != nil {
+		return "", nil, err
+	}
+	return s.PlatformAccountCredentials(ctx, doc.DefaultAccountID)
 }
 
 // PlatformZoneNames returns the platform CNAME domains by id.
@@ -624,7 +674,7 @@ func (s *Store) PlatformZoneNames(ctx context.Context) (map[uuid.UUID]string, er
 	}
 	result := make(map[uuid.UUID]string, len(doc.Zones))
 	for _, zone := range doc.Zones {
-		result[zone.ID] = zone.Name
+		result[platformZoneIdentity(zone)] = zone.Name
 	}
 	return result, nil
 }
@@ -652,7 +702,7 @@ func (s *Service) PlatformZoneApex(ctx context.Context, zoneID uuid.UUID, provid
 	}
 	var zone *platformZoneV
 	for index := range doc.Zones {
-		if doc.Zones[index].ID == zoneID {
+		if doc.Zones[index].ID == zoneID || platformZoneIdentity(doc.Zones[index]) == zoneID {
 			zone = &doc.Zones[index]
 		}
 	}
@@ -676,7 +726,7 @@ func (s *Service) PlatformZoneApex(ctx context.Context, zoneID uuid.UUID, provid
 			return err
 		}
 		for index := range locked.Zones {
-			if locked.Zones[index].ID == zoneID && locked.Zones[index].Name == name && locked.Zones[index].ProviderZoneApex == "" {
+			if (locked.Zones[index].ID == zoneID || platformZoneIdentity(locked.Zones[index]) == zoneID) && locked.Zones[index].Name == name && locked.Zones[index].ProviderZoneApex == "" {
 				locked.Zones[index].ProviderZoneApex = apex
 				if err := savePlatformDocument(ctx, tx, scopeID, locked); err != nil {
 					return err
@@ -689,7 +739,7 @@ func (s *Service) PlatformZoneApex(ctx context.Context, zoneID uuid.UUID, provid
 		}
 		copies := make([]uuid.UUID, len(scopes))
 		for index, scope := range scopes {
-			copies[index] = PlatformZoneCopyID(scope, zoneID)
+			copies[index] = PlatformZoneCopyID(scope, platformZoneIdentity(*zone))
 		}
 		_, err = tx.Exec(ctx, `UPDATE dns_zones SET provider_zone_apex=$3
 			WHERE id = ANY($1) AND name=$2 AND provider_zone_apex IS NULL`, copies, name, apex)

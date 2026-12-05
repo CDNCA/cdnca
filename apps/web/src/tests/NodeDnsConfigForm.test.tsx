@@ -909,7 +909,7 @@ describe('节点管理 DNS配置 其他 DNS 账号', () => {
     const fetchMock = mockAPI({ config: savedConfig })
     const user = userEvent.setup()
     renderWithProviders(<NodeDnsPage />, ['/node/dns'])
-    expect(await screen.findByText('其他 DNS 账号')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'DNS 账号' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /新增 DNS 账号/ }))
     const dialog = await screen.findByRole('dialog')
     await user.type(within(dialog).getByRole('textbox', { name: '名称' }), 'DNSPod 主账号')

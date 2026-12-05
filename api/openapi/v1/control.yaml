@@ -4444,10 +4444,11 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
     delete:
       operationId: deletePlatformDNSZone
-      x-summary-zh: "删除 CNAME 域名及其租户副本；仍有网站使用时拒绝（dns_zone_in_use）"
-      summary: Delete a CNAME domain and its tenant copies; refused while sites use it (dns_zone_in_use)
+      x-summary-zh: "删除 CNAME 域名；管理员可强制删除占用，网站随后重新分配，历史解析事实保留"
+      summary: Retire a CNAME domain; platform administrators may force retirement while retaining historical DNS authority
       parameters:
         - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: force, in: query, schema: {type: boolean, default: false}, description: "Requires platform scope and dns.manage. Affected sites can regenerate using an available domain. Existing records and immutable receipts are retained."}
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/IfMatch'
       responses:
@@ -4499,7 +4500,7 @@ paths:
   /v1/dns/platform-accounts/{id}:
     patch:
       operationId: updatePlatformDNSAccount
-      x-summary-zh: "编辑 DNS 账号；不带凭据时保留原凭据（不能换服务商）"
+      x-summary-zh: "编辑 DNS 账号，或仅提交 is_default=true 将已有账号设为默认，无需重填密钥"
       summary: Edit a DNS account; without credentials the stored ones stay (the provider cannot change)
       parameters:
         - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
@@ -4507,11 +4508,25 @@ paths:
         - $ref: '#/components/parameters/IfMatch'
       requestBody:
         required: true
-        content: {application/json: {schema: {$ref: '#/components/schemas/PlatformDNSAccountInput'}}}
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/PlatformDNSAccountInput'
+                - type: object
+                  additionalProperties: false
+                  required: [is_default]
+                  properties:
+                    is_default: {const: true}
       responses:
         '200':
           description: Updated DNS account.
-          content: {application/json: {schema: {$ref: '#/components/schemas/PlatformDNSAccount'}}}
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/PlatformDNSAccount'
+                  - $ref: '#/components/schemas/PlatformDNSConfig'
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -9357,6 +9372,7 @@ components:
       type: object
       required: [identifiers, secret_saved, ttl, ip_weight, weight_supported, version, sync, last_error]
       properties:
+        account_id: {type: string, format: uuid, description: "Selected default account. The all-zero UUID identifies the original saved account."}
         provider_type: {type: string}
         identifiers: {type: object, additionalProperties: {type: string}, description: Non-secret credential fields (ID, Huawei region and project).}
         secret_saved: {type: boolean}
@@ -9391,14 +9407,15 @@ components:
         credentials: {type: object, additionalProperties: {type: string}, description: "All credential fields of the provider; required on create, omitted on update keeps the stored ones."}
     PlatformDNSAccount:
       type: object
-      required: [id, display_id, name, provider_type, identifiers, secret_saved, zones, version, created_at, updated_at]
+      required: [id, display_id, name, provider_type, identifiers, secret_saved, is_default, zones, version, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
-        display_id: {type: integer, minimum: 1}
+        display_id: {type: integer, minimum: 0, description: "The original saved account has display ID 0 and an all-zero UUID."}
         name: {type: string}
         provider_type: {type: string}
         identifiers: {type: object, additionalProperties: {type: string}, description: Non-secret credential fields.}
         secret_saved: {type: boolean}
+        is_default: {type: boolean, description: Used by newly created CNAME domains when no account is specified. Existing domains retain their account.}
         zones: {type: integer, minimum: 0, description: Number of CNAME domains using the account.}
         version: {type: integer, minimum: 1}
         created_at: {type: string, format: date-time}
@@ -9411,7 +9428,7 @@ components:
         name: {type: string, minLength: 1, maxLength: 253}
         remark: {type: string, maxLength: 255}
         random_allocation: {type: boolean, description: "Random allocation. New sites without a CNAME domain draw one of the marked domains (any DNS provider); with none marked they use the default CNAME domain. Allocated CNAMEs do not move. Omitted on update keeps the current value; omitted on create is false.", x-description-zh: '参与随机分配. New sites without a CNAME domain draw one of the marked domains (any DNS provider); with none marked they use the default CNAME domain. Allocated CNAMEs do not move. Omitted on update keeps the current value; omitted on create is false.'}
-        account_id: {type: string, description: "DNS account hosting the domain: an additional account's ID, or empty for the default account. Omitted on update keeps the current account (on create, the default one). A domain with allocated CNAMEs keeps its account (dns_zone_account_locked).", x-description-zh: "托管该域名的 DNS 账号：其他 DNS 账号的 ID，留空为默认账号。更新时省略则不变（新增时为默认账号）。已分配 CNAME 的域名不能换账号（dns_zone_account_locked）。"}
+        account_id: {type: string, description: "Saved DNS account UUID, including the all-zero UUID for the original account. Omitted on create uses the selected default; omitted on update keeps the account. Account changes preserve the old immutable authority and create a new active tenant copy.", x-description-zh: "托管该域名的已保存 DNS 账号 ID，零 UUID 表示原始账号；新增时省略使用所选默认账号，更新时省略保持原账号。更换账号保留历史写入事实。"}
     PlatformDNSZone:
       type: object
       required: [id, display_id, name, remark, in_use, random_allocation, version, created_at, updated_at]

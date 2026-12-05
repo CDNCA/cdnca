@@ -473,10 +473,10 @@ function MaintenanceOverview({
   }))
   const requiredVersion = !rows.length || requiredVersions.has(undefined) || nodeQuery.hasNextPage || nodeQuery.isError || cursorRepeated
     ? mt('versionUnconfirmed') : requiredVersions.size === 1 ? [...requiredVersions][0] : mt('requiredVersionMixed')
-  // A node already named by an active plan is never put into a second plan.
+  // Paused plans remain visible, but do not block a fresh eligible upgrade.
   const nodeInActiveRollout = (id: string) => {
     const rollout = nodeRollouts.get(id)
-    return Boolean(rollout && activeRolloutStates.has(rollout.plan.state)) || nodePreparations.get(id)?.state === 'preparing'
+    return Boolean(rollout && rollout.plan.state !== 'paused' && activeRolloutStates.has(rollout.plan.state)) || nodePreparations.get(id)?.state === 'preparing'
   }
   const nodeUpgradable = (id: string) => Boolean(rolloutPlans) && nodeEligible(nodeStates.get(id)) && !nodeInActiveRollout(id)
   const refresh = () => Promise.all([
@@ -651,8 +651,12 @@ function MaintenanceOverview({
             onClick={() => openCancel(item.id)} disabled={!canManage || Boolean(unknownAttempt) || writeBusy}>{mt('cancelQueued')}</Button>
         </>
         : pausedPlan(item.id)
-          ? <Button type="link" size="small" danger icon={<CircleX size={14} />} title={mt('cancelPausedHint')}
-            onClick={() => openCancel(item.id)} disabled={!canManage || Boolean(unknownAttempt) || writeBusy}>{mt('cancelQueued')}</Button>
+          ? <>
+            <Button type="link" size="small" icon={<UploadCloud size={14} />} onClick={() => openUpgrade([item.id])}
+              disabled={!canManage || Boolean(unknownAttempt) || !nodeUpgradable(item.id)}>{mt('upgrade')}</Button>
+            <Button type="link" size="small" danger icon={<CircleX size={14} />} title={mt('cancelPausedHint')}
+              onClick={() => openCancel(item.id)} disabled={!canManage || Boolean(unknownAttempt) || writeBusy}>{mt('cancelQueued')}</Button>
+          </>
           : rolloutStatus(item) === 'prepareFailed'
             ? <Button type="link" size="small" icon={<RefreshCw size={14} />} title={mt('retryPrepareHint')}
               onClick={() => openUpgrade(nodePreparations.get(item.id)!.node_ids.filter(nodeUpgradable))}

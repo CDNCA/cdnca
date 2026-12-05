@@ -12,7 +12,7 @@
 #   CE_SOURCE_REPOSITORY（https 源码仓库地址，写进节点二进制来源证明；默认 https://github.com/CDNCA/cdnca.git）
 # 官方发布公钥：CE_OFFICIAL_RELEASE_KEYS=<官方 artifacts.json>（默认 ~/.cache/cdnca-release-inputs/trust/<current-key-id>/artifacts.json）
 # 节点 bootstrap 公钥：CE_BOOTSTRAP_PUBLIC_KEY=<PEM> CE_BOOTSTRAP_KEY_ID=<id>；不设时同测试签名，现场生成测试钥
-# 可选：CDNCA_REMOTE_REF（默认 refs/heads/<当前分支>）、CDNCA_VERSION（默认 1.0.39）、
+# 可选：CDNCA_REMOTE_REF（默认 refs/heads/<当前分支>）、CDNCA_VERSION（默认 1.0.45）、
 #   CDNCA_NATS_BUILD_DIR、CDNCA_OPENRESTY_ARCHIVE、CDNCA_SKIP=<runtime,edge,control,docker>、CDNCA_DOCKER_BUILDER
 set -Eeuo pipefail
 umask 022
@@ -20,7 +20,7 @@ trap 'printf "ce-release: 第 %s 行失败：%s\n" "$LINENO" "$BASH_COMMAND" >&2
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 OUT=${1:?usage: scripts/ce-release/build.sh <out>}
 mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd -P)
-VERSION=${CDNCA_VERSION:-1.0.39}
+VERSION=${CDNCA_VERSION:-1.0.45}
 COMMIT=$(git -C "$ROOT" rev-parse HEAD); TREE=$(git -C "$ROOT" rev-parse 'HEAD^{tree}')
 REMOTE_REF=${CDNCA_REMOTE_REF:-refs/heads/$(git -C "$ROOT" branch --show-current)}
 NATS_DIR=${CDNCA_NATS_BUILD_DIR:-$HOME/.cache/cdnca-release-inputs/nats}

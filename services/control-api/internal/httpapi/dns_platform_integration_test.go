@@ -206,18 +206,14 @@ func TestPlatformDNSConfigHTTPFlow(t *testing.T) {
 		}
 	})
 
-	t.Run("a domain with allocated sites cannot be renamed or deleted", func(t *testing.T) {
+	t.Run("historical claims do not count as live sites but their names remain immutable", func(t *testing.T) {
 		markPlatformZoneInUse(t, pool, tenantA.scopeID, "cdn.example.com")
 		page := listPlatformZones(t, client, server.URL, admin.AccessToken, "")
-		if page.Total != 1 || !page.Items[0].InUse {
+		if page.Total != 1 || page.Items[0].InUse {
 			t.Fatalf("zone page = %+v", page)
 		}
 		version := fmt.Sprintf(`"%d"`, page.Items[0].Revision)
-		response := siteRequest(t, client, http.MethodDelete, server.URL+"/v1/dns/platform-zones/"+zone.ID.String(), nil,
-			admin.AccessToken, "zone-delete-in-use", version)
-		assertError(t, response, http.StatusConflict, "dns_zone_in_use", "")
-		response.Body.Close()
-		response = siteRequest(t, client, http.MethodPatch, server.URL+"/v1/dns/platform-zones/"+zone.ID.String(),
+		response := siteRequest(t, client, http.MethodPatch, server.URL+"/v1/dns/platform-zones/"+zone.ID.String(),
 			map[string]string{"name": "other.example.com", "remark": ""}, admin.AccessToken, "zone-rename-in-use", version)
 		assertError(t, response, http.StatusConflict, "dns_zone_in_use", "")
 		response.Body.Close()
@@ -226,12 +222,12 @@ func TestPlatformDNSConfigHTTPFlow(t *testing.T) {
 		var updated dnsacme.PlatformZone
 		decodeResponse(t, response, http.StatusOK, &updated)
 		response.Body.Close()
-		if updated.Remark != "新备注" || !updated.InUse {
+		if updated.Remark != "新备注" || updated.InUse {
 			t.Fatalf("remark update = %+v", updated)
 		}
 	})
 
-	t.Run("an unused domain is deleted with its tenant copies", func(t *testing.T) {
+	t.Run("an unused domain leaves allocation while retaining its historical tenant copies", func(t *testing.T) {
 		spare := createPlatformZone(t, client, server.URL, admin.AccessToken, "zone-spare", "spare.example.com", "")
 		if page := listPlatformZones(t, client, server.URL, admin.AccessToken, "spare"); page.Total != 1 {
 			t.Fatalf("search page = %+v", page)
@@ -243,7 +239,7 @@ func TestPlatformDNSConfigHTTPFlow(t *testing.T) {
 		}
 		response.Body.Close()
 		var copies int
-		if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM dns_zones WHERE name='spare.example.com'`).Scan(&copies); err != nil || copies != 0 {
+		if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM dns_zones WHERE name='spare.example.com' AND NOT allocation_disabled`).Scan(&copies); err != nil || copies != 0 {
 			t.Fatalf("spare tenant copies = %d, %v", copies, err)
 		}
 	})
@@ -351,6 +347,62 @@ func TestPlatformDNSConfigHTTPFlow(t *testing.T) {
 			config.LastError.Message != "overseas" {
 			t.Fatalf("last error = %+v", config.LastError)
 		}
+	})
+
+	t.Run("saved accounts can be selected as default without resending credentials", func(t *testing.T) {
+		response := siteRequest(t, client, http.MethodGet, server.URL+"/v1/dns/platform-accounts", nil, admin.AccessToken, "", "")
+		var list struct {
+			Items []dnsacme.PlatformAccount `json:"items"`
+		}
+		decodeResponse(t, response, http.StatusOK, &list)
+		response.Body.Close()
+		if len(list.Items) != 1 || !list.Items[0].IsDefault || list.Items[0].ID != uuid.Nil {
+			t.Fatalf("saved configuration missing from accounts: %+v", list.Items)
+		}
+		response = siteRequest(t, client, http.MethodPost, server.URL+"/v1/dns/platform-accounts", map[string]any{
+			"name": "Cloudflare", "provider_type": "cloudflare", "credentials": map[string]string{"api_token": "second-token"},
+		}, admin.AccessToken, "http-account-create", "")
+		var account dnsacme.PlatformAccount
+		decodeResponse(t, response, http.StatusCreated, &account)
+		response.Body.Close()
+		target := server.URL + "/v1/dns/platform-accounts/" + account.ID.String()
+		version := fmt.Sprintf(`"%d"`, account.Revision)
+		for index, body := range []map[string]any{
+			{"is_default": false}, {"is_default": true, "name": "mixed"},
+			{"is_default": true, "credentials": map[string]string{"api_token": "ignored"}},
+		} {
+			response = siteRequest(t, client, http.MethodPatch, target, body, admin.AccessToken, fmt.Sprintf("http-default-invalid-%d", index), version)
+			assertError(t, response, http.StatusBadRequest, "validation_error", "")
+			response.Body.Close()
+		}
+		response = siteRequest(t, client, http.MethodPatch, target, map[string]bool{"is_default": true}, tenantAuth.AccessToken, "http-default-tenant", version)
+		assertError(t, response, http.StatusForbidden, "dns_platform_only", "")
+		response.Body.Close()
+		for range 2 {
+			response = siteRequest(t, client, http.MethodPatch, target, map[string]bool{"is_default": true}, admin.AccessToken, "http-default-select", version)
+			var selected dnsacme.PlatformConfig
+			decodeResponse(t, response, http.StatusOK, &selected)
+			response.Body.Close()
+			if selected.AccountID != account.ID || selected.ProviderType != "cloudflare" || !selected.SecretSaved {
+				t.Fatalf("default selection = %+v", selected)
+			}
+		}
+		response = siteRequest(t, client, http.MethodPatch, target, map[string]bool{"is_default": true}, admin.AccessToken, "http-default-stale", fmt.Sprintf(`"%d"`, account.Revision+1))
+		assertError(t, response, http.StatusConflict, "version_conflict", "")
+		response.Body.Close()
+		if selected := get(); selected.AccountID != account.ID {
+			t.Fatalf("default selection was not persisted: %+v", selected)
+		}
+	})
+
+	t.Run("force deletion validates the flag and keeps platform scope", func(t *testing.T) {
+		target := server.URL + "/v1/dns/platform-zones/" + zone.ID.String()
+		response := siteRequest(t, client, http.MethodDelete, target+"?force=invalid", nil, admin.AccessToken, "http-force-invalid", `"1"`)
+		assertError(t, response, http.StatusBadRequest, "validation_error", "")
+		response.Body.Close()
+		response = siteRequest(t, client, http.MethodDelete, target+"?force=true", nil, tenantAuth.AccessToken, "http-force-tenant", `"1"`)
+		assertError(t, response, http.StatusForbidden, "dns_platform_only", "")
+		response.Body.Close()
 	})
 }
 

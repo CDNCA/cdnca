@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Form, Input, Modal, Select, Switch } from 'antd'
 import { useFeedbackMessage, useFeedback, FeedbackWhen, fieldReasonText, submitErrorFields } from '@cdnca/ui'
@@ -8,7 +8,7 @@ import { Link } from 'react-router-dom'
 
 import { ApiError } from '../../api/auth'
 import { dnsProviderSplitsCarrierLines, dnsProviderWritesWeights, isValidKeyedDNSCredential } from '../../api/dns'
-import { dnsPlatformApi, type PlatformDNSConfig, type PlatformDNSOperation } from '../../api/dnsPlatform'
+import { dnsPlatformApi, platformDNSAccountsKey, type PlatformDNSConfig, type PlatformDNSOperation } from '../../api/dnsPlatform'
 import { pluginProvidersApi, usableDNSPlugins } from '../../api/pluginProviders'
 import '../../i18n/dnsConfig'
 import {
@@ -70,6 +70,10 @@ export default function DnsConfigForm({ accessToken, owner, canManage }: { acces
   const draftEpoch = useRef(0)
   // A refused save field, shown under its box until the next edit.
   const [refused, setRefused] = useState<{ box: RefusedBox; help: string } | null>(null)
+  useEffect(() => {
+    setEdited({}); setChoice(null); setConnection(null); setRefused(null)
+    keys.current = {}; draftEpoch.current++
+  }, [config?.account_id])
   const edit = (patch: Partial<Fields>) => {
     delete keys.current.save; draftEpoch.current++; setConnection(null); setRefused(null); setEdited((value) => ({ ...value, ...patch }))
   }
@@ -124,6 +128,8 @@ export default function DnsConfigForm({ accessToken, owner, canManage }: { acces
       draftEpoch.current++
       setEdited({}); setChoice(null)
       queryClient.setQueryData(queryKey, value)
+      void queryClient.invalidateQueries({ queryKey: platformDNSAccountsKey(owner) })
+      void queryClient.invalidateQueries({ queryKey: ['dns-platform-zones', ...owner] })
       messageApi.success(t('messages.saved'))
     },
     onError: (cause) => {

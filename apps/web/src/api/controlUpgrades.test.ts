@@ -367,6 +367,23 @@ describe('controlUpgradesApi', () => {
     expect((await controlUpgradesApi.detail('access-token', ids.plan)).data.status_receipts[0]).toMatchObject({ error_code: 'DOWNLOAD_FAILED' })
   })
 
+  it('reads rollback receipts from the batch recorded by the rollback event', async () => {
+    const rollbackBatch = '00000000-0000-5000-8000-000000000032'
+    const response = { data: detail({
+      events: [{ id: ids.event, revision: '4', from: 'paused', to: 'rolling_back', action: 'rollback',
+        reason: 'automatic_policy_requested', batch_id: rollbackBatch, node_id: '' }],
+      status_receipts: [statusReceipt({ action: 'rollback', batch_id: rollbackBatch, state: 'failed', error_code: 'PLAN_INCOMPATIBLE' })],
+    }) }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json(response))
+    await expect(controlUpgradesApi.detail('access-token', ids.plan)).resolves.toEqual(response)
+
+    response.data.status_receipts[0].action = 'upgrade'
+    await expect(controlUpgradesApi.detail('access-token', ids.plan)).rejects.toMatchObject({ code: 'invalid_response' })
+    response.data.status_receipts[0].action = 'rollback'
+    response.data.events = []
+    await expect(controlUpgradesApi.detail('access-token', ids.plan)).rejects.toMatchObject({ code: 'invalid_response' })
+  })
+
   it.each([
     ['extra receipt field', { ...statusReceipt(), internal_bytes: 'secret' }],
     ['noncanonical receipt revision', statusReceipt({ status_revision: '07' })],

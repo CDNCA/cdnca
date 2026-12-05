@@ -574,10 +574,12 @@ function detail(value: unknown): value is ControlUpgradeRolloutDetail {
     !Array.isArray(value.status_receipts) || !value.status_receipts.every(statusReceipt)) return false
   const nodeIDs = new Set(value.nodes.map((item) => item.node_id))
   const batchIDs = new Set(value.batches.map((item) => item.id))
+  const rollbackBatchIDs = new Set(value.events.filter((item) => item.action === 'rollback' && item.to === 'rolling_back')
+    .map((item) => item.batch_id))
   return value.nodes.length === value.total_nodes && nodeIDs.size === value.nodes.length &&
     new Set(value.status_receipts.map((item) => item.status_id)).size === value.status_receipts.length &&
     value.status_receipts.every((item) => item.plan_id === value.id && item.installation_id === value.installation_id &&
-      nodeIDs.has(item.node_id) && batchIDs.has(item.batch_id))
+      nodeIDs.has(item.node_id) && (item.action === 'rollback' ? rollbackBatchIDs.has(item.batch_id) : batchIDs.has(item.batch_id)))
 }
 
 const preparationPhases = new Set(['queued', 'issuing', 'downloading', 'finalizing', 'starting', 'done'])

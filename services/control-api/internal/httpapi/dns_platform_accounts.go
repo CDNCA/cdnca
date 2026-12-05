@@ -8,13 +8,14 @@ import (
 	"github.com/google/uuid"
 )
 
-// 节点管理 > DNS配置 › 其他 DNS 账号: DNS accounts besides the default one; each
+// 节点管理 > DNS配置 › DNS 账号: each
 // CNAME domain names the account whose provider hosts it.
 
 type platformDNSAccountRequest struct {
 	Name         string            `json:"name"`
 	ProviderType string            `json:"provider_type"`
 	Credentials  map[string]string `json:"credentials,omitempty"`
+	IsDefault    *bool             `json:"is_default,omitempty"`
 }
 
 func (s *Server) handleListPlatformDNSAccounts(w http.ResponseWriter, r *http.Request) {
@@ -44,6 +45,11 @@ func (s *Server) handleCreatePlatformDNSAccount(w http.ResponseWriter, r *http.R
 		s.writeAPIError(w, r, http.StatusBadRequest, "invalid_request", "request body is invalid")
 		return
 	}
+	if body.IsDefault != nil {
+		clear(body.Credentials)
+		s.writeAPIError(w, r, http.StatusBadRequest, "validation_error", "select an existing account as default")
+		return
+	}
 	result, err := s.dnsacme.SavePlatformAccount(r.Context(), dnsActor(principal), dnsacme.PlatformAccountRequest{
 		Name: body.Name, ProviderType: body.ProviderType, Credentials: body.Credentials,
 		IdempotencyKey: key, RequestID: requestID(r.Context()),
@@ -65,6 +71,20 @@ func (s *Server) handleUpdatePlatformDNSAccount(w http.ResponseWriter, r *http.R
 	var body platformDNSAccountRequest
 	if err := decodeJSON(w, r, &body); err != nil {
 		s.writeAPIError(w, r, http.StatusBadRequest, "invalid_request", "request body is invalid")
+		return
+	}
+	if body.IsDefault != nil {
+		if !*body.IsDefault || body.Name != "" || body.ProviderType != "" || body.Credentials != nil {
+			s.writeAPIError(w, r, http.StatusBadRequest, "validation_error", "default selection must name only is_default=true")
+			return
+		}
+		result, err := s.dnsacme.SetDefaultPlatformAccount(r.Context(), dnsActor(principal), request)
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+		w.Header().Set("ETag", quoteVersion(result.Revision))
+		writeJSON(w, http.StatusOK, result)
 		return
 	}
 	request.Name, request.ProviderType, request.Credentials = body.Name, body.ProviderType, body.Credentials
@@ -97,7 +117,7 @@ func (s *Server) handleTestPlatformDNSAccount(w http.ResponseWriter, r *http.Req
 		return
 	}
 	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil || id == uuid.Nil {
+	if err != nil {
 		s.writeAPIError(w, r, http.StatusBadRequest, "validation_error", "account ID must be a UUID")
 		return
 	}
@@ -129,7 +149,7 @@ func (s *Server) platformDNSAccountTarget(w http.ResponseWriter, r *http.Request
 		return identity.Principal{}, request, false
 	}
 	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil || id == uuid.Nil {
+	if err != nil {
 		s.writeAPIError(w, r, http.StatusBadRequest, "validation_error", "account ID must be a UUID")
 		return identity.Principal{}, request, false
 	}

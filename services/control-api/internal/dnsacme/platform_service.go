@@ -127,7 +127,11 @@ func (s *Service) TestPlatformConnection(ctx context.Context, actor Actor, provi
 	if !platformActor(actor) {
 		return PlatformConnection{}, ErrPlatformOnly
 	}
-	return s.testPlatformSource(ctx, uuid.Nil, providerType, credentials)
+	_, doc, err := loadPlatformDocument(ctx, s.store.pool, false)
+	if err != nil {
+		return PlatformConnection{}, err
+	}
+	return s.testPlatformSource(ctx, doc.DefaultAccountID, providerType, credentials)
 }
 
 // testPlatformSource verifies one DNS account's entered (or saved)
@@ -236,10 +240,10 @@ func (s *Service) UpdatePlatformZone(ctx context.Context, actor Actor, request P
 		return PlatformZone{}, err
 	}
 	digest, _ := digestRequest(struct {
-		ID               uuid.UUID `json:"id"`
-		Revision         int64     `json:"revision"`
-		Name             string    `json:"name"`
-		Remark           string    `json:"remark"`
+		ID               uuid.UUID  `json:"id"`
+		Revision         int64      `json:"revision"`
+		Name             string     `json:"name"`
+		Remark           string     `json:"remark"`
 		RandomAllocation *bool      `json:"random_allocation"`
 		AccountID        *uuid.UUID `json:"account_id,omitempty"`
 	}{request.ID, request.ExpectedRevision, request.Name, request.Remark, request.RandomAllocation, request.AccountID})
@@ -260,7 +264,8 @@ func (s *Service) DeletePlatformZone(ctx context.Context, actor Actor, request P
 	digest, _ := digestRequest(struct {
 		ID       uuid.UUID `json:"id"`
 		Revision int64     `json:"revision"`
-	}{request.ID, request.ExpectedRevision})
+		Force    bool      `json:"force"`
+	}{request.ID, request.ExpectedRevision, request.Force})
 	return s.store.DeletePlatformZone(ctx, actor, request, digest)
 }
 
@@ -297,11 +302,21 @@ func (s *Service) platformZoneApex(ctx context.Context, request *PlatformZoneReq
 	if request.AccountID != nil {
 		accountID = *request.AccountID
 	} else if request.ID != uuid.Nil {
-		accounts, err := s.PlatformZoneAccounts(ctx)
+		_, doc, err := loadPlatformDocument(ctx, s.store.pool, false)
 		if err != nil {
 			return err
 		}
-		accountID = accounts[request.ID]
+		for _, zone := range doc.Zones {
+			if zone.ID == request.ID {
+				accountID = zone.AccountID
+			}
+		}
+	} else {
+		_, doc, err := loadPlatformDocument(ctx, s.store.pool, false)
+		if err != nil {
+			return err
+		}
+		accountID = doc.DefaultAccountID
 	}
 	providerType, credentials, err := s.PlatformAccountCredentials(ctx, accountID)
 	if errors.Is(err, ErrPlatformNotConfigured) {
