@@ -22,7 +22,7 @@ scripts/ce-release/build.sh /absolute/build-output
 | edge-agent | 名称及字面量混淆 | 节点 provenance 的 `obfuscation` 字段 |
 | cdnca-edge-agent-helper | 名称混淆 | 节点 provenance 与 SPDX SBOM |
 
-公开证据包含工具版本、模块校验和、工具二进制哈希、固定 builder、组件选项、产物哈希及 seed 摘要。主控证据文件进入逐文件 manifest；节点 provenance 和 SPDX 进入节点 manifest 与升级 bundle 的签名段。Agent 与 helper 在同批构建，recipe 再核对其哈希及 ELF 架构，helper 的安装载荷必须与 SBOM 字节一致。签名仍通过既有外部签名器完成。
+公开证据包含工具版本、模块校验和、工具二进制哈希、固定 builder、组件选项、产物哈希及 seed 摘要。主控证据文件进入逐文件 manifest；节点 provenance 和 SPDX 进入节点 manifest 与升级 bundle 的签名段。Agent 与 helper 在同批构建，recipe 再核对其哈希及 ELF 架构，helper 的安装载荷必须与 SBOM 字节一致。签名仍通过既有外部签名器完成。签名封装、安装包 prepare 和 finalize 会从 manifest 涵盖的证据读取工具与 seed 摘要，使用同一私有 seed 精确重新构建 runner 并比较全部字节；这些步骤也需保留 `CE_OBFUSCATE=1` 和 `CE_GARBLE_SEED_FILE`。缺少私有输入或工具、选项、摘要不一致会中止，不接受只比较声明的哈希。
 
 包外 `control/reverse.json` 和 `edge/reverse.json` 保留 seed、组件目标、链接选项和源码身份，权限分别为目录 `0700`、文件 `0600`。这些记录供匹配源码及工具链后执行 `garble reverse` 使用，不会复制到下载目录。失败构建保留已写的包外诊断记录，不宣称发行成功；再次构建使用新的映射目录。
 

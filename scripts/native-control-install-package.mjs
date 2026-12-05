@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
+import { reproduceObfuscatedRunner } from './ce-release/obfuscation.mjs'
 import { initialBaselineSemantics, verifyNativeManifestSignature } from './native-release-package.mjs'
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -154,14 +155,35 @@ function buildNativeAnalyticsHistoryBootstrap(source, destination) {
   return nativeControlInstallFile(destination, binaryLimit)
 }
 
-export function buildNativeUpgradeRunner(source, destination, arch) {
+export function buildNativeUpgradeRunner(source, destination, arch, obfuscation, env = process.env) {
   if (fs.lstatSync(destination, { throwIfNoEntry: false }) || !['amd64', 'arm64'].includes(arch)) throw new Error('invalid runner build output or platform')
-  const env = { ...process.env, GOWORK: 'off', GOENV: 'off', GOOS: 'linux', GOARCH: arch, GOAMD64: 'v1', CGO_ENABLED: '0' }
-  delete env.GOFLAGS; delete env.GOEXPERIMENT
-  nativeControlInstallCommand(path.join(source, 'services/control-api'), 'go',
-    ['build', '-trimpath', '-buildvcs=false', '-mod=readonly', '-ldflags=-s -w', '-o', destination, './cmd/control-upgrade-runner'], env)
+  if (obfuscation) {
+    reproduceObfuscatedRunner(source, destination, arch, obfuscation, env)
+  } else {
+    const plainEnv = { ...process.env, GOWORK: 'off', GOENV: 'off', GOOS: 'linux', GOARCH: arch, GOAMD64: 'v1', CGO_ENABLED: '0' }
+    delete plainEnv.GOFLAGS; delete plainEnv.GOEXPERIMENT
+    nativeControlInstallCommand(path.join(source, 'services/control-api'), 'go',
+      ['build', '-trimpath', '-buildvcs=false', '-mod=readonly', '-ldflags=-s -w', '-o', destination, './cmd/control-upgrade-runner'], plainEnv)
+  }
   fs.chmodSync(destination, 0o755)
   return nativeControlInstallFile(destination, binaryLimit)
+}
+
+// Read only the exact evidence bytes covered by the native release manifest.
+export function nativeReleaseObfuscation(payload, manifest) {
+  const entry = manifest.files.find((file) => file.path === 'evidence/obfuscation.json')
+  if (!entry) return undefined
+  if (entry.mode !== 0o644 || entry.bytes < 1 || entry.bytes > smallLimit) throw new Error('invalid CE evidence file')
+  const file = path.join(payload, entry.path)
+  let raw
+  if (fs.existsSync(file)) {
+    nativeControlInstallFile(file, smallLimit)
+    raw = fs.readFileSync(file)
+  } else {
+    raw = execFileSync('tar', ['-xOf', path.join(payload, 'native-management.tar'), entry.path], { maxBuffer: smallLimit })
+  }
+  if (raw.length !== entry.bytes || createHash('sha256').update(raw).digest('hex') !== entry.sha256) throw new Error('CE evidence differs from signed manifest')
+  return JSON.parse(raw)
 }
 
 // Static Ed25519 tool: one reproducible build (tools/ed25519-tool/build.sh) whose
@@ -228,7 +250,7 @@ function verifyNativeControlInstallBaseline(payload, metadata, source, artifactP
   if (bootstrap.sha256 !== nativeControlInstallFile(path.join(payload, 'analytics-history-bootstrap'), binaryLimit).sha256) {
     throw new Error('analytics bootstrap differs from exact archived source')
   }
-  const runner = buildNativeUpgradeRunner(source, path.join(source, 'control-upgrade-runner.verify'), sidecar.platform.arch)
+  const runner = buildNativeUpgradeRunner(source, path.join(source, 'control-upgrade-runner.verify'), sidecar.platform.arch, nativeReleaseObfuscation(payload, sidecar))
   if (runner.sha256 !== nativeControlInstallFile(path.join(payload, 'control-upgrade-runner'), binaryLimit).sha256) {
     throw new Error('upgrade runner differs from exact archived source')
   }

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { createNativeManifest, initialBaselineSemantics, nativeSchemaGateFacts, verifyNativeManifestSignature } from './native-release-package.mjs'
 import { nativeControlInstallCommand, nativeControlInstallFile, nativeControlInstallSource,
-  verifyNativeControlInstallBundle, verifyNativeReleaseMigrations, validateNativeReleaseWithGo, buildNativeUpgradeRunner } from './native-control-install-package.mjs'
+  verifyNativeControlInstallBundle, verifyNativeReleaseMigrations, validateNativeReleaseWithGo, buildNativeUpgradeRunner, nativeReleaseObfuscation } from './native-control-install-package.mjs'
 
 const encode = (value) => JSON.stringify(value, null, 2) + '\n'
 const smallLimit = 8 << 20, binaryLimit = 285229182
@@ -78,7 +78,7 @@ export function finalizeNativeReleaseSignature({ buildDir, remoteRef, signatureP
       if (build.runner.file !== 'control-upgrade-runner' || runner.mode !== 0o755 || runner.sha256 !== build.runner.sha256 || runner.bytes !== build.runner.bytes ||
           build.runner.version !== manifest.version || build.runner.signing_required !== true ||
           !isDeepStrictEqual(build.runner.source, { commit: manifest.source.commit, tree: manifest.source.tree }) || !isDeepStrictEqual(build.runner.platform, manifest.platform)) throw new Error('runner provenance mismatch')
-      const reproduced = buildNativeUpgradeRunner(source, path.join(source, 'control-upgrade-runner.verify'), manifest.platform.arch)
+      const reproduced = buildNativeUpgradeRunner(source, path.join(source, 'control-upgrade-runner.verify'), manifest.platform.arch, nativeReleaseObfuscation(payload, manifest))
       if (reproduced.sha256 !== runner.sha256) throw new Error('upgrade runner differs from exact archived source')
       fs.copyFileSync(path.join(buildDir, 'control-upgrade-runner'), path.join(work, 'control-upgrade-runner'), fs.constants.COPYFILE_EXCL)
       fs.chmodSync(path.join(work, 'control-upgrade-runner'), 0o755)

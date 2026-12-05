@@ -2,6 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { tmpdir } from 'node:os'
+import { isDeepStrictEqual } from 'node:util'
 import { pathToFileURL } from 'node:url'
 
 export const tool = { module: 'mvdan.cc/garble', version: 'v0.18.0', sum: 'h1:PWKaJuaU7pN8Wdb8R++L324hjRCYb53HWRAj+/g8aJY=' }
@@ -76,6 +78,28 @@ export function createObfuscatedBuilder(source, work, options) {
       fs.writeFileSync(path.join(options.mapDir, 'reverse.json'), JSON.stringify({ ...record, ...extra, seed: options.seed }, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
     },
   }
+}
+
+// Reproduce the independent runner; a signed digest never replaces this build.
+export function reproduceObfuscatedRunner(source, destination, arch, evidence, env = process.env) {
+  const component = evidence?.components?.['control-upgrade-runner']
+  if (evidence?.schema !== 'cdnca.ce.obfuscation/v1' || evidence.tool !== `${tool.module}@${tool.version}` ||
+      evidence.tool_sum !== tool.sum || evidence.gogarble !== 'github.com/cdnca/cdnca' ||
+      !/^[a-f0-9]{64}$/.test(evidence.tool_sha256 ?? '') || !/^[a-f0-9]{64}$/.test(evidence.seed_sha256 ?? '') ||
+      component?.arch !== arch || component.package !== './services/control-api/cmd/control-upgrade-runner' ||
+      component.ldflags !== '-s -w' || !isDeepStrictEqual(component.flags, componentFlags['control-upgrade-runner']) ||
+      !/^[a-f0-9]{64}$/.test(component.sha256 ?? '')) throw new Error('invalid CE runner build evidence')
+  if (env.CE_OBFUSCATE !== '1') throw new Error('CE runner reproduction needs CE_OBFUSCATE=1 and its private seed')
+  const work = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'cdnca-ce-runner-verify-')))
+  try {
+    const options = obfuscationOptions({ ...env, CE_GARBLE_MAP_DIR: path.join(work, 'unused-private-record') }, [source])
+    if (sha256(options.seed) !== evidence.seed_sha256) throw new Error('CE runner seed differs from signed evidence')
+    const builder = createObfuscatedBuilder(source, work, options)
+    const current = builder.summary()
+    if (current.tool_sha256 !== evidence.tool_sha256 || current.builder !== evidence.builder) throw new Error('CE runner toolchain differs from signed evidence')
+    builder.build('control-upgrade-runner', component.package, component.ldflags, destination, arch)
+    if (builder.summary().components['control-upgrade-runner'].sha256 !== component.sha256) throw new Error('CE reproduced runner differs from signed evidence')
+  } finally { fs.rmSync(work, { recursive: true, force: true }) }
 }
 
 // Wrapper-only staging. recipe.sh validates these bytes before signing provenance.

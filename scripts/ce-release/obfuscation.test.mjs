@@ -286,3 +286,65 @@ for (const changed of [false, true]) test(`cached packages ${changed ? 'are inva
   for (const name of ['edge', 'node', 'install']) assert.equal(fs.existsSync(path.join(f.output, name)), !changed)
   assert.equal(fs.existsSync(path.join(f.output, 'runtime-build')), true)
 })
+
+test('runner verification reads only exact manifest-covered evidence, from payload or archive', async (t) => {
+  const { nativeReleaseObfuscation } = await import('../native-control-install-package.mjs')
+  const f = fixture(t), content = JSON.stringify({ schema: 'cdnca.ce.obfuscation/v1', fixture: true }) + '\n'
+  const entry = { path: 'evidence/obfuscation.json', sha256: hash(content), bytes: Buffer.byteLength(content), mode: 0o644 }
+  const evidence = path.join(f.output, entry.path)
+  fs.mkdirSync(path.dirname(evidence)); fs.writeFileSync(evidence, content, { mode: 0o644 })
+  assert.deepEqual(nativeReleaseObfuscation(f.output, { files: [] }), undefined)
+  assert.deepEqual(nativeReleaseObfuscation(f.output, { files: [entry] }), JSON.parse(content))
+  childProcess.execFileSync('tar', ['-cf', path.join(f.output, 'native-management.tar'), '-C', f.output, entry.path])
+  fs.unlinkSync(evidence)
+  assert.deepEqual(nativeReleaseObfuscation(f.output, { files: [entry] }), JSON.parse(content))
+  assert.throws(() => nativeReleaseObfuscation(f.output, { files: [{ ...entry, sha256: '0'.repeat(64) }] }), /signed manifest/)
+  assert.throws(() => nativeReleaseObfuscation(f.output, { files: [{ ...entry, bytes: entry.bytes + 1 }] }), /signed manifest/)
+  fs.writeFileSync(evidence, 'changed')
+  assert.throws(() => nativeReleaseObfuscation(f.output, { files: [entry] }), /signed manifest/)
+})
+
+function runnerEvidence(f) {
+  return { schema: 'cdnca.ce.obfuscation/v1', tool: `${tool.module}@${tool.version}`, tool_sum: tool.sum,
+    tool_sha256: hash('pinned tool fixture'), builder: image, gogarble: 'github.com/cdnca/cdnca', seed_sha256: hash(f.seed),
+    components: { 'control-upgrade-runner': { flags: ['-literals'], package: './services/control-api/cmd/control-upgrade-runner',
+      ldflags: '-s -w', arch: 'amd64', sha256: hash(elf()) } } }
+}
+
+test('native runner verification rebuilds the obfuscated runner and compares exact signed bytes', async (t) => {
+  const { buildNativeUpgradeRunner } = await import('../native-control-install-package.mjs')
+  const f = fixture(t), calls = fakeCommands(t, f), evidence = runnerEvidence(f)
+  fs.mkdirSync(f.env.CE_GARBLE_MAP_DIR)
+  const rebuilt = buildNativeUpgradeRunner(f.source, path.join(f.output, 'runner.verify'), 'amd64', evidence, f.env)
+  assert.equal(rebuilt.sha256, evidence.components['control-upgrade-runner'].sha256)
+  assert.equal(calls.filter(({ command }) => command === 'docker').length, 2)
+  assert.equal(calls.some(({ args }) => args[0] === 'build'), false)
+  assert.deepEqual(fs.readdirSync(f.env.CE_GARBLE_MAP_DIR), [])
+})
+
+for (const fault of ['seed', 'tool', 'binary', 'flags', 'disabled']) test(`native runner reproduction rejects ${fault} drift`, async (t) => {
+  const { buildNativeUpgradeRunner } = await import('../native-control-install-package.mjs')
+  const f = fixture(t), calls = fakeCommands(t, f), evidence = runnerEvidence(f), env = { ...f.env }
+  if (fault === 'seed') evidence.seed_sha256 = '0'.repeat(64)
+  if (fault === 'tool') evidence.tool_sha256 = '0'.repeat(64)
+  if (fault === 'binary') evidence.components['control-upgrade-runner'].sha256 = '0'.repeat(64)
+  if (fault === 'flags') evidence.components['control-upgrade-runner'].flags = []
+  if (fault === 'disabled') env.CE_OBFUSCATE = '0'
+  assert.throws(() => buildNativeUpgradeRunner(f.source, path.join(f.output, 'runner.verify'), 'amd64', evidence, env), /CE|evidence/)
+  if (['seed', 'flags', 'disabled'].includes(fault)) assert.equal(calls.length, 0)
+})
+
+test('native runner verification without evidence keeps the ordinary Go reproduction path', async (t) => {
+  const { buildNativeUpgradeRunner } = await import('../native-control-install-package.mjs')
+  const f = fixture(t), calls = []
+  t.mock.method(childProcess, 'execFileSync', (command, args, options) => {
+    calls.push(command); assert.equal(command, 'go')
+    assert.ok(args.includes('-mod=readonly')); assert.ok(args.includes('-ldflags=-s -w'))
+    assert.equal(options.env.GOWORK, 'off'); assert.equal(options.env.GOOS, 'linux')
+    fs.writeFileSync(args[args.indexOf('-o') + 1], elf())
+    return ''
+  })
+  syncBuiltinESMExports(); t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  assert.equal(buildNativeUpgradeRunner(f.source, path.join(f.output, 'runner.verify'), 'amd64').sha256, hash(elf()))
+  assert.deepEqual(calls, ['go'])
+})
