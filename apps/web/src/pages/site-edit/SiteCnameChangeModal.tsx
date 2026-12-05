@@ -16,7 +16,7 @@ interface Props {
   disabled: boolean
   accessToken?: string
   onClose: () => void
-  onSaved: () => void
+  onSaved: (saved: SiteDetail) => void
 }
 
 const refusalKeys: Record<string, string> = {
@@ -84,8 +84,8 @@ export default function SiteCnameChangeModal({ detail, disabled, accessToken, on
     setSaving(true)
     setError(undefined)
     try {
-      await siteCnameApi.change(token, detail.id, sent.input, sent.key)
-      if (currentIdentity.current === sent.identity && sessionIdentity(detail.id) === sent.identity) onSaved()
+      const saved = await siteCnameApi.change(token, detail.id, sent.input, sent.key)
+      if (currentIdentity.current === sent.identity && sessionIdentity(detail.id) === sent.identity) onSaved(saved)
     } catch (cause) {
       if (currentIdentity.current !== sent.identity) return
       const unknown = !(cause instanceof ApiError) || cause.status === 0 || cause.status >= 500 ||

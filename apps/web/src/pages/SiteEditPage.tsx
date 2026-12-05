@@ -1066,6 +1066,16 @@ function SiteEditPageContent({
     setCnamePollExpired(false)
     setCnamePollRound((round) => round + 1)
   }
+  const onCnameChanged = (saved: SiteDetail) => {
+    const previous = detailRef.current
+    if (!previous || !currentSessionMatchesLineage() || saved.id !== previous.id || saved.version < previous.version) return
+    if (saveMutation.isPending || uncertainWrite || batchWriteLocked) return
+    setDetail(saved)
+    setDraft((current) => current ? rebaseDraft(saved.basic, current, previous.basic) : saved.basic)
+    setOriginDraft((current) => !current || JSON.stringify(current) === JSON.stringify(previous.origin_pool)
+      ? cloneOriginPool(saved.origin_pool) : current)
+    queryClient.setQueryData(detailQueryKey, saved)
+  }
 
   const apiError = query.error instanceof ApiError ? query.error : null
   const forbidden = apiError?.status === 403 || apiError?.code === 'permission_denied'
@@ -1628,6 +1638,8 @@ function SiteEditPageContent({
             onTransfer={role === 'admin' && principal.scope_kind === 'platform' && canManage ? () => setTransferOpen(true) : undefined}
             cnamePollExpired={cnamePollExpired}
             onCnameRecheck={recheckCname}
+            cnameReadOnly={saveMutation.isPending || httpsWriteState.pending || httpsWriteState.uncertain}
+            onCnameChanged={onCnameChanged}
           />
           {transferOpen && accessToken ? (
             <SiteTransferModal

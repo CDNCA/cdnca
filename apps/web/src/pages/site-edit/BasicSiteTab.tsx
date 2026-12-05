@@ -108,6 +108,8 @@ export interface BasicSiteTabProps {
   // 生成中的轮询到上限仍未出结果时给“刷新状态”（缺省不显示）。
   cnamePollExpired?: boolean
   onCnameRecheck?: () => void
+  cnameReadOnly?: boolean
+  onCnameChanged?: (saved: SiteDetail) => void
 }
 
 export default function BasicSiteTab({
@@ -129,6 +131,8 @@ export default function BasicSiteTab({
   onTransfer,
   cnamePollExpired = false,
   onCnameRecheck,
+  cnameReadOnly = false,
+  onCnameChanged,
 }: BasicSiteTabProps) {
   const { t, i18n } = useTranslation(['sites', 'cnameAllocations', 'siteOriginForwarding'])
   const { t: tW } = useTranslation('originWeight')
@@ -155,8 +159,8 @@ export default function BasicSiteTab({
   const [domainsOpen, setDomainsOpen] = useState(false)
   const [domainsDraft, setDomainsDraft] = useState('')
   const [cnameOpen, setCnameOpen] = useState(false)
-  // 主机名保存后服务端已重新生成 CNAME：关闭弹窗，让本站点的详情重新读取。
-  const onCnameLabelSaved = () => {
+  const onCnameLabelSaved = (saved: SiteDetail) => {
+    onCnameChanged?.(saved)
     setCnameOpen(false)
     void queryClient.invalidateQueries({ predicate: (query) => JSON.stringify(query.queryKey).includes(detail.id) })
   }
@@ -312,7 +316,7 @@ export default function BasicSiteTab({
                   {tCname('action')}
                 </Button>
               ) : null}
-              <Button type="link" size="small" disabled={readOnly || !canManageDNS} onClick={() => setCnameOpen(true)}>
+              <Button type="link" size="small" disabled={readOnly || cnameReadOnly || !canManageDNS} onClick={() => setCnameOpen(true)}>
                 {t('edit.actions.changeCname')}
               </Button>
             </div>
@@ -500,7 +504,7 @@ export default function BasicSiteTab({
         <p className="site-basic-modal-help">{t('edit.basic.help.domains')}</p>
       </Modal>
 
-      {cnameOpen ? <SiteCnameChangeModal key={detail.id} detail={detail} disabled={readOnly || !canManageDNS}
+      {cnameOpen ? <SiteCnameChangeModal key={detail.id} detail={detail} disabled={readOnly || cnameReadOnly || !canManageDNS}
         accessToken={accessToken} onClose={() => setCnameOpen(false)} onSaved={onCnameLabelSaved} /> : null}
 
       <Modal className="site-origin-modal" title={editingOrigin === null ? t('edit.basic.origin.addTitle') : t('edit.basic.origin.editTitle')} open={originOpen} width={MODAL_WIDTH.S} onCancel={closeOrigin}
