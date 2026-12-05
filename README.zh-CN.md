@@ -174,7 +174,7 @@ CDNCA 是独立的开源核心（open-core）CDN 平台，控制面与边缘数�
 
 ### 第 1 步：安装主控
 
-在主控服务器上从社区版发布站下载 `install-control.sh` 并执行（同一批文件也在 [GitHub Releases](https://github.com/CDNCA/cdnca/releases/tag/v1.0.45-ce)，附 SHA256 与发布公钥；本地文件安装见 [安装指南](docs/installation-guide.md)）：
+在主控服务器上从社区版发布站下载 `install-control.sh` 并执行（同一批文件也在 [GitHub Releases](https://github.com/CDNCA/cdnca/releases/tag/v1.0.46-ce)，附 SHA256 与发布公钥；本地文件安装见 [安装指南](docs/installation-guide.md)）：
 
 ```bash
 curl -fsSLO https://www.cdnca.com/downloads/ce/install-control.sh

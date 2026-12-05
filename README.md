@@ -174,7 +174,7 @@ You need two x86_64 Linux servers (Ubuntu 24.04 official; Ubuntu 22.04, Debian 1
 
 ### Step 1: Install the control plane
 
-On the control plane server, download `install-control.sh` from the Community Edition release server and run it (the same files, with SHA256 sums and the release public key, are on [GitHub Releases](https://github.com/CDNCA/cdnca/releases/tag/v1.0.45-ce); for local package files, see the [installation guide](docs/installation-guide.md)):
+On the control plane server, download `install-control.sh` from the Community Edition release server and run it (the same files, with SHA256 sums and the release public key, are on [GitHub Releases](https://github.com/CDNCA/cdnca/releases/tag/v1.0.46-ce); for local package files, see the [installation guide](docs/installation-guide.md)):
 
 ```bash
 curl -fsSLO https://www.cdnca.com/downloads/ce/install-control.sh

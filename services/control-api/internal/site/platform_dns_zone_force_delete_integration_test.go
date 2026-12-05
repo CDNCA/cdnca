@@ -13,8 +13,8 @@ import (
 )
 
 func TestPlatformDNSForceDeleteRegeneratesOnAvailableZone(t *testing.T) {
-	for _, withPackage := range []bool{false, true} {
-		t.Run(fmt.Sprintf("package=%t", withPackage), func(t *testing.T) {
+	for _, scenario := range []struct{ withPackage, randomRecovery bool }{{false, false}, {true, false}, {true, true}} {
+		t.Run(fmt.Sprintf("package=%t/random=%t", scenario.withPackage, scenario.randomRecovery), func(t *testing.T) {
 			f := newCNAMELabelFixture(t)
 			ctx := t.Context()
 			if _, err := f.pool.Exec(ctx, `DELETE FROM dns_zones WHERE scope_id=$1`, f.tenant.scopeID); err != nil {
@@ -40,10 +40,19 @@ func TestPlatformDNSForceDeleteRegeneratesOnAvailableZone(t *testing.T) {
 				IdempotencyKey: "force-next", RequestID: "force-next"}); err != nil {
 				t.Fatal(err)
 			}
+			recoveryDomain := ".next.example"
+			if scenario.randomRecovery {
+				random := true
+				if _, err := dns.CreatePlatformZone(ctx, actor, dnsacme.PlatformZoneRequest{Name: "third.example", RandomAllocation: &random,
+					IdempotencyKey: "force-third", RequestID: "force-third"}); err != nil {
+					t.Fatal(err)
+				}
+				recoveryDomain = ".third.example"
+			}
 			f.intents.UsePlatformDNS(dns)
 			var site Site
 			packageName := ""
-			if withPackage {
+			if scenario.withPackage {
 				packageName = "Business"
 				product, subscription := f.openSharedPackage(t, "", "force-subscription")
 				site = f.createPackageSite(t, "force-test.example", product, subscription)
@@ -91,15 +100,26 @@ func TestPlatformDNSForceDeleteRegeneratesOnAvailableZone(t *testing.T) {
 			}
 			f.completeAllocation(t, site.ID)
 			after, _ := f.claimHostname(t, site.ID)
-			if !strings.HasSuffix(after, ".next.example") || after == before {
+			if !strings.HasSuffix(after, recoveryDomain) || after == before {
 				t.Fatalf("replacement CNAME: %s -> %s", before, after)
 			}
 			settled, err := f.service.Get(ctx, f.owner, site.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
+			if scenario.randomRecovery {
+				_, err := f.service.Update(ctx, f.owner, UpdateRequest{ID: site.ID, ExpectedRevision: settled.Revision,
+					Fields: SiteFields{Domains: settled.Domains, HTTPPorts: []string{"80"}, Origins: []string{"192.0.2.2"},
+						Enabled: false, Status: StatusDisabled, CNAMEDomain: "unrelated.example", PackageID: settled.PackageID,
+						PackageSubscriptionID: settled.PackageSubscriptionID, PackageName: packageName},
+					IdempotencyKey: "force-forged-domain", RequestID: "force-forged-domain"})
+				if err == nil {
+					t.Fatal("a recovered site must not select an unrelated CNAME domain")
+				}
+			}
 			saved, err := f.service.Update(ctx, f.owner, UpdateRequest{ID: site.ID, ExpectedRevision: settled.Revision,
-				Fields: SiteFields{Domains: settled.Domains, HTTPPorts: []string{"80"}, Origins: []string{"192.0.2.2"},
+				Fields: SiteFields{CNAMEMode: stringValue(settled.CNAMEMode), CNAMEDomain: stringValue(settled.CNAMEDomain),
+					CNAMEHostname: stringValue(settled.CNAMEHostname), Domains: settled.Domains, HTTPPorts: []string{"80"}, Origins: []string{"192.0.2.2"},
 					Enabled: false, Status: StatusDisabled, PackageID: settled.PackageID,
 					PackageSubscriptionID: settled.PackageSubscriptionID, PackageName: packageName},
 				IdempotencyKey: "force-save-recovered", RequestID: "force-save-recovered"})

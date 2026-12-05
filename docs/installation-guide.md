@@ -111,7 +111,7 @@ bash install-control.sh upgrade --package "$PWD/cdnca-control-native.tar"
 3. 停服务、切换到新的发布目录、执行数据库迁移
 4. 启动 control-api、agent-gateway、Web 并自检（健康检查与控制台首页）
 
-任一步失败自动回滚：恢复数据库备份、切回原发布目录并重启。版本号相同的新构建（例如 1.0.45 的新一次发布）也按提交号与构建时间升级；已是同一提交时直接提示无需升级。
+任一步失败自动回滚：恢复数据库备份、切回原发布目录并重启。版本号相同的新构建（例如 1.0.46 的新一次发布）也按提交号与构建时间升级；已是同一提交时直接提示无需升级。
 
 每一步都会打印在终端；完整记录用 `journalctl -u cdnca-control-local-upgrade` 查看。升级在 systemd 临时单元里运行，SSH 断开不会打断；中途被打断时用同一个整包再执行一次，从中断处继续。升级后用 `bash install-control.sh check` 核对安装状态。节点不需要重装，主控重启后自动重连。
 

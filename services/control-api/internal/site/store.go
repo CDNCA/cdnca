@@ -3108,9 +3108,6 @@ func prepareCNAMEWriteIntent(ctx context.Context, tx pgx.Tx, actor Actor, ownerI
 	if fields.CNAMEMode != "" && fields.CNAMEMode != mode {
 		return nil, fieldError("cname_mode", "follows the package subscription")
 	}
-	if fields.CNAMEDomain != "" && fields.CNAMEDomain != domain {
-		return nil, fieldError("cname_domain", "follows the package subscription ("+domain+")")
-	}
 	if fields.CNAMEHostname != "" && fields.CNAMEHostname != hostname {
 		return nil, fieldError("cname_hostname", "follows the package subscription")
 	}
@@ -3156,6 +3153,11 @@ func prepareCNAMEWriteIntent(ctx context.Context, tx pgx.Tx, actor Actor, ownerI
 		if err != nil {
 			return nil, err
 		}
+	}
+	echoedRecoveryDomain := policyZonesRetired && currentSubscription != nil &&
+		*currentSubscription == *fields.PackageSubscriptionID && fields.CNAMEDomain == stringValue(currentDomain)
+	if fields.CNAMEDomain != "" && fields.CNAMEDomain != domain && !echoedRecoveryDomain {
+		return nil, fieldError("cname_domain", "follows the package subscription ("+domain+")")
 	}
 	samePolicy := found && currentSubscription != nil && *currentSubscription == *fields.PackageSubscriptionID &&
 		stringValue(currentMode) == mode && (currentZoneRetired || policyZonesRetired || stringValue(currentDomain) == domain && stringValue(currentHostname) == hostname)
