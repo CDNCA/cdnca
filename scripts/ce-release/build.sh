@@ -34,6 +34,10 @@ skip() { case ",${CDNCA_SKIP:-}," in *",$1,"*) return 0 ;; esac; return 1; }
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 step() { local name=$1; shift; log "$name"; "$@" >"$LOG/$name.log" 2>&1 || { tail -30 "$LOG/$name.log" >&2; die "$name 失败（$LOG/$name.log）"; }; }
 
+# Complete Git ancestry gives every descendant a strictly greater signed node sequence.
+[ "$(git -C "$ROOT" rev-parse --is-shallow-repository)" = false ] || die '发布需要完整 Git 历史：先 git fetch --unshallow origin'
+RELEASE_SEQUENCE=$(git -C "$ROOT" rev-list --count "$COMMIT")
+
 [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ] || die '工作区有未提交改动：打包只认已提交并推送的源码'
 [ "$(git -C "$ROOT" ls-remote --exit-code origin "$REMOTE_REF" | cut -f1)" = "$COMMIT" ] || die "$COMMIT 不是远端 $REMOTE_REF 的头：先推送（或设 CDNCA_REMOTE_REF）"
 for f in "$NATS_DIR/nats-server-2.12.15-cdnca.1" "$NATS_DIR/NATS-LICENSE" "$OPENRESTY_ARCHIVE"; do
@@ -158,7 +162,7 @@ if ! skip edge && [ ! -s "$N/SHA256SUMS" ]; then
   done
   find "$P/packaging" -type d -exec chmod 0755 {} +
   step edge-bundle-prepare env GOWORK=off go -C "$ROOT/agents/edge-agent" run ./packaging/helper/cmd/cdnca-edge-release-bundle prepare \
-    --release-dir "$E/output" --release-sequence 1 --output-dir "$OUT/bundle"
+    --release-dir "$E/output" --release-sequence "$RELEASE_SEQUENCE" --output-dir "$OUT/bundle"
   sign "$OUT/bundle/manifest.signing-data" "$OUT/manifest.sig"
   step edge-bundle-finalize env GOWORK=off go -C "$ROOT/agents/edge-agent" run ./packaging/helper/cmd/cdnca-edge-release-bundle finalize \
     --prepared-dir "$OUT/bundle" --signature "$OUT/manifest.sig.raw" --public-key "$K/public.pem" --download-base-url "$DOWNLOAD_BASE"

@@ -224,3 +224,5 @@ docker run -d --name cdnca-node --restart unless-stopped --privileged --cgroupns
 - [架构设计](./architecture.md)
 - [开发者入口](./developer/README.md)
 - [协议契约](./protocol-contracts.md)
+
+社区节点发布序号按完整 Git 历史的提交数量生成，后代提交严格递增。正式构建拒绝浅克隆；构建前先运行 `git fetch --unshallow origin` 补齐历史。节点继续拒绝低序号或同序号不同内容的包，不清空已接受的序号来升级。
