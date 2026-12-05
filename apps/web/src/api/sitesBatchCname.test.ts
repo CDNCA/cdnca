@@ -76,9 +76,20 @@ describe('sitesApi CNAME regeneration batch contract', () => {
     }))
   })
 
+  it('accepts the durable queued receipt while the previous CNAME zone is retired', async () => {
+    const site = queuedSite({ cname_state: 'failed', cname_failure_code: 'cname_zone_reassigned' })
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({
+      items: [{ id: siteID, status: 'queued', site }],
+    }))
+
+    await expect(sitesApi.batchAction('tenant-token', input, 'retired-zone-retry'))
+      .resolves.toEqual({ items: [{ id: siteID, status: 'queued', site }] })
+  })
+
   it.each([
     ['missing task identity', { id: siteID, status: 'queued', site: queuedSite({ cname_task_id: null }) }],
     ['non-pending CNAME state', { id: siteID, status: 'queued', site: queuedSite({ cname_state: 'failed' }) }],
+    ['retired zone without task identity', { id: siteID, status: 'queued', site: queuedSite({ cname_state: 'failed', cname_failure_code: 'cname_zone_reassigned', cname_task_id: null }) }],
     ['updated instead of queued', { id: siteID, status: 'updated', site: queuedSite() }],
     ['queued for a non-regeneration action', { id: siteID, status: 'queued', site: queuedSite() }, 'enable'],
   ])('rejects %s', async (_name, item, action = 'regenerate_cname') => {

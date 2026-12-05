@@ -1399,7 +1399,8 @@ function batchItemResult(value: unknown): BatchSiteActionItemResult | null {
       const site = siteDetail(result.site)
       const taskID = site.basic.cname_task_id
       return site.id === result.id &&
-        site.basic.cname_state === 'pending' &&
+        (site.basic.cname_state === 'pending' ||
+          (site.basic.cname_state === 'failed' && site.basic.cname_failure_code === 'cname_zone_reassigned')) &&
         typeof taskID === 'string' &&
         uuidPattern.test(taskID) &&
         taskID === taskID.toLowerCase()

@@ -3,7 +3,7 @@
 # 安装进度：docker exec cdnca-control journalctl -fu cdnca-docker-firstboot
 services:
   control:
-    image: cdnca/control:${CDNCA_VERSION:?set CDNCA_VERSION, e.g. 1.0.46}-ce
+    image: cdnca/control:${CDNCA_VERSION:?set CDNCA_VERSION, e.g. 1.0.48}-ce
     container_name: cdnca-control
     privileged: true
     cgroup: private
