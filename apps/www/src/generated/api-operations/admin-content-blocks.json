@@ -1,0 +1,482 @@
+{
+ "id": "admin-content-blocks",
+ "prefix": "/v1/admin/content-blocks",
+ "operations": [
+  {
+   "operation_id": "adminListContentBlocks",
+   "method": "GET",
+   "path": "/v1/admin/content-blocks",
+   "summary": "List every content block (platform, security_policies.read)",
+   "summary_zh": "列出全部内容封禁（平台，security_policies.read）",
+   "auth": [
+    "bearer"
+   ],
+   "params": [
+    {
+     "name": "site_id",
+     "in": "query",
+     "type": "string(uuid)"
+    },
+    {
+     "name": "scope",
+     "in": "query",
+     "type": "string: global",
+     "description": "global lists only platform-wide items."
+    },
+    {
+     "name": "status",
+     "in": "query",
+     "type": "string: active / lifted"
+    },
+    {
+     "name": "q",
+     "in": "query",
+     "type": "string",
+     "description": "Searches host, path, reason and website domain."
+    },
+    {
+     "name": "limit",
+     "in": "query",
+     "type": "integer"
+    },
+    {
+     "name": "offset",
+     "in": "query",
+     "type": "integer"
+    }
+   ],
+   "responses": [
+    {
+     "status": "200",
+     "description": "One page of content blocks, newest first.",
+     "fields": [
+      {
+       "name": "items",
+       "type": "array<ContentBlock>",
+       "required": true
+      },
+      {
+       "name": "total",
+       "type": "integer",
+       "required": true
+      }
+     ]
+    },
+    {
+     "status": "400",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    },
+    {
+     "status": "401",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    },
+    {
+     "status": "403",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    }
+   ]
+  },
+  {
+   "operation_id": "adminCreateContentBlock",
+   "method": "POST",
+   "path": "/v1/admin/content-blocks",
+   "summary": "Block a URL platform-wide or a URL or path of any website (platform, security_policies.manage)",
+   "summary_zh": "新增内容封禁（平台，可全局，security_policies.manage）",
+   "auth": [
+    "bearer"
+   ],
+   "body": {
+    "content_types": [
+     "application/json"
+    ],
+    "required": true,
+    "fields": [
+     {
+      "name": "site_id",
+      "type": "string(uuid) | null(uuid)",
+      "description": "The website; null (platform only) blocks a URL on every website serving its host."
+     },
+     {
+      "name": "match",
+      "type": "string: url / url_prefix / path / path_prefix",
+      "required": true,
+      "description": "url: the URL exactly; url_prefix: every URL starting with it; path: the path on any of the website's domains; path_prefix: every path starting with it. The query string is not compared."
+     },
+     {
+      "name": "target",
+      "type": "string",
+      "required": true,
+      "description": "A URL (url, url_prefix; scheme optional) or a path starting with / (path, path_prefix)."
+     },
+     {
+      "name": "resource_type",
+      "type": "string:  / image / video / audio",
+      "description": "Only images, videos or audio (by extension or response Content-Type); '' any content."
+     },
+     {
+      "name": "reason",
+      "type": "string",
+      "required": true
+     }
+    ]
+   },
+   "responses": [
+    {
+     "status": "201",
+     "description": "The content block.",
+     "fields": [
+      {
+       "name": "id",
+       "type": "string(uuid)",
+       "required": true
+      },
+      {
+       "name": "site_id",
+       "type": "string(uuid) | null(uuid)",
+       "required": true
+      },
+      {
+       "name": "site_domain",
+       "type": "string"
+      },
+      {
+       "name": "match",
+       "type": "string: url / url_prefix / path / path_prefix",
+       "required": true
+      },
+      {
+       "name": "host",
+       "type": "string",
+       "required": true,
+       "description": "The URL's host ('' for path matches)."
+      },
+      {
+       "name": "path",
+       "type": "string",
+       "required": true
+      },
+      {
+       "name": "resource_type",
+       "type": "string:  / image / video / audio",
+       "required": true
+      },
+      {
+       "name": "reason",
+       "type": "string",
+       "required": true
+      },
+      {
+       "name": "status",
+       "type": "string: active / lifted",
+       "required": true
+      },
+      {
+       "name": "platform",
+       "type": "boolean",
+       "required": true,
+       "description": "Set by a platform administrator."
+      },
+      {
+       "name": "created_by",
+       "type": "string",
+       "required": true
+      },
+      {
+       "name": "created_at",
+       "type": "string(date-time)",
+       "required": true
+      },
+      {
+       "name": "lifted_by",
+       "type": "string"
+      },
+      {
+       "name": "lifted_at",
+       "type": "string(date-time) | null(date-time)"
+      },
+      {
+       "name": "lift_reason",
+       "type": "string"
+      },
+      {
+       "name": "updated_at",
+       "type": "string(date-time)",
+       "required": true
+      },
+      {
+       "name": "republished_sites",
+       "type": "integer",
+       "description": "Websites whose next release the write changed."
+      },
+      {
+       "name": "read_only",
+       "type": "boolean",
+       "required": true,
+       "description": "This account cannot lift or delete it."
+      }
+     ]
+    },
+    {
+     "status": "400",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    },
+    {
+     "status": "401",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    },
+    {
+     "status": "403",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    },
+    {
+     "status": "404",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    },
+    {
+     "status": "409",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    }
+   ]
+  },
+  {
+   "operation_id": "adminImportContentBlocks",
+   "method": "POST",
+   "path": "/v1/admin/content-blocks/import",
+   "summary": "Import up to 5000 content blocks (platform, security_policies.manage)",
+   "summary_zh": "批量导入内容封禁（平台，security_policies.manage）",
+   "auth": [
+    "bearer"
+   ],
+   "body": {
+    "content_types": [
+     "application/json"
+    ],
+    "required": true,
+    "fields": [
+     {
+      "name": "items",
+      "type": "array<ContentBlockInput>",
+      "required": true
+     }
+    ]
+   },
+   "responses": [
+    {
+     "status": "200",
+     "description": "The created items and the refused input lines.",
+     "fields": [
+      {
+       "name": "created",
+       "type": "array<ContentBlock>",
+       "required": true
+      },
+      {
+       "name": "refused",
+       "type": "array<object>",
+       "required": true
+      }
+     ]
+    },
+    {
+     "status": "400",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    },
+    {
+     "status": "401",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    },
+    {
+     "status": "403",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    }
+   ]
+  },
+  {
+   "operation_id": "adminDeleteContentBlock",
+   "method": "DELETE",
+   "path": "/v1/admin/content-blocks/{id}",
+   "summary": "Delete a content block (platform, security_policies.manage)",
+   "summary_zh": "删除内容封禁（平台，security_policies.manage）",
+   "auth": [
+    "bearer"
+   ],
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "type": "string(uuid)",
+     "required": true
+    }
+   ],
+   "responses": [
+    {
+     "status": "204",
+     "description": "Deleted; an active item is gone from the next release."
+    },
+    {
+     "status": "400",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    },
+    {
+     "status": "401",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    },
+    {
+     "status": "403",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    },
+    {
+     "status": "404",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    }
+   ]
+  },
+  {
+   "operation_id": "adminLiftContentBlock",
+   "method": "POST",
+   "path": "/v1/admin/content-blocks/{id}/lift",
+   "summary": "Lift an active content block (platform, security_policies.manage)",
+   "summary_zh": "解封内容封禁（平台，security_policies.manage）",
+   "auth": [
+    "bearer"
+   ],
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "type": "string(uuid)",
+     "required": true
+    }
+   ],
+   "body": {
+    "content_types": [
+     "application/json"
+    ],
+    "required": true,
+    "fields": [
+     {
+      "name": "reason",
+      "type": "string"
+     }
+    ]
+   },
+   "responses": [
+    {
+     "status": "200",
+     "description": "The content block.",
+     "fields": [
+      {
+       "name": "id",
+       "type": "string(uuid)",
+       "required": true
+      },
+      {
+       "name": "site_id",
+       "type": "string(uuid) | null(uuid)",
+       "required": true
+      },
+      {
+       "name": "site_domain",
+       "type": "string"
+      },
+      {
+       "name": "match",
+       "type": "string: url / url_prefix / path / path_prefix",
+       "required": true
+      },
+      {
+       "name": "host",
+       "type": "string",
+       "required": true,
+       "description": "The URL's host ('' for path matches)."
+      },
+      {
+       "name": "path",
+       "type": "string",
+       "required": true
+      },
+      {
+       "name": "resource_type",
+       "type": "string:  / image / video / audio",
+       "required": true
+      },
+      {
+       "name": "reason",
+       "type": "string",
+       "required": true
+      },
+      {
+       "name": "status",
+       "type": "string: active / lifted",
+       "required": true
+      },
+      {
+       "name": "platform",
+       "type": "boolean",
+       "required": true,
+       "description": "Set by a platform administrator."
+      },
+      {
+       "name": "created_by",
+       "type": "string",
+       "required": true
+      },
+      {
+       "name": "created_at",
+       "type": "string(date-time)",
+       "required": true
+      },
+      {
+       "name": "lifted_by",
+       "type": "string"
+      },
+      {
+       "name": "lifted_at",
+       "type": "string(date-time) | null(date-time)"
+      },
+      {
+       "name": "lift_reason",
+       "type": "string"
+      },
+      {
+       "name": "updated_at",
+       "type": "string(date-time)",
+       "required": true
+      },
+      {
+       "name": "republished_sites",
+       "type": "integer",
+       "description": "Websites whose next release the write changed."
+      },
+      {
+       "name": "read_only",
+       "type": "boolean",
+       "required": true,
+       "description": "This account cannot lift or delete it."
+      }
+     ]
+    },
+    {
+     "status": "400",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    },
+    {
+     "status": "401",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    },
+    {
+     "status": "403",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    },
+    {
+     "status": "404",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    },
+    {
+     "status": "409",
+     "description": "validation_error, not_found, permission_denied, content_block_exists, content_block_host_not_served or content_block_lifted."
+    }
+   ]
+  }
+ ]
+}
