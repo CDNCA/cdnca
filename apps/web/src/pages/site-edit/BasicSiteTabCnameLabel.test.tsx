@@ -1,9 +1,10 @@
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App } from 'antd'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SiteBasicConfig, SiteDetail, SiteOriginPool } from '../../api/sites'
+import { siteCnameApi } from '../../api/siteCname'
 import { useSessionStore } from '../../auth/session'
 import i18n from '../../i18n'
 import { renderWithProviders } from '../../test/render'
@@ -33,33 +34,39 @@ function renderTab(role: 'admin' | 'user', value: SiteBasicConfig) {
 beforeEach(async () => {
   await i18n.changeLanguage('zh-CN')
   useSessionStore.setState({ accessToken: 'access-token', sessionEpoch: 1, status: 'authenticated' } as never)
-  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ label: '' }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+  vi.spyOn(siteCnameApi, 'options').mockResolvedValue({ domains: ['cdn86.com', 'next.example.com'], allow_custom_label: true, follows_package: false })
 })
 afterEach(() => { vi.restoreAllMocks() })
 
-// 只有平台管理员能改 CNAME 主机名；用户只读并可复制。
+// CNAME 更换按站点权限读取域名候选并独立提交。
 describe('BasicSiteTab CNAME hostname', () => {
   it('lets an administrator fill the hostname of a site-mode CNAME and previews it', async () => {
     const user = userEvent.setup({ delay: null })
     renderTab('admin', basic)
     await user.click(screen.getByRole('button', { name: '更改CNAME' }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: '指定更换' })).toBeEnabled())
+    await user.click(screen.getByRole('radio', { name: '指定更换' }))
     const input = await screen.findByRole('textbox', { name: '主机名' })
     await waitFor(() => expect(input).toBeEnabled())
     await user.type(input, 'shop')
     expect(screen.getByTestId('cname-label-preview')).toHaveTextContent('shop.cdn86.com')
   })
 
-  it('does not offer the name editor to a package-mode site', async () => {
+  it('offers random or specified replacement with a server-provided domain selector', async () => {
     const user = userEvent.setup({ delay: null })
-    renderTab('admin', { ...basic, cname_mode: 'package', package_id: 'p1', package_subscription_id: 's1', package_name: '商务版' })
+    renderTab('admin', basic)
     await user.click(screen.getByRole('button', { name: '更改CNAME' }))
-    expect(screen.queryByRole('button', { name: '保存主机名' })).toBeNull()
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('radio', { name: '随机更换' })).toBeChecked()
+    expect(within(dialog).getByRole('radio', { name: '指定更换' })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('textbox', { name: '域名' })).toBeNull()
+    expect(within(dialog).getByRole('combobox', { name: '域名' })).toBeInTheDocument()
   })
 
-  it('shows a user the CNAME read-only with a copy button and no change entry', () => {
+  it('offers an authorized user a change entry and a copy button', () => {
     renderTab('user', basic)
     expect(screen.getAllByText('n0kkk8g1.cdn86.com').length).toBeGreaterThan(0)
     expect(screen.getByRole('button', { name: '复制CNAME' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '更改CNAME' })).toBeNull()
+    expect(screen.getByRole('button', { name: '更改CNAME' })).toBeEnabled()
   })
 })

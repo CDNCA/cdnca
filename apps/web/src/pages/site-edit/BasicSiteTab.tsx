@@ -35,7 +35,7 @@ import { SiteOriginStatusCard } from './SiteOriginStatusCard'
 import CnameFailureReason from './CnameFailureReason'
 import CnameFailureActions from './CnameFailureActions'
 import CnamePending from './CnamePending'
-import CnameLabelEditor from '../../components/CnameLabelEditor'
+import SiteCnameChangeModal from './SiteCnameChangeModal'
 import { cnameFailureText } from './cnameFailureText'
 import { SiteGroupSelect } from './SitePackageGroupSelects'
 import '../../i18n/siteOriginForwarding'
@@ -133,7 +133,6 @@ export default function BasicSiteTab({
   const { t, i18n } = useTranslation(['sites', 'cnameAllocations', 'siteOriginForwarding'])
   const { t: tW } = useTranslation('originWeight')
   const { t: tCname } = useTranslation('siteCnameRegeneration')
-  const { t: tLabel } = useTranslation('cnameLabel')
   const queryClient = useQueryClient()
   const { modal } = App.useApp()
   const { t: tHttps } = useTranslation('siteHttps')
@@ -156,8 +155,6 @@ export default function BasicSiteTab({
   const [domainsOpen, setDomainsOpen] = useState(false)
   const [domainsDraft, setDomainsDraft] = useState('')
   const [cnameOpen, setCnameOpen] = useState(false)
-  const [cnameDomain, setCnameDomain] = useState('')
-  const [cnameHostname, setCnameHostname] = useState('')
   // 主机名保存后服务端已重新生成 CNAME：关闭弹窗，让本站点的详情重新读取。
   const onCnameLabelSaved = () => {
     setCnameOpen(false)
@@ -315,20 +312,9 @@ export default function BasicSiteTab({
                   {tCname('action')}
                 </Button>
               ) : null}
-              {role === 'admin' ? (
-                <Button
-                  type="link"
-                  size="small"
-                  disabled={readOnly || !canManageDNS}
-                  onClick={() => {
-                    setCnameDomain(value.cname_domain ?? '')
-                    setCnameHostname(value.cname_hostname ?? '')
-                    setCnameOpen(true)
-                  }}
-                >
-                  {t('edit.actions.changeCname')}
-                </Button>
-              ) : null}
+              <Button type="link" size="small" disabled={readOnly || !canManageDNS} onClick={() => setCnameOpen(true)}>
+                {t('edit.actions.changeCname')}
+              </Button>
             </div>
           </div>
         </div>
@@ -514,21 +500,8 @@ export default function BasicSiteTab({
         <p className="site-basic-modal-help">{t('edit.basic.help.domains')}</p>
       </Modal>
 
-      <Modal title={t('edit.actions.changeCname')} open={cnameOpen} width={MODAL_WIDTH.S} onCancel={() => setCnameOpen(false)}
-        footer={<ModalFooter okText={t('actions.confirm')} cancelText={t('actions.cancel')} okDisabled={readOnly || !canManageDNS || !cnameDomain.trim()} onCancel={() => setCnameOpen(false)}
-            onOk={() => { onChange({ ...value, cname_domain: cnameDomain.trim(), cname_hostname: cnameHostname.trim(), cname_regenerate: true }); setCnameOpen(false) }} />}>
-        <div className="site-basic-modal-fields">
-          {value.cname_mode === 'package' ? (
-            <label><span>{t('cnameAllocations:columns.hostname')}</span><Input aria-label={t('cnameAllocations:columns.hostname')} value={cnameHostname} onChange={(event) => setCnameHostname(event.target.value)} /></label>
-          ) : (
-            <label><span>{tLabel('hostname')}</span>
-              <CnameLabelEditor kind="site" subjectID={detail.id} mode="full" domain={value.cname_domain ?? ''}
-                disabled={readOnly || !canManageDNS} onSaved={onCnameLabelSaved} />
-            </label>
-          )}
-          <label><span>{t('cnameAllocations:columns.domain')}</span><Input aria-label={t('cnameAllocations:columns.domain')} value={cnameDomain} onChange={(event) => setCnameDomain(event.target.value)} /></label>
-        </div>
-      </Modal>
+      {cnameOpen ? <SiteCnameChangeModal key={detail.id} detail={detail} disabled={readOnly || !canManageDNS}
+        accessToken={accessToken} onClose={() => setCnameOpen(false)} onSaved={onCnameLabelSaved} /> : null}
 
       <Modal className="site-origin-modal" title={editingOrigin === null ? t('edit.basic.origin.addTitle') : t('edit.basic.origin.editTitle')} open={originOpen} width={MODAL_WIDTH.S} onCancel={closeOrigin}
         footer={<ModalFooter okText={t('actions.confirm')} cancelText={t('actions.cancel')} okDisabled={originReadOnly || !originDraft.host.trim()} onCancel={closeOrigin} onOk={saveOrigin} />}>

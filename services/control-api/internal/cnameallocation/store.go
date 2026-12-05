@@ -171,7 +171,10 @@ func (store *Store) Allocate(ctx context.Context, req AllocateRequest) (Allocati
 		}
 		var reassign bool
 		if req.Regenerate {
-			if err := tx.QueryRow(ctx, `SELECT site_cname_zone_retired_713($1,$2)`, req.TargetScopeID, req.SiteID).Scan(&reassign); err != nil {
+			// A retired binding falls back only when the request has no usable
+			// replacement zone. Keep an explicitly selected available domain.
+			if err := tx.QueryRow(ctx, `SELECT site_cname_zone_retired_713($1,$2) AND NOT EXISTS (`+
+				usableZone+` AND lower(zone.name)=lower($3))`, req.TargetScopeID, req.SiteID, req.Domain).Scan(&reassign); err != nil {
 				return err
 			}
 			if reassign {

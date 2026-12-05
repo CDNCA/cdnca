@@ -46,3 +46,33 @@
 .site-group-select { display: grid; min-width: 0; gap: 4px; }
 .site-group-empty { color: var(--cdnca-color-text-secondary); font-size: 12px; line-height: 18px; }
 .site-basic-fact-tip.site-form-row-tip { width: 20px; height: 20px; vertical-align: -5px; }
+
+/* CNAME 的状态、等待说明和操作按本列宽度换行，不挤出基本信息网格。 */
+.site-edit-v4 .site-basic-cname {
+  max-width: 100%;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.site-edit-v4 .site-basic-cname > strong {
+  max-width: 100%;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.site-edit-v4 .site-basic-cname > .site-cname-poll-timeout {
+  min-width: 0;
+  flex: 1 1 100%;
+}
+
+.site-edit-v4 .site-basic-cname .ant-btn {
+  max-width: 100%;
+  min-height: 24px;
+  height: auto;
+  white-space: normal;
+}
+
+.site-edit-v4 .site-basic-cname .ant-btn > span {
+  min-width: 0;
+}

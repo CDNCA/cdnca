@@ -972,6 +972,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/site-defaults", s.handleCreateSiteDefault)
 	mux.HandleFunc("PATCH /v1/site-defaults/{id}", s.handleUpdateSiteDefault)
 	mux.HandleFunc("DELETE /v1/site-defaults/{id}", s.handleDeleteSiteDefault)
+	mux.HandleFunc("GET /v1/sites/{id}/cname-options", s.handleGetSiteCNAMEOptions)
+	mux.HandleFunc("PUT /v1/sites/{id}/cname", s.handleChangeSiteCNAME)
 	mux.HandleFunc("GET /v1/sites/{id}", s.handleGetSite)
 	mux.HandleFunc("PATCH /v1/sites/{id}", s.handleUpdateSite)
 	mux.HandleFunc("DELETE /v1/sites/{id}", s.handleDeleteSite)

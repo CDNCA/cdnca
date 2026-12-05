@@ -8,7 +8,7 @@
 | [`control.yaml`](../../api/openapi/v1/control.yaml) | 0.1.0 | 706 | 客户主控身份、账户、账务、套餐商业、节点、分析、任务、站点发布、缓存与安全 |
 | [`dns-acme.yaml`](../../api/openapi/v1/dns-acme.yaml) | 0.1.0 | 48 | DNS provider、zone、record 和证书订单基础契约 |
 | [`license.yaml`](../../api/openapi/v1/license.yaml) | 0.8.0 | 211 | Operator、许可证、发布、插件供应链、签名者撤销、平台策略和安装接口 |
-| [`sites.yaml`](../../api/openapi/v1/sites.yaml) | 0.1.0 | 26 | 网站、源站、锁定和批量动作 |
+| [`sites.yaml`](../../api/openapi/v1/sites.yaml) | 0.1.0 | 28 | 网站、源站、锁定和批量动作 |
 <!-- generated:openapi-counts:end -->
 
 完整 method/path/`operationId` 见 [OpenAPI 索引](openapi-index.md)。索引由

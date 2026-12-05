@@ -711,7 +711,7 @@ func (source *dnsReconcileRecoveryTenantSource) PendingTenants(ctx context.Conte
 			OR claim.state IN ('succeeded','not_applied','conflict')
 		) AND (
 			claim.phase='commit' OR job.state IN ('failed','partial_failed')
-		) AND latest.status IN ('applying','ready_to_commit','failed','commit_failed')
+		) AND latest.status IN ('applying','propagating','ready_to_commit','failed','commit_failed')
 		  AND latest.result_snapshot ->
 		      (CASE claim.phase WHEN 'apply' THEN 'Operations' ELSE 'DeferredDeletes' END) ->
 		      (claim.operation_ordinal-1) ->> 'ClientRequestID'=claim.client_request_id
@@ -1259,7 +1259,7 @@ func prepareDNSReconcileRecoveryResult(candidate dnsReconcileRecoveryCandidate) 
 		json.Unmarshal(candidate.resultSnapshot, &result) != nil || result.TenantID != candidate.tenantID ||
 		result.SiteID != candidate.siteID || result.ZoneID != candidate.zoneID ||
 		result.Status != dnscheck.TaskApplying && result.Status != dnscheck.TaskReadyToCommit &&
-			result.Status != dnscheck.TaskFailed && result.Status != dnscheck.TaskCommitFailed {
+			result.Status != dnscheck.TaskFailed && result.Status != dnscheck.TaskCommitFailed && result.Status != dnscheck.TaskPropagating {
 		return dnscheck.ReconcileResult{}, dnsreconcile.ErrUnavailable
 	}
 	var target *dnscheck.OperationResult
@@ -1284,7 +1284,7 @@ func prepareDNSReconcileRecoveryResult(candidate dnsReconcileRecoveryCandidate) 
 		result.ErrorCode == target.ErrorCode
 	if target.ClientRequestID != candidate.clientRequestID || target.Operation != operation ||
 		!inFlight && !pending ||
-		candidate.phase == "apply" && result.Status != dnscheck.TaskApplying && result.Status != dnscheck.TaskFailed ||
+		candidate.phase == "apply" && result.Status != dnscheck.TaskApplying && result.Status != dnscheck.TaskFailed && result.Status != dnscheck.TaskPropagating ||
 		candidate.phase == "commit" && result.Status != dnscheck.TaskReadyToCommit && result.Status != dnscheck.TaskCommitFailed {
 		return dnscheck.ReconcileResult{}, dnsreconcile.ErrUnavailable
 	}

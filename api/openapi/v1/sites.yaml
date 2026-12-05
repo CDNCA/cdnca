@@ -300,6 +300,91 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /v1/sites/{id}/cname-options:
+    parameters:
+      - $ref: '#/components/parameters/SiteID'
+    get:
+      operationId: getSiteCNAMEOptions
+      summary: Read available site CNAME domains
+      x-summary-zh: "读取网站可用的 CNAME 域名"
+      x-required-permissions: [sites.read]
+      description: >-
+        Read-only. Domains come only from active DNS providers and usable zones
+        in this site's scope. Disabled, retired, failed and blocked domains are
+        excluded. No credentials are returned. follows_package is always false.
+        allow_custom_label reflects current sites.manage and dns.manage permissions
+        and the site's lock state.
+      responses:
+        '200':
+          description: Available domains and effective editing permissions.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [domains, allow_custom_label, follows_package]
+                properties:
+                  domains: {type: array, uniqueItems: true, items: {type: string}}
+                  allow_custom_label: {type: boolean}
+                  follows_package: {type: boolean, const: false}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/sites/{id}/cname:
+    parameters:
+      - $ref: '#/components/parameters/SiteID'
+    put:
+      operationId: changeSiteCNAME
+      summary: Replace a site CNAME
+      x-summary-zh: "随机或指定更换网站 CNAME"
+      security: [{bearerAuth: []}]
+      x-required-permissions: [sites.manage, dns.manage]
+      description: >-
+        A signed-in tenant or platform administrator changes this site's
+        independent CNAME. Other sites are never changed. The selected
+        domain must still occur in cname-options when the transaction commits,
+        otherwise cname_domain_unavailable is returned. Random clears a custom
+        name; specified supplies a valid DNS label. Domain, name, site version,
+        audit and durable DNS intent commit together. The working CNAME is kept
+        until the provider confirms the replacement. expected_version guards
+        concurrent edits. Retry an unknown outcome with the same payload and
+        Idempotency-Key; a different payload returns idempotency_conflict.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version, mode, domain]
+              properties:
+                expected_version: {type: integer, minimum: 1}
+                mode: {type: string, enum: [random, specified]}
+                domain: {type: string, minLength: 1, maxLength: 253}
+                label: {type: string, minLength: 1, maxLength: 63, pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'}
+              allOf:
+                - if: {properties: {mode: {const: specified}}}
+                  then: {required: [label]}
+                - if: {properties: {mode: {const: random}}}
+                  then: {not: {required: [label]}}
+      responses:
+        '200':
+          description: Queued replacement, or the stored identical receipt.
+          headers:
+            ETag: {$ref: '#/components/headers/SiteETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SiteDetail'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /v1/sites/{id}/origin-routing:
     parameters:
       - $ref: '#/components/parameters/SiteID'

@@ -1098,7 +1098,7 @@ function originCompatibilityEndpoint(origin: Pick<SiteOrigin, 'host' | 'port'>):
   return origin.host.includes(':') ? `[${origin.host}]:${origin.port}` : `${origin.host}:${origin.port}`
 }
 
-function siteDetail(body: unknown): SiteDetail {
+export function siteDetail(body: unknown): SiteDetail {
   const rawDomains = typeof body === 'object' && body !== null && (body as SiteDetail).basic
     ? (body as SiteDetail).basic.domains
     : null
