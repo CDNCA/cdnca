@@ -693,7 +693,9 @@ func TestDurableUpgradeStoreRejectsReplacedDurablePathChainIntegrationRED(t *tes
 	}{
 		{name: "root symlink", path: func(root string, _ *DurableUpgradeStore) string { return root }, symlink: true},
 		{name: "state inode", path: func(_ string, store *DurableUpgradeStore) string { return store.disk.stateDir }},
-		{name: "lock inode", path: func(_ string, store *DurableUpgradeStore) string { return store.disk.lockPath }},
+		{name: "lock inode", path: func(_ string, store *DurableUpgradeStore) string {
+			return filepath.Join(store.disk.stateDir, store.fs.lockFile.Name())
+		}},
 		{name: "wire inode", path: func(_ string, store *DurableUpgradeStore) string { return store.wireDir }},
 		{name: "inbox symlink", path: func(_ string, store *DurableUpgradeStore) string { return store.inboxDir }, symlink: true},
 		{name: "claims inode", path: func(_ string, store *DurableUpgradeStore) string { return store.claimsDir }},

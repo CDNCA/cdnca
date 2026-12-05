@@ -217,7 +217,11 @@ func newAnchoredUpgradeFS(disk *diskStore, withWire bool) (_ *anchoredUpgradeFS,
 	if fs.verified, err = fs.bindDirectory(fs.staging, "verified"); err != nil {
 		return nil, err
 	}
-	if fs.lockFile, err = fs.bindLock(fs.state, "upgrade.lock"); err != nil {
+	lockName := "upgrade.lock"
+	if withWire {
+		lockName = "upgrade-wire.lock"
+	}
+	if fs.lockFile, err = fs.bindLock(fs.state, lockName); err != nil {
 		return nil, err
 	}
 	if withWire {
@@ -959,6 +963,19 @@ func (r *UpgradeRuntime) processCommand(ctx context.Context, command AcceptedUpg
 			}
 			if pending && plan.PlanID == command.Command.PlanID && plan.Revision == command.Command.PlanRevision {
 				if errors.Is(err, ErrUpgradeExecutionExpired) {
+					// Expiry permits recovery of this exact signed plan, not another command
+					// carrying the same plan ID and revision. Signatures and target were checked
+					// before verifyUpgradeExecution reported expiry.
+					envelope, decodeErr := decodeUpgradeExecution(command.Command.SignedExecution)
+					commandPlan, planErr := upgradeExecutionPlan(envelope)
+					signature, signatureErr := base64.RawURLEncoding.DecodeString(envelope.EdgeSignature)
+					commandPlan.Signature.Value = base64.RawStdEncoding.EncodeToString(signature)
+					commandDigest, commandDigestErr := planDigest(commandPlan)
+					journalDigest, journalDigestErr := planDigest(plan)
+					if decodeErr != nil || planErr != nil || signatureErr != nil || commandDigestErr != nil ||
+						journalDigestErr != nil || commandDigest != journalDigest {
+						return ErrReplay
+					}
 					// The agent already runs the plan's target version: close it.
 					result, closed, closeErr := r.manager.closeReplacedAtTarget(ctx, plan)
 					if closed {

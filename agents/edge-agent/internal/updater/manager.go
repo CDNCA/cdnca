@@ -234,7 +234,13 @@ func (m *Manager) prepareLocked(ctx context.Context, plan Plan) (preparedUpgrade
 		return preparedUpgrade{}, nil, ErrInvalidPlan
 	}
 	resume := existing != nil && existing.Plan.PlanID == plan.PlanID && existing.Plan.Revision == plan.Revision && existing.Digest == digest
-	if err := validatePlan(plan, m.config, m.clock.Now().UTC(), resume); err != nil {
+	validationConfig := m.config
+	if resume && existing.Phase == phaseDone {
+		// Only replaying a completed transaction: its original agent version may no
+		// longer be running. Keep every other validation against the current config.
+		validationConfig.AgentVersion = plan.CurrentVersion
+	}
+	if err := validatePlan(plan, validationConfig, m.clock.Now().UTC(), resume); err != nil {
 		return preparedUpgrade{}, nil, err
 	}
 	if existing != nil {
@@ -321,7 +327,12 @@ func (m *Manager) processPrepared(ctx context.Context, plan Plan, installerTrans
 }
 
 func (m *Manager) processPreparedLocked(ctx context.Context, plan Plan, value *transaction) (Result, error) {
-	if err := validatePlan(plan, m.config, m.clock.Now().UTC(), true); err != nil {
+	validationConfig := m.config
+	if value.Phase == phaseDone {
+		// processPrepared already matched the plan digest and installer transaction ID.
+		validationConfig.AgentVersion = plan.CurrentVersion
+	}
+	if err := validatePlan(plan, validationConfig, m.clock.Now().UTC(), true); err != nil {
 		return Result{}, err
 	}
 	if err := validateReceipt(value.Before, m.config.ReceiptKeys, m.clock.Now().UTC()); err != nil {
@@ -503,7 +514,7 @@ func (m *Manager) pendingTransaction(ctx context.Context) (Plan, string, bool, e
 	}
 	defer unlock()
 	value, err := m.fs.loadTransaction()
-	if err != nil || value == nil || value.Phase == phaseDone {
+	if err != nil || value == nil {
 		return Plan{}, "", false, err
 	}
 	return value.Plan, value.InstallerTransactionID, true, nil

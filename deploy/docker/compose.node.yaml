@@ -4,7 +4,7 @@
 # 安装进度：docker exec cdnca-node journalctl -fu cdnca-docker-firstboot
 services:
   node:
-    image: cdnca/node:${CDNCA_VERSION:?set CDNCA_VERSION, e.g. 1.0.48}-ce
+    image: cdnca/node:${CDNCA_VERSION:?set CDNCA_VERSION, e.g. 1.0.49}-ce
     container_name: cdnca-node
     privileged: true
     cgroup: private
