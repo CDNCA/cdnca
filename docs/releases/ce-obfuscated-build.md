@@ -14,6 +14,12 @@ scripts/ce-release/build.sh /absolute/build-output
 
 `CE_GARBLE_INSTALL_PROXY` 可指定工具安装用的模块代理，默认只读使用宿主 Go 模块缓存。工具固定为 `mvdan.cc/garble@v0.18.0`，安装后核对模块校验和；构建使用契约中的 Go 1.27.3 镜像摘要。仅混淆本仓库模块，保持第三方库和标准库的既有构建方式，不使用会抑制 panic 诊断的 `-tiny`。
 
+独立 runner 使用 `GOWORK=off`，其传递依赖的校验和必须写在 `services/control-api/go.sum`；仅有 `go.work.sum` 不足以保证独立构建。缺失校验和时，用可信公共 Go proxy 和 sumdb 核验现有依赖的精确版本后补齐，保持 `-mod=readonly`。在 Go 1.27.3 环境可先执行下列依赖预检，随后仍须完整构建 control-api、gateway 和 runner：
+
+```bash
+GOWORK=off go -C services/control-api list -mod=readonly -deps ./cmd/control-upgrade-runner
+```
+
 | 二进制 | 额外选项 | 公开证据 |
 | --- | --- | --- |
 | control-api | 名称混淆 | 主控 `evidence/obfuscation.json` |
