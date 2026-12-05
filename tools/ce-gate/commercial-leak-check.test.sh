@@ -11,7 +11,7 @@ expect_fail() {
   local rc=0
   env "$@" bash "$gate" >"$tmp/out" 2>&1 || rc=$?
   if [ "$rc" = 0 ] || grep -q 'commercial-leak-check: PASS' "$tmp/out" || ! grep -qF -- "$want" "$tmp/out"; then
-    echo "not ok - $name（退出码 $rc）"; sed 's/^/    /' "$tmp/out"; failures=$((failures + 1))
+    echo "not ok - ${name}（退出码 ${rc}）"; sed 's/^/    /' "$tmp/out"; failures=$((failures + 1))
   else
     echo "ok - $name"
   fi

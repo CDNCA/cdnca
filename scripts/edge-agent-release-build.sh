@@ -77,11 +77,31 @@ cleanup_publish() { rm -rf -- "${publish_work}"; }
 trap 'cleanup_publish; rm -rf -- "${work}"' EXIT
 publish_base=${publish_work##*/}
 publish_dir=${publish_work}/release
+ce_docker=()
+case "${CE_OBFUSCATE:-0}" in
+  0) ;;
+  1)
+    ce_version='' ce_build_id='' ce_commit='' ce_epoch=''
+    for ((ce_index=0; ce_index<${#forwarded[@]}; ce_index+=2)); do
+      case "${forwarded[ce_index]}" in
+        --version) ce_version=${forwarded[ce_index+1]} ;;
+        --build-id) ce_build_id=${forwarded[ce_index+1]} ;;
+        --source-commit) ce_commit=${forwarded[ce_index+1]} ;;
+        --source-date-epoch) ce_epoch=${forwarded[ce_index+1]} ;;
+      esac
+    done
+    node "${REPO_ROOT}/scripts/ce-release/obfuscation.mjs" edge "${REPO_ROOT}" "${work}" "${output_dir}" \
+      "${arch}" "${ce_version}" "${ce_build_id}" "${ce_commit}" "${ce_epoch}" || fail 'CE obfuscation failed'
+    ce_docker=(-v "${work}/ce-edge:/ce-obfuscated:ro" -e EDGE_RELEASE_CE_OBFUSCATED=1)
+    ;;
+  *) fail 'CE_OBFUSCATE must be 0 or 1' ;;
+esac
 docker run --rm --user "$(id -u):$(id -g)" \
   --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,size=1g \
   -e HOME=/tmp/home -e GOCACHE=/tmp/go-cache -e GOMODCACHE=/tmp/go-mod-cache \
     ${CDNCA_GOPROXY:+-e "GOPROXY=${CDNCA_GOPROXY}"} \
     -v "${REPO_ROOT}:/workspace:ro" -v "${work}:/input:ro" -v "${output_parent}:/output:rw" \
+  ${ce_docker[@]+"${ce_docker[@]}"} \
   "${builder}" /workspace/agents/edge-agent/packaging/build/recipe.sh \
   --source-root /workspace --source-manifest /input/source.sha256 --c-manifest /input/c.sha256 \
   --contract /workspace/agents/edge-agent/packaging/build/contract.json \
@@ -113,6 +133,12 @@ if [ -n "${metadata_file}" ]; then
   mv -- "${metadata_staging}" "${metadata_destination}"
 fi
 
+if [ "${CE_OBFUSCATE:-0}" = 1 ] && [ -n "${CE_EDGE_HELPER_OUTPUT:-}" ]; then
+  case "${CE_EDGE_HELPER_OUTPUT}" in /*) ;; *) fail 'CE helper output must be absolute' ;; esac
+  [ ! -e "${CE_EDGE_HELPER_OUTPUT}" ] && [ ! -L "${CE_EDGE_HELPER_OUTPUT}" ] || fail 'CE helper output exists'
+  cp "${work}/ce-edge/cdnca-edge-agent-helper" "${CE_EDGE_HELPER_OUTPUT}" || fail 'copy CE helper'
+  chmod 0555 "${CE_EDGE_HELPER_OUTPUT}"
+fi
 mv -- "${publish_dir}" "${output_dir}"
 cleanup_publish
 trap 'rm -rf -- "${work}"' EXIT

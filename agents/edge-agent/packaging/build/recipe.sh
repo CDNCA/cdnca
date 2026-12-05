@@ -158,7 +158,7 @@ write_sbom() {
 write_provenance() {
   perl -MJSON::PP -e '
     my ($output, $arch, $artifact, $artifact_size, $build_id, $builder_image, $c_sha, $created,
-      $epoch, $source_commit, $source_repository, $source_sha, $sbom, $toolchain, $version) = @ARGV;
+      $epoch, $source_commit, $source_repository, $source_sha, $sbom, $toolchain, $version, $obfuscation) = @ARGV;
     exit 1 unless $artifact_size =~ /\A[1-9][0-9]*\z/ && $epoch =~ /\A[1-9][0-9]*\z/;
     my $document = {
       arch => $arch,
@@ -179,6 +179,17 @@ write_provenance() {
       source_repository => $source_repository,
       version => $version,
     };
+    if (defined($obfuscation) && length($obfuscation)) {
+      open my $input, "<:raw", $obfuscation or exit 1;
+      my $raw = do { local $/; <$input> };
+      my $facts = eval { JSON::PP->new->utf8(1)->decode($raw) };
+      close $input or exit 1;
+      exit 1 if $@ || ref($facts) ne "HASH";
+      my @keys = qw(schema tool tool_sum tool_sha256 builder gogarble components seed_sha256);
+      exit 1 unless join(",",sort keys %$facts) eq join(",",sort @keys);
+      exit 1 unless $facts->{schema} eq "cdnca.ce.obfuscation/v1" && $facts->{builder} eq $builder_image;
+      $document->{obfuscation} = $facts;
+    }
     open my $stream, ">:raw", $output or exit 1;
     print {$stream} JSON::PP->new->canonical(1)->utf8(1)->encode($document), "\n" or exit 1;
     close $stream or exit 1;
@@ -327,12 +338,23 @@ publish="${work}/publish"
 mkdir "${publish}" || fail 'create publish staging'
 binary="${publish}/edge-agent"
 ldflags="-buildid= -s -w -X main.agentVersion=${version} -X main.buildID=${build_id}"
+ce_obfuscation=()
+case "${EDGE_RELEASE_CE_OBFUSCATED:-0}" in
+  0)
 (
   cd -- "${source_root}/agents/edge-agent"
   env -u GOENV -u GOFLAGS \
     LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH="${source_date_epoch}" GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" \
     "${go_binary}" build -buildvcs=false -mod=readonly -trimpath -ldflags "${ldflags}" -o "${binary}" ./cmd/edge-agent
 ) || fail 'Go build failed'
+    ;;
+  1)
+    for ce_input in edge-agent cdnca-edge-agent-helper summary.json; do require_regular "/ce-obfuscated/${ce_input}"; done
+    cp /ce-obfuscated/edge-agent "${binary}" || fail 'copy CE agent'
+    ce_obfuscation=(/ce-obfuscated/summary.json)
+    ;;
+  *) fail 'invalid CE recipe mode' ;;
+esac
 
 perl -e '
   my ($path,$machine)=@ARGV;
@@ -341,10 +363,14 @@ perl -e '
   exit 1 unless substr($header,0,7) eq "\x7fELF\x02\x01\x01";
   exit 1 unless unpack("v", substr($header,18,2)) == $machine;
 ' "${binary}" "${elf_machine}" || fail 'binary is not the expected Linux ELF'
+if [ "${EDGE_RELEASE_CE_OBFUSCATED:-0}" = 1 ]; then
+  ! "${go_binary}" version -m "${binary}" 2>/dev/null | grep -F $'\tbuild\t' >/dev/null || fail 'CE binary still carries Go buildinfo'
+else
 metadata=$("${go_binary}" version -m "${binary}") || fail 'read Go build metadata'
 grep -F "go1.27.3" <<<"${metadata}" >/dev/null || fail 'binary toolchain mismatch'
 grep -F $'build\tCGO_ENABLED=0' <<<"${metadata}" >/dev/null || fail 'binary CGO metadata mismatch'
 grep -F $'build\tGOARCH='"${goarch}" <<<"${metadata}" >/dev/null || fail 'binary architecture metadata mismatch'
+fi
 verify_injected_metadata "${binary}" "${version}" "${build_id}" || fail 'binary injected metadata mismatch'
 case "$(uname -m)" in
   x86_64|amd64) native_goarch=amd64 ;;
@@ -356,16 +382,31 @@ if [ "${goarch}" = "${native_goarch}" ]; then
   verify_version_output "${version}" "${build_id}" <<<"${version_output}" || fail 'binary version output mismatch'
 fi
 
-# Root packaging helper: never obfuscated, the same flags stage1 builds it
-# with. Kept out of the published output (contract output_files); the SBOM
+# Root packaging helper: ordinary builds use the same flags as stage1.
+# CE obfuscation reuses the staged helper bytes. Kept out of the published output (contract output_files); the SBOM
 # carries it so upgrades can refresh installed helpers.
 helper_binary="${work}/cdnca-edge-agent-helper"
+if [ "${EDGE_RELEASE_CE_OBFUSCATED:-0}" = 1 ]; then
+  cp /ce-obfuscated/cdnca-edge-agent-helper "${helper_binary}" || fail 'copy CE helper'
+  perl -MJSON::PP -MDigest::SHA=sha256_hex -e '
+    my ($summary,@paths)=@ARGV;
+    open my $in,"<:raw",$summary or exit 1;
+    my $facts=JSON::PP->new->decode(do {local $/;<$in>}); close $in;
+    for my $index (0..1) {
+      open my $binary,"<:raw",$paths[$index] or exit 1;
+      my $hash=sha256_hex(do {local $/;<$binary>}); close $binary;
+      my $name=$index==0 ? "edge-agent" : "cdnca-edge-agent-helper";
+      exit 1 unless $facts->{components}{$name}{sha256} eq $hash;
+    }
+  ' /ce-obfuscated/summary.json "${binary}" "${helper_binary}" || fail 'CE staged hashes differ'
+else
 (
   cd -- "${source_root}/agents/edge-agent"
   env -u GOENV -u GOFLAGS \
     LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH="${source_date_epoch}" GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" \
     "${go_binary}" build -buildvcs=false -mod=readonly -trimpath -ldflags '-s -w -buildid=' -o "${helper_binary}" ./packaging/helper/cmd/cdnca-edge-agent-helper
 ) || fail 'helper build failed'
+fi
 perl -e '
   my ($path,$machine)=@ARGV;
   open my $in, "<:raw", $path or exit 1;
@@ -391,7 +432,7 @@ sbom_sha=$(sha256_file "${sbom}")
 provenance="${publish}/edge-agent.provenance.json"
 write_provenance "${provenance}" "${arch}" "${artifact_sha}" "${artifact_size}" "${build_id}" \
   "${builder_image}" "${c_sha}" "${created}" "${source_date_epoch}" "${source_commit}" \
-  "${source_repository}" "${source_sha}" "${sbom_sha}" "${toolchain}" "${version}" || fail 'write provenance'
+  "${source_repository}" "${source_sha}" "${sbom_sha}" "${toolchain}" "${version}" ${ce_obfuscation[@]+"${ce_obfuscation[@]}"} || fail 'write provenance'
 chmod 0555 "${binary}"
 chmod 0444 "${sbom}" "${provenance}"
 mv -- "${publish}" "${output_dir}" || fail 'publish release output'

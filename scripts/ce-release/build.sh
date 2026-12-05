@@ -13,6 +13,7 @@
 # 官方发布公钥：CE_OFFICIAL_RELEASE_KEYS=<官方 artifacts.json>（默认 ~/.cache/cdnca-release-inputs/trust/<current-key-id>/artifacts.json）
 # 节点 bootstrap 公钥：CE_BOOTSTRAP_PUBLIC_KEY=<PEM> CE_BOOTSTRAP_KEY_ID=<id>；不设时同测试签名，现场生成测试钥
 # 可选：CDNCA_REMOTE_REF（默认 refs/heads/<当前分支>）、CDNCA_VERSION（默认 1.0.49）、
+#   CE_OBFUSCATE=1、CE_GARBLE_SEED_FILE（包外0600文件）、CE_GARBLE_MAP_DIR（包外全新目录）启用混淆；默认普通Go
 #   CDNCA_NATS_BUILD_DIR、CDNCA_OPENRESTY_ARCHIVE、CDNCA_SKIP=<runtime,edge,control,docker>、CDNCA_DOCKER_BUILDER
 set -Eeuo pipefail
 umask 022
@@ -28,6 +29,9 @@ OPENRESTY_ARCHIVE=${CDNCA_OPENRESTY_ARCHIVE:-$HOME/.cache/cdnca-release-inputs/t
 DOWNLOAD_BASE=${CE_DOWNLOAD_BASE:?CE_DOWNLOAD_BASE 必填：发布站 /downloads 的 HTTPS 地址}
 SOURCE_REPOSITORY=${CE_SOURCE_REPOSITORY:-https://github.com/CDNCA/cdnca.git}
 LOG=$OUT/logs; mkdir -p "$LOG"
+OBFUSCATION_ID=$(node "$ROOT/scripts/ce-release/obfuscation.mjs" identity "$ROOT" "$OUT")
+CE_MAP_ROOT=${CE_GARBLE_MAP_DIR:-}
+if [ "${CE_OBFUSCATE:-0}" = 1 ]; then mkdir -m 0700 "$CE_MAP_ROOT"; fi
 log() { printf '[ce-release] %s %s\n' "$(date +%T)" "$*"; }
 die() { printf '[ce-release] 错误：%s\n' "$*" >&2; exit 1; }
 skip() { case ",${CDNCA_SKIP:-}," in *",$1,"*) return 0 ;; esac; return 1; }
@@ -86,10 +90,11 @@ printf '%s\n' "$BOOT_ID" >"$BK/key-id"
 jq -n --arg id "$BOOT_ID" --rawfile pem "$BK/public.pem" '{version:1,keys:[{key_id:$id,public_key_pem:$pem}]}' >"$BK/artifacts.json"
 [ "$BOOT_ID" != cdnca-edge-artifact-bootstrap-v1 ] || die '社区版不得使用商业版节点 bootstrap 钥'
 # 换提交后，带源码身份的产物全部重建；运行时载荷只依赖 edge/openresty 输入，验收会逐项核对，可复用。
-if [ -s "$OUT/BUILD" ] && [ "$(sed -n 's/^commit=//p' "$OUT/BUILD")" != "$COMMIT" ]; then
+if [ -s "$OUT/BUILD" ] && { [ "$(sed -n 's/^commit=//p' "$OUT/BUILD")" != "$COMMIT" ] ||
+  [ "$(sed -n 's/^obfuscation=//p' "$OUT/BUILD")" != "$OBFUSCATION_ID" ]; }; then
   rm -rf "$OUT/edge" "$OUT/edge-payload" "$OUT/node" "$OUT/bundle" "$OUT/bundle-v1" "$OUT/runtime-evidence" "$OUT/upgrade" "$OUT/upgrade-signed" "$OUT/install"
 fi
-printf 'commit=%s\ntree=%s\nversion=%s\nkey_id=%s\nremote_ref=%s\n' "$COMMIT" "$TREE" "$VERSION" "$KEY_ID" "$REMOTE_REF" >"$OUT/BUILD"
+printf 'commit=%s\ntree=%s\nversion=%s\nkey_id=%s\nremote_ref=%s\nobfuscation=%s\n' "$COMMIT" "$TREE" "$VERSION" "$KEY_ID" "$REMOTE_REF" "$OBFUSCATION_ID" >"$OUT/BUILD"
 log "commit $COMMIT version $VERSION key $KEY_ID → $OUT"
 sign() { # <signing-data> <out.sig>: base64 签名（sign.sh 同格式），落盘前用公钥验证
   if [ -n "${CE_SIGNER:-}" ]; then
@@ -139,12 +144,18 @@ if ! skip edge && [ ! -s "$N/SHA256SUMS" ]; then
   rm -rf "$E" "$P" "$N" "$OUT/bundle" "$OUT/bundle-v1" "$OUT/runtime-evidence"; mkdir -p "$E/source" "$E/helper"
   git -C "$ROOT" archive "$COMMIT" | tar -x -C "$E/source"
   TS=$(git -C "$ROOT" log -1 --format=%ct "$COMMIT")
-  step edge-agent bash -c "cd '$E/source' && bash scripts/edge-agent-release-build.sh --output-dir '$E/output' --arch amd64 \
+  ce_edge_env=()
+  if [ "${CE_OBFUSCATE:-0}" = 1 ]; then
+    ce_edge_env=(env "CE_GARBLE_MAP_DIR=$CE_MAP_ROOT/edge" "CE_EDGE_HELPER_OUTPUT=$E/helper/cdnca-edge-agent-helper")
+  fi
+  step edge-agent ${ce_edge_env[@]+"${ce_edge_env[@]}"} bash -c "cd '$E/source' && bash scripts/edge-agent-release-build.sh --output-dir '$E/output' --arch amd64 \
     --version '$VERSION' --build-id '$COMMIT' --source-repository '$SOURCE_REPOSITORY' --source-commit '$COMMIT' --source-date-epoch '$TS'"
+  if [ "${CE_OBFUSCATE:-0}" != 1 ]; then
   step edge-helper docker run --rm --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,exec,size=2g -e HOME=/tmp/home -e GOCACHE=/tmp/go-cache \
     -e GOMODCACHE=/modcache -e GOPROXY=off -e GOWORK=off -e GOTOOLCHAIN=local -e LC_ALL=C -e TZ=UTC -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH=amd64 \
     -v "$MODCACHE:/modcache:ro" -v "$E/source:/src:ro" -v "$E/helper:/out:rw" -w /src/agents/edge-agent "$GO_IMAGE" \
     go build -mod=readonly -trimpath -buildvcs=false -ldflags '-s -w -buildid=' -o /out/cdnca-edge-agent-helper ./packaging/helper/cmd/cdnca-edge-agent-helper
+  fi
   mkdir -p "$P/bin" "$P/evidence"; cp -a "$RB/runtime" "$RB/lua" "$P/"
   for f in openresty-V.txt runtime-apk-inventory.txt runtime-build-inputs.sha256 runtime-export.json runtime-sources.lock.json source-verification.json; do
     cp -p "$RB/evidence/$f" "$P/evidence/"
@@ -209,7 +220,9 @@ fi
 U=$OUT/upgrade; US=$OUT/upgrade-signed; I=$OUT/install
 if ! skip control && [ ! -s "$I/SHA256SUMS" ]; then
   rm -rf "$U" "$US" "$I"
-  step control-baseline bash -c "cd '$ROOT' && node scripts/native-initial-release-package.mjs --baseline --source-commit '$COMMIT' \
+  ce_control_env=()
+  if [ "${CE_OBFUSCATE:-0}" = 1 ]; then ce_control_env=(env "CE_GARBLE_MAP_DIR=$CE_MAP_ROOT/control"); fi
+  step control-baseline ${ce_control_env[@]+"${ce_control_env[@]}"} bash -c "cd '$ROOT' && node scripts/native-initial-release-package.mjs --baseline --source-commit '$COMMIT' \
     --remote-ref '$REMOTE_REF' --version '$VERSION' --arch amd64 --key-id '$KEY_ID' --output-dir '$U' --allow-empty-turnstile-site-key"
   sign "$U/release.signing-data" "$OUT/upgrade.sig"
   step control-finalize bash -c "cd '$ROOT' && node scripts/native-release-signature.mjs --build-dir '$U' --remote-ref '$REMOTE_REF' \

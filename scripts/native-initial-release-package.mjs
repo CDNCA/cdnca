@@ -5,6 +5,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+import { createObfuscatedBuilder, obfuscationOptions } from './ce-release/obfuscation.mjs'
 import { copyNativeClickHouse, copyNativeRecoveryRunbook, createNativeManifest, initialBaselineSemantics, nativeSchemaGateFacts } from './native-release-package.mjs'
 
 // This one-time predecessor is published release lineage, not a claim that a
@@ -66,6 +67,7 @@ export function buildInitialNativeRelease(options) {
       !['amd64', 'arm64'].includes(arch) || !path.isAbsolute(requestedOutput ?? '') ||
       (!siteKey && !allowEmptySiteKey) || keyID !== undefined && (typeof keyID !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(keyID))) throw new Error('invalid initial build arguments or unapproved release lineage')
   const outputDir = path.join(fs.realpathSync(path.dirname(requestedOutput)), path.basename(requestedOutput))
+  const obfuscation = obfuscationOptions(options.env ?? process.env, [root, outputDir])
   if (fs.existsSync(outputDir) || fs.lstatSync(outputDir, { throwIfNoEntry: false })) {
     throw new Error('output directory already exists; refusing to overwrite')
   }
@@ -93,6 +95,7 @@ export function buildInitialNativeRelease(options) {
     const buildEnv = { ...process.env, CGO_ENABLED: '0', GOOS: 'linux', GOARCH: arch, GOAMD64: 'v1', GOENV: 'off', GOWORK: path.join(source, 'go.work'),
       VITE_API_BASE_URL: '', VITE_RELEASE: commit, VITE_PACKAGE_COMMERCE_ENABLED: 'true', VITE_TURNSTILE_SITE_KEY: siteKey ?? '' }
     delete buildEnv.GOFLAGS; delete buildEnv.GOEXPERIMENT
+    const builder = obfuscation ? createObfuscatedBuilder(source, work, obfuscation) : null
     const flags = `-s -w -X main.controlVersion=${version} -X main.controlSourceCommit=${commit} -X main.controlSourceTree=${tree} -X main.controlBuildTime=${builtAt}`
     for (const [component, target, ldflags] of [
       ['control-api', './services/control-api/cmd/control-api', flags],
@@ -100,7 +103,9 @@ export function buildInitialNativeRelease(options) {
       ['control-upgrade-runner', './services/control-api/cmd/control-upgrade-runner', '-s -w'],
     ]) {
       const filename = path.join(component === 'control-upgrade-runner' ? result : path.join(release, 'bin'), component)
-      if (component === 'control-upgrade-runner') {
+      if (builder) {
+        builder.build(component, target, ldflags, filename, arch)
+      } else if (component === 'control-upgrade-runner') {
         runInitialNativeCommand(path.join(source, 'services/control-api'), 'go', ['build', '-trimpath', '-buildvcs=false', '-mod=readonly', `-ldflags=${ldflags}`, '-o', filename, './cmd/control-upgrade-runner'], { ...buildEnv, GOWORK: 'off' })
       } else runInitialNativeCommand(source, 'go', ['build', '-trimpath', '-buildvcs=false', `-ldflags=${ldflags}`, '-o', filename, target], buildEnv)
       assertInitialNativeELF(filename, arch)
@@ -135,6 +140,10 @@ export function buildInitialNativeRelease(options) {
     }
     copyNativeClickHouse(source, release)
     copyNativeRecoveryRunbook(source, release)
+    if (builder) {
+      fs.mkdirSync(path.join(release, 'evidence'), { recursive: true })
+      fs.writeFileSync(path.join(release, 'evidence/obfuscation.json'), JSON.stringify(builder.summary()) + '\n', { flag: 'wx', mode: 0o644 })
+    }
     normalizeInitialNativeFiles(release)
     const manifest = createNativeManifest(release, { version, built_at: builtAt, key_id: keyID,
       source: baseline ? { commit, tree } : { commit, tree, previous_commit: predecessor }, platform: { os: 'linux', arch } })
@@ -156,6 +165,7 @@ export function buildInitialNativeRelease(options) {
       // The license service stores this on registration; a baseline has nothing to roll back to.
       ...(baseline ? { schema_gate: nativeSchemaGateFacts(manifest) } : {}) }
     verifyInitialNativeRemote(root, commit, remoteRef)
+    if (builder) builder.finish({ source: { commit, tree }, version, arch, built_at: builtAt })
     fs.mkdirSync(outputDir, { mode: 0o700 })
     for (const name of [archiveName, 'control-upgrade-runner']) {
       fs.copyFileSync(path.join(result, name), path.join(outputDir, name), fs.constants.COPYFILE_EXCL)

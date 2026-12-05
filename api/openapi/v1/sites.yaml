@@ -1643,8 +1643,7 @@ components:
             Every node serving the site must declare capability SITE_SERVER_TIMING v1, otherwise the
             publication is refused and the nodes are listed. Audited as site.server_timing.update.
         rum:
-          type: object
-          nullable: true
+          type: [object, 'null']
           additionalProperties: false
           required: [sample_percent]
           description: >-
@@ -2038,9 +2037,9 @@ components:
               enabled: {type: boolean}
               status: {$ref: '#/components/schemas/OriginProbeStatus'}
               reason: {type: string}
-              checked_at: {type: string, format: date-time, nullable: true}
-        switched_at: {type: string, format: date-time, nullable: true}
-        checked_at: {type: string, format: date-time, nullable: true}
+              checked_at: {type: [string, 'null'], format: date-time}
+        switched_at: {type: [string, 'null'], format: date-time}
+        checked_at: {type: [string, 'null'], format: date-time}
     CreateSiteRequest:
       type: object
       additionalProperties: false
