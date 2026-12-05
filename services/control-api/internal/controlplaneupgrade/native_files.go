@@ -462,7 +462,7 @@ func nativeLocalCompatibleFiles(current, candidate NativeManifest) bool {
 const nativeRecoveryRunbook = "docs/platform-admin-recovery.md"
 
 func nativeOwnedContent(path string) bool {
-	return path == "bin/control-api" || path == "bin/agent-gateway" || path == nativeClickHouseScript || path == nativeRecoveryRunbook ||
+	return path == "bin/control-api" || path == "bin/agent-gateway" || path == nativeClickHouseScript || path == nativeRecoveryRunbook || path == "evidence/obfuscation.json" ||
 		strings.HasPrefix(path, "static/web/")
 }
 
