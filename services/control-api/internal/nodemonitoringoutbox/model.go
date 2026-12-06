@@ -30,6 +30,9 @@ const ServingNodePredicate = `node.admin_state='active' AND EXISTS (
 var (
 	ErrInvalidInput = errors.New("invalid node monitoring outbox input")
 	ErrConflict     = errors.New("node monitoring outbox conflict")
+	// ErrRetryableClaimTimeout marks only this worker's own claim deadline,
+	// within its continuous failure window, for the runtime supervisor.
+	ErrRetryableClaimTimeout = errors.New("retryable node monitoring claim timeout")
 )
 
 type Command struct {

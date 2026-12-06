@@ -5910,6 +5910,9 @@ func isTransientDBError(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, nodemonitoringoutbox.ErrRetryableClaimTimeout) {
+		return true
+	}
 	// While PostgreSQL restarts, pooled connections end with 57P01 and new
 	// dials are refused until it accepts connections again. 55P03 (NOWAIT lock
 	// not available), 40001 (serialization failure) and 40P01 (deadlock) are

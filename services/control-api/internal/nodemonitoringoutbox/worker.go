@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	agentv1 "github.com/cdnca/cdnca/proto/gen/go/agent/v1"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"google.golang.org/protobuf/proto"
@@ -36,6 +38,9 @@ type Publisher struct {
 	store    commandStore
 	messages messagePublisher
 	config   Config
+
+	claimTimeoutMu    sync.Mutex
+	claimTimeoutSince time.Time
 }
 
 func NewPublisher(pool *pgxpool.Pool, connection *nats.Conn, config Config) (*Publisher, error) {
@@ -85,8 +90,25 @@ func (publisher *Publisher) PublishBatch(ctx context.Context) (BatchResult, erro
 	claimContext, cancel := context.WithTimeout(ctx, publisher.config.OperationTimeout)
 	commands, err := publisher.store.ClaimCommands(claimContext, publisher.config.WorkerID,
 		publisher.config.BatchSize, publisher.config.ClaimLease)
+	claimErr := claimContext.Err()
 	cancel()
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if claimErr == context.DeadlineExceeded && errors.Is(err, context.DeadlineExceeded) &&
+			ctx.Err() == nil && !errors.As(err, &pgErr) {
+			publisher.claimTimeoutMu.Lock()
+			defer publisher.claimTimeoutMu.Unlock()
+			now := publisher.config.Clock()
+			if publisher.claimTimeoutSince.IsZero() {
+				publisher.claimTimeoutSince = now
+			}
+			// This window belongs to the complete batch, across Run retries.
+			// Successful configuration reads or peer workers cannot reset it.
+			if now.Sub(publisher.claimTimeoutSince) >= 5*time.Minute {
+				return BatchResult{}, fmt.Errorf("persistent node monitoring claim timeout after 5m: %w", err)
+			}
+			return BatchResult{}, fmt.Errorf("%w: %w", ErrRetryableClaimTimeout, err)
+		}
 		return BatchResult{}, err
 	}
 	result := BatchResult{Claimed: len(commands)}
@@ -146,6 +168,9 @@ func (publisher *Publisher) PublishBatch(ctx context.Context) (BatchResult, erro
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
+	publisher.claimTimeoutMu.Lock()
+	publisher.claimTimeoutSince = time.Time{}
+	publisher.claimTimeoutMu.Unlock()
 	return result, nil
 }
 
