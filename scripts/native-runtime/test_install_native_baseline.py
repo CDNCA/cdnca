@@ -216,6 +216,94 @@ class NativeBaselineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "manifest pin mismatch"):
             self.helper.verify_inputs(filename)
 
+    def test_signed_obfuscation_evidence_checks_stages_and_installs(self):
+        body = b'{"schema":"cdnca.ce.obfuscation/v1"}\n'
+
+        def add_evidence(manifest, contents):
+            name = "evidence/obfuscation.json"
+            contents[name] = body
+            manifest["files"].append({"path": name, "sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body), "mode": 0o644})
+            manifest["files"].sort(key=lambda item: item["path"])
+            manifest["source"].pop("previous_commit")
+
+        filename, _ = self.signed_package("obfuscated", mutate=add_evidence)
+        stage = self.input / "obfuscated-stage"
+        self.assertEqual(self.helper.check(filename, stage)["status"], "baseline_checked_not_activated")
+        self.assertEqual((stage / "evidence/obfuscation.json").read_bytes(), body)
+        self.assertEqual(stat.S_IMODE((stage / "evidence/obfuscation.json").stat().st_mode), 0o644)
+        self.activate_fixture()
+        self.assertEqual(self.helper.install(filename)["status"], "baseline_prepared_not_started")
+        self.assertEqual((self.paths["ROOT"] / "current/evidence/obfuscation.json").read_bytes(), body)
+
+    def test_obfuscation_evidence_rejects_neighbors_modes_duplicates_and_tampering(self):
+        for case, name, mode in [
+            ("neighbor", "evidence/obfuscation.json.bak", 0o644),
+            ("nested", "evidence/obfuscation.json/extra", 0o644),
+            ("unknown", "evidence/unknown.json", 0o644),
+            ("executable", "evidence/obfuscation.json", 0o755),
+            ("read_only", "evidence/obfuscation.json", 0o444),
+            ("duplicate", "evidence/obfuscation.json", 0o644),
+            ("tampered", "evidence/obfuscation.json", 0o644),
+            ("unsigned", "evidence/obfuscation.json", 0o644),
+        ]:
+            def add_evidence(manifest, contents):
+                body = b'{"schema":"cdnca.ce.obfuscation/v1"}\n'
+                contents[name] = b"X" + body[1:] if case == "tampered" else body
+                entry = {"path": name, "sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body), "mode": mode}
+                manifest["files"].append(entry)
+                if case == "duplicate":
+                    manifest["files"].append(dict(entry))
+                manifest["files"].sort(key=lambda item: item["path"])
+
+            filename, _ = (self.package(case, mutate=add_evidence) if case == "unsigned"
+                           else self.signed_package(case, mutate=add_evidence))
+            destination = self.input / (case + "-stage")
+            rejection = (self.assertRaisesRegex(ValueError, "archive content mismatch") if case == "tampered"
+                         else self.assertRaises(ValueError))
+            with self.subTest(case=case), rejection:
+                self.helper.check(filename, destination)
+            self.assertFalse(destination.exists())
+        self.assertEqual(list(self.host.iterdir()), [])
+
+    def test_real_signed_release_baselines(self):
+        roots = os.environ.get("NATIVE_BASELINE_REAL_RELEASE_ROOTS")
+        if not roots:
+            self.skipTest("set NATIVE_BASELINE_REAL_RELEASE_ROOTS to public release roots")
+        roots = json.loads(roots)
+        self.assertIsInstance(roots, list)
+        self.assertTrue(roots)
+        for index, root in enumerate(map(Path, roots)):
+            with self.subTest(release=root.name):
+                archive = self.input / ("real-" + str(index) + ".tar")
+                shutil.copyfile(root / "upgrade-signed/native-management.tar", archive)
+                os.chmod(archive, 0o600)
+                raw = (root / "upgrade-signed/release.manifest.json").read_bytes()
+                manifest = json.loads(raw)
+                sidecar = self.private(self.input / ("real-" + str(index) + ".manifest.json"), raw)
+                trust = self.private(self.input / ("real-" + str(index) + ".trust.json"),
+                                     (root / "downloads/control-native/artifacts.json").read_bytes())
+                shutil.copyfile(root / "upgrade-signed/control-upgrade-runner", self.runner)
+                os.chmod(self.runner, 0o700)
+                inputs = {"schema": "cdnca.native-management.baseline-input/v2", "archive": str(archive),
+                          "archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(), "archive_bytes": archive.stat().st_size,
+                          "manifest": str(sidecar), "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+                          "source_commit": manifest["source"]["commit"], "source_tree": manifest["source"]["tree"],
+                          **({"previous_source_commit": manifest["source"]["previous_commit"]} if "previous_commit" in manifest["source"] else {}),
+                          "version": manifest["version"], "artifact_trust_file": str(trust), "runner": str(self.runner),
+                          "runner_sha256": hashlib.sha256(self.runner.read_bytes()).hexdigest(),
+                          "installation_id_file": str(self.paths["CONFIG"] / "installation-id"),
+                          "runner_environment_file": str(self.paths["CONFIG"] / "runner-input.env")}
+                filename = self.private(self.input / ("real-" + str(index) + ".inputs.json"), json.dumps(inputs).encode())
+                stage = self.input / ("real-" + str(index) + "-stage")
+                result = self.helper.check(filename, stage)
+                self.assertEqual(result["status"], "baseline_checked_not_activated")
+                for item in manifest["files"]:
+                    if item["path"] == "evidence/obfuscation.json":
+                        path = stage / item["path"]
+                        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+                        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), item["sha256"])
+                self.assertFalse(self.paths["ROOT"].exists())
+
     def test_signed_v2_rejects_invalid_proof_before_staging_or_formal_state(self):
         cases = [
             ("missing", {"change_signature": lambda _: None}),

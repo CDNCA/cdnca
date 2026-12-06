@@ -196,6 +196,7 @@ def validate_manifest(encoded, inputs):
                 re.fullmatch(HEX64, entry["sha256"]), "invalid file metadata")
         require(name in ("bin/control-api", "bin/agent-gateway", "clickhouse/configure-clickhouse.py") or
                 (name == "docs/platform-admin-recovery.md" and entry["mode"] == 0o644) or
+                (signed and name == "evidence/obfuscation.json" and entry["mode"] == 0o644) or
                 name.startswith("static/web/") or re.fullmatch("migrations/" + MIGRATION, name) or
                 re.fullmatch(r"clickhouse/migrations/[0-9]{3}_[a-z0-9_]+\.up\.sql", name), "not a first-baseline component")
         files[name], previous = entry, name
