@@ -60,6 +60,8 @@ type MutationClaim struct {
 	FinalRevision     int64
 	RecoveryNotBefore time.Time
 	RecoveryReady     bool
+	// RecoveryRetryAfter is measured by the authority's database clock.
+	RecoveryRetryAfter time.Duration
 }
 
 type RevisionAuthority interface {
@@ -129,7 +131,7 @@ func (adapter *ReconcileAdapter) Mutate(ctx context.Context, mutation dnscheck.P
 		return dnscheck.ProviderMutationResult{}, dnscheck.ErrProviderRevisionConflict
 	}
 	if claim.State == MutationUncertain && !claim.RecoveryNotBefore.IsZero() && !claim.RecoveryReady {
-		return dnscheck.ProviderMutationResult{}, providerRecoveryPending(providerRequestID)
+		return dnscheck.ProviderMutationResult{}, providerRecoveryPendingWithRetryAfter(providerRequestID, claim.RecoveryRetryAfter)
 	}
 	lookup, err := adapter.remote.Lookup(ctx, claim.Config, mutation.Operation)
 	if err != nil {

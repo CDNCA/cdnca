@@ -144,18 +144,22 @@ func (source *Source) AcquireMutationClaim(ctx context.Context,
 		if !sameMutationClaimAuthority(existing, claim) || existing.ClaimID == uuid.Nil {
 			return dnscheck.ErrProviderRevisionConflict
 		}
+		claim.RecoveryRetryAfter = existing.RecoveryRetryAfter
 		if existing.State != dnsproviderremote.MutationNotApplied &&
 			existing.State != dnsproviderremote.MutationClaimed && existing.State != dnsproviderremote.MutationUncertain {
 			return dnscheck.ErrProviderRevisionConflict
 		}
 		if existing.State == dnsproviderremote.MutationClaimed {
 			var recoveryNotBefore time.Time
+			var retryMicros int64
 			err = tx.QueryRow(ctx, `UPDATE dns_reconcile_provider_mutation_claims
 				SET state='uncertain'
 				WHERE tenant_id=$1 AND client_request_id=$2 AND claim_id=$3
 				  AND state='claimed' AND lease_expires_at<=statement_timestamp()
-				RETURNING lease_expires_at,recovery_not_before`, mutation.TenantID,
-				mutation.ClientRequestID, existing.ClaimID).Scan(&claim.LeaseExpiresAt, &recoveryNotBefore)
+				RETURNING lease_expires_at,recovery_not_before,
+				GREATEST(0,ceil(extract(epoch FROM
+				 (GREATEST(lease_expires_at,recovery_not_before)-clock_timestamp()))*1000000))::bigint`, mutation.TenantID,
+				mutation.ClientRequestID, existing.ClaimID).Scan(&claim.LeaseExpiresAt, &recoveryNotBefore, &retryMicros)
 			if errors.Is(err, pgx.ErrNoRows) {
 				claim.ClaimID = existing.ClaimID
 				result = claim
@@ -169,6 +173,7 @@ func (source *Source) AcquireMutationClaim(ctx context.Context,
 			claim.State = dnsproviderremote.MutationUncertain
 			claim.RecoveryNotBefore = recoveryNotBefore
 			claim.RecoveryReady = false
+			claim.RecoveryRetryAfter = time.Duration(retryMicros) * time.Microsecond
 			result = claim
 			return nil
 		}
@@ -240,7 +245,7 @@ func (source *Source) AcquireMutationClaim(ctx context.Context,
 		clearCredentials(result.Config.Credentials)
 		return dnsproviderremote.MutationClaim{}, &dnscheck.ProviderError{
 			Class: dnscheck.ProviderErrorTransient, Code: "provider_recovery_pending",
-			RetryAfter: time.Second, ProviderRequestID: recoveryPendingRequestID,
+			RetryAfter: min(time.Hour, max(time.Second, result.RecoveryRetryAfter)), ProviderRequestID: recoveryPendingRequestID,
 		}
 	}
 	return result, nil
@@ -406,6 +411,7 @@ func loadExistingMutationClaim(ctx context.Context, tx pgx.Tx,
 	var state string
 	var claimSiteID, taskSiteID uuid.UUID
 	var recoveryNotBefore *time.Time
+	var retryMicros int64
 	var liveSiteRevision, taskSiteRevision, liveZoneRevision, liveProviderRevision int64
 	var operationJSON []byte
 	var operationDigest, boundOperationDigest, authorityDigest, siteConfigDigest, taskSiteConfigDigest []byte
@@ -413,6 +419,8 @@ func loadExistingMutationClaim(ctx context.Context, tx pgx.Tx,
 	err := tx.QueryRow(ctx, `SELECT claim.job_id,claim.phase,claim.operation_ordinal,claim.claim_id,
 		claim.state,claim.lease_expires_at,claim.recovery_not_before,
 			COALESCE(claim.recovery_not_before<=clock_timestamp(),false),
+			GREATEST(0,ceil(extract(epoch FROM
+			 (GREATEST(claim.lease_expires_at,claim.recovery_not_before)-clock_timestamp()))*1000000))::bigint,
 		claim.expected_site_revision,claim.expected_zone_revision,claim.expected_provider_revision,
 		claim.site_config_digest,claim.operation_digest,claim.authority_digest,
 		claim.provider_config_digest,claim.credential_digest,
@@ -441,7 +449,7 @@ func loadExistingMutationClaim(ctx context.Context, tx pgx.Tx,
 	  AND claim.site_id IS NOT DISTINCT FROM task.site_id AND claim.stream_id IS NOT DISTINCT FROM task.stream_id
 	FOR UPDATE OF claim,operation,task NOWAIT`, mutation.TenantID, mutation.ClientRequestID).Scan(
 		&claim.JobID, &claim.Phase, &claim.OperationOrdinal, &claim.ClaimID, &state,
-		&claim.LeaseExpiresAt, &recoveryNotBefore, &claim.RecoveryReady, &claim.SiteRevision,
+		&claim.LeaseExpiresAt, &recoveryNotBefore, &claim.RecoveryReady, &retryMicros, &claim.SiteRevision,
 		&claim.Revision, &claim.ProviderRevision, &siteConfigDigest, &operationDigest,
 		&authorityDigest, &configDigest, &credentialDigest, &claim.ProviderRequestID,
 		&claim.ProviderRecordID, &claim.FinalRevision, &claim.Config.TenantScopeID,
@@ -457,6 +465,7 @@ func loadExistingMutationClaim(ctx context.Context, tx pgx.Tx,
 		return dnsproviderremote.MutationClaim{}, false, err
 	}
 	claim.State = dnsproviderremote.MutationClaimState(state)
+	claim.RecoveryRetryAfter = time.Duration(retryMicros) * time.Microsecond
 	if recoveryNotBefore != nil {
 		claim.RecoveryNotBefore = *recoveryNotBefore
 	}

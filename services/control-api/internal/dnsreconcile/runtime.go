@@ -19,6 +19,8 @@ import (
 
 const maximumRetryAfterDeferral = time.Hour
 
+var errApplyCheckpointReleased = errors.New("DNS apply checkpoint released its claim")
+
 type retryAfterCheckpointStore interface {
 	checkpointApplyAfter(context.Context, ApplyLease, dnscheck.ReconcileResult, time.Duration) (Task, error)
 }
@@ -394,8 +396,14 @@ func (runtime *Runtime) runApplyClaim(ctx context.Context, lease ApplyLease) (Ta
 				return err
 			}
 			latest, err = runtime.reconcilerCheckpoint(checkpointContext, lease, result)
+			if err == nil && result.Status == dnscheck.TaskPropagating && activeRetryAfter(result) > 0 {
+				return errApplyCheckpointReleased
+			}
 			return err
 		})
+	if errors.Is(err, errApplyCheckpointReleased) {
+		return latest, nil
+	}
 	if err != nil {
 		return latest, err
 	}
@@ -478,8 +486,14 @@ func (runtime *Runtime) runPropagationApply(ctx context.Context, lease ApplyLeas
 					return err
 				}
 				latest, err = runtime.reconcilerCheckpoint(checkpointContext, lease, checkpoint)
+				if err == nil && checkpoint.Status == dnscheck.TaskPropagating && activeRetryAfter(checkpoint) > 0 {
+					return errApplyCheckpointReleased
+				}
 				return err
 			})
+		if errors.Is(err, errApplyCheckpointReleased) {
+			return latest, nil
+		}
 		if err != nil {
 			return latest, err
 		}
@@ -550,6 +564,23 @@ func (runtime *Runtime) checkpointApply(
 	hint := activeRetryAfter(result)
 	if hint == 0 {
 		return runtime.store.CheckpointApply(ctx, lease, result)
+	}
+	if lease.Task.Job.MaxAttempts > 0 && lease.Attempt >= lease.Task.Job.MaxAttempts &&
+		(result.ErrorCode == "provider_recovery_pending" || result.ErrorCode == "provider_recovery_persistence_failed") {
+		// VoluntaryYield rejects the last attempt. Persist the actual pending
+		// outcome and finish it so recovery need not wait for a renewed lease.
+		result, _ = consumeRetryAfterHints(result)
+		for index := range result.Operations {
+			operation := &result.Operations[index]
+			if operation.Status == dnscheck.OperationRunning && operation.ErrorCode == result.ErrorCode &&
+				operation.ErrorClass == dnscheck.ProviderErrorTransient {
+				operation.Status = dnscheck.OperationTransientFailed
+				operation.ReportSequence++
+			}
+		}
+		result.Status = dnscheck.TaskFailed
+		result.UpdatedAt = runtime.config.Now().UTC()
+		return runtime.store.FinishApply(ctx, lease, result)
 	}
 	store, ok := runtime.store.(retryAfterCheckpointStore)
 	if !ok {

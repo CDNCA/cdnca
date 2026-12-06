@@ -1149,6 +1149,40 @@ func (source *dnsReconcileRecoveryTenantSource) requeueDueUncertain(
 		if err != nil {
 			return errDNSReconcileRecoveryCandidateInvalid
 		}
+		var previous dnscheck.ReconcileResult
+		if json.Unmarshal(candidate.resultSnapshot, &previous) != nil {
+			return errDNSReconcileRecoveryCandidateInvalid
+		}
+		if resumedDNSReconcileRecovery(candidate, previous) {
+			// Resume checkpoints the operation as running before calling the
+			// provider. If the final attempt cannot yield, that checkpoint can
+			// outlive the call. Preserve it and append the recovered wait state
+			// before asking the existing SQL guard for a continuation.
+			target := &previous.Operations[candidate.ordinal-1]
+			target.Status = dnscheck.OperationTransientFailed
+			target.ErrorClass, target.ErrorCode = previous.ErrorClass, previous.ErrorCode
+			previous.UpdatedAt = candidate.serverNow
+			if previous.CompensationPlan == nil {
+				previous.CompensationPlan = []dnscheck.ProviderOperation{}
+			}
+			snapshot, err := json.Marshal(previous)
+			if err != nil {
+				return err
+			}
+			compensation, err := json.Marshal(previous.CompensationPlan)
+			if err != nil {
+				return err
+			}
+			candidate.eventSequence++
+			if _, err := tx.Exec(ctx, `INSERT INTO dns_reconcile_task_events(
+				tenant_id,job_id,event_sequence,source,status,provider_revision,result_snapshot,
+				compensation_plan,error_class,error_code,occurred_at
+			) VALUES($1,$2,$3,'control',$4,$5,$6,$7,$8,$9,$10)`, candidate.tenantID,
+				candidate.jobID, candidate.eventSequence, string(previous.Status), previous.ProviderRevision,
+				snapshot, compensation, string(previous.ErrorClass), previous.ErrorCode, candidate.serverNow); err != nil {
+				return err
+			}
+		}
 		resultJSON, err := json.Marshal(result)
 		if err != nil {
 			return err
@@ -1283,7 +1317,7 @@ func prepareDNSReconcileRecoveryResult(candidate dnsReconcileRecoveryCandidate) 
 			target.ErrorCode == "provider_recovery_persistence_failed") &&
 		result.ErrorCode == target.ErrorCode
 	if target.ClientRequestID != candidate.clientRequestID || target.Operation != operation ||
-		!inFlight && !pending ||
+		!inFlight && !pending && !resumedDNSReconcileRecovery(candidate, result) ||
 		candidate.phase == "apply" && result.Status != dnscheck.TaskApplying && result.Status != dnscheck.TaskFailed && result.Status != dnscheck.TaskPropagating ||
 		candidate.phase == "commit" && result.Status != dnscheck.TaskReadyToCommit && result.Status != dnscheck.TaskCommitFailed {
 		return dnscheck.ReconcileResult{}, dnsreconcile.ErrUnavailable
@@ -1338,6 +1372,17 @@ func prepareDNSReconcileRecoveryResult(candidate dnsReconcileRecoveryCandidate) 
 		return dnscheck.ReconcileResult{}, dnsreconcile.ErrUnavailable
 	}
 	return result, nil
+}
+
+func resumedDNSReconcileRecovery(candidate dnsReconcileRecoveryCandidate, result dnscheck.ReconcileResult) bool {
+	if candidate.phase != "apply" || candidate.ordinal < 1 || candidate.ordinal > len(result.Operations) ||
+		result.Status != dnscheck.TaskApplying && result.Status != dnscheck.TaskPropagating ||
+		result.ErrorClass != dnscheck.ProviderErrorTransient ||
+		result.ErrorCode != "provider_recovery_pending" && result.ErrorCode != "provider_recovery_persistence_failed" {
+		return false
+	}
+	target := result.Operations[candidate.ordinal-1]
+	return target.Status == dnscheck.OperationRunning && target.ErrorClass == dnscheck.ProviderErrorNone && target.ErrorCode == ""
 }
 
 func insertDNSReconcileRecoveryCommitFacts(ctx context.Context, tx pgx.Tx,
