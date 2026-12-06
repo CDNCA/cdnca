@@ -198,6 +198,53 @@
   margin-bottom: 16px;
 }
 
+.jobs-detail-modal .jobs-query-error {
+  margin-bottom: 8px;
+}
+
+.jobs-detail-modal .jobs-cause-summary .ant-alert-message {
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}
+
+.jobs-detail-modal .jobs-error-details,
+.jobs-detail-modal .jobs-cause-details {
+  max-width: min(420px, calc(100vw - 48px));
+  overflow-wrap: anywhere;
+}
+
+.jobs-detail-modal .jobs-error-details summary,
+.jobs-detail-modal .jobs-cause-details summary {
+  cursor: pointer;
+  color: var(--cdnca-color-primary);
+}
+
+.jobs-detail-modal .jobs-cause-details summary {
+  display: flex;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 4px;
+  border-radius: 4px;
+  align-items: center;
+  justify-content: center;
+  list-style: none;
+  transition: background-color 120ms ease;
+}
+
+.jobs-detail-modal .jobs-cause-details summary:hover {
+  background: var(--cdnca-color-blue14, #eaf3ff);
+}
+
+.jobs-detail-modal .jobs-cause-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.jobs-detail-modal .jobs-error-details summary:focus-visible,
+.jobs-detail-modal .jobs-cause-details summary:focus-visible {
+  outline: 2px solid var(--cdnca-color-primary);
+  outline-offset: 2px;
+}
+
 .jobs-detail-modal .jobs-subtask-pagination {
   display: flex;
   align-items: center;

@@ -1346,7 +1346,7 @@ export const zhCN = {
       withRequestId: '{{message}}（请求 ID：{{requestId}}）',
     },
     details: {
-		title: '任务详情', requestID: '请求 ID', traceID: '追踪 ID', revision: '任务修订', updatedAt: '更新时间',
+		title: '任务详情', requestID: '请求 ID', traceID: '追踪 ID', revision: '任务修订', updatedAt: '更新时间', viewError: '查看错误详情',
       completedAt: '完成时间', progress: '执行进度', refresh: '刷新', records: '执行记录',
     },
     subtasks: {
@@ -1358,6 +1358,7 @@ export const zhCN = {
       nextAdmin: '这是平台设置问题：在节点管理中补齐线路组或 DNS/CNAME 域名后，回到网站重新生成。',
       nextTenant: '这是平台设置问题，需要管理员处理：请提交工单并附上本任务 ID；网站配置已保存，管理员处理后可重新生成。',
       nextRetry: '可按下方逐项结果处理后重试；技术记录在下方展开查看。',
+      nextStepHint: '查看处理建议',
     },
     progress: {
       total: '总数', completed: '已完成', succeeded: '成功', failed: '失败', cancelled: '已取消', pending: '等待中',

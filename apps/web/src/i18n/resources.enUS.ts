@@ -1265,7 +1265,7 @@ export const enUS = {
       withRequestId: '{{message}} (Request ID: {{requestId}})',
     },
     details: {
-		title: 'Task details', requestID: 'Request ID', traceID: 'Trace ID', revision: 'Task revision', updatedAt: 'Updated at',
+		title: 'Task details', requestID: 'Request ID', traceID: 'Trace ID', revision: 'Task revision', updatedAt: 'Updated at', viewError: 'View error details',
       completedAt: 'Completed at', progress: 'Progress', refresh: 'Refresh', records: 'Execution records',
     },
     subtasks: {
@@ -1277,6 +1277,7 @@ export const enUS = {
       nextAdmin: 'This is a platform setting: add the line group or DNS / CNAME domain under Nodes, then regenerate on the site.',
       nextTenant: 'This is a platform setting an administrator must fix: open a ticket with this task ID. The site configuration is saved; regenerate once it is fixed.',
       nextRetry: 'Handle the item results below, then retry; the technical records are further down.',
+      nextStepHint: 'View suggested next step',
     },
     progress: {
       total: 'Total', completed: 'Completed', succeeded: 'Succeeded', failed: 'Failed', cancelled: 'Cancelled', pending: 'Pending',

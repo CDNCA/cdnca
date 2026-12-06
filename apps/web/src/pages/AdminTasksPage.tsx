@@ -16,7 +16,7 @@ import {
   Typography,
   type TableColumnsType,
 } from 'antd'
-import { Ban, ChevronLeft, ChevronRight, Search } from 'lucide-react'
+import { Ban, ChevronLeft, ChevronRight, CircleHelp, Search } from 'lucide-react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useInRouterContext, useSearchParams } from 'react-router-dom'
@@ -1086,7 +1086,6 @@ function AdminTasksPageContent({
     { title: settlementT('deadLetters.columns.createdAt'), dataIndex: 'created_at', width: 180, render: (value: string) => formatDateTime(value, locale) },
   ]
   const detail = detailQuery.data?.data
-  const detailError = detailQuery.error ?? attemptsQuery.error ?? resultsQuery.error
   // TASK-CAUSE-01: a failed task says first why (its items' own causes, not
   // only "all items failed") and who acts next.
   const causeSummary = (() => {
@@ -1302,21 +1301,51 @@ function AdminTasksPageContent({
           </Button>
           {detail ? renderCommandActions(detail, false) : null}
         </div>
-        {detailError ? (
+        {detailQuery.error ? (
           <Alert
             className="identity-alert"
             type="error"
             showIcon
+            banner
             message={t('errors.detailLoadFailed')}
-            description={errorMessage(detailError, t)}
+            action={(
+              <Space size={4}>
+                <details className="jobs-error-details">
+                  <summary>{t('details.viewError')}</summary>
+                  <div>{errorMessage(detailQuery.error, t)}</div>
+                </details>
+                <Button size="small" type="link" loading={detailQuery.isFetching} onClick={() => void detailQuery.refetch()}>
+                  {t('actions.retry')}
+                </Button>
+              </Space>
+            )}
           />
         ) : null}
         {causeSummary ? (
-          <Alert data-testid="jobs-cause-summary" className="identity-alert" type="error" showIcon
-            message={causeSummary.message} description={causeSummary.next} />
+          <Alert
+            data-testid="jobs-cause-summary"
+            className="identity-alert jobs-cause-summary"
+            type="error"
+            showIcon
+            banner
+            message={causeSummary.message}
+            action={(
+              <details className="jobs-cause-details">
+                <summary aria-label={t('cause.nextStepHint')}>
+                  <CircleHelp size={15} aria-hidden="true" />
+                </summary>
+                <div>{causeSummary.next}</div>
+              </details>
+            )}
+          />
         ) : null}
         <section className="jobs-detail-section" aria-labelledby="jobs-results-title">
           <h2 id="jobs-results-title" className="visually-hidden">{t('results.title')}</h2>
+          {resultsQuery.isError ? (
+            <Alert className="jobs-query-error" type="error" showIcon banner
+              message={errorMessage(resultsQuery.error, t)}
+              action={<Button size="small" type="link" loading={resultsQuery.isFetching} onClick={() => void resultsQuery.refetch()}>{t('actions.retry')}</Button>} />
+          ) : null}
           <div className="identity-table-scroll">
             <Table<JobItemResult>
               rowKey="ordinal"
@@ -1325,7 +1354,7 @@ function AdminTasksPageContent({
               dataSource={resultsQuery.data?.data ?? []}
               loading={resultsQuery.isPending || resultsQuery.isFetching}
               pagination={false}
-              locale={{ emptyText: resultsQuery.isPending ? ' ' : t('results.empty') }}
+              locale={{ emptyText: resultsQuery.isPending || resultsQuery.isError ? ' ' : t('results.empty') }}
               scroll={{ x: 1020 }}
             />
           </div>
@@ -1381,6 +1410,11 @@ function AdminTasksPageContent({
 
         <section className="jobs-detail-section" aria-labelledby="jobs-attempts-title">
           <h2 id="jobs-attempts-title">{t('attempts.title')}</h2>
+          {attemptsQuery.isError ? (
+            <Alert className="jobs-query-error" type="error" showIcon banner
+              message={errorMessage(attemptsQuery.error, t)}
+              action={<Button size="small" type="link" loading={attemptsQuery.isFetching} onClick={() => void attemptsQuery.refetch()}>{t('actions.retry')}</Button>} />
+          ) : null}
           <div className="identity-table-scroll">
             <Table<JobAttempt>
               rowKey="number"
@@ -1389,7 +1423,7 @@ function AdminTasksPageContent({
               dataSource={attemptsQuery.data?.data ?? []}
               loading={attemptsQuery.isPending || attemptsQuery.isFetching}
               pagination={false}
-              locale={{ emptyText: attemptsQuery.isPending ? ' ' : t('attempts.empty') }}
+              locale={{ emptyText: attemptsQuery.isPending || attemptsQuery.isError ? ' ' : t('attempts.empty') }}
               scroll={{ x: 1100 }}
             />
           </div>

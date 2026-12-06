@@ -580,7 +580,11 @@ describe('AdminTasksPage', () => {
     const drawer = await screen.findByRole('dialog', { name: '任务详情' })
     const summary = await within(drawer).findByTestId('jobs-cause-summary')
     expect(summary).toHaveTextContent('任务失败：网站未绑定套餐且没有平台默认线路组')
-    expect(summary).toHaveTextContent(next)
+    expect(summary.querySelector('.ant-alert-description')).toBeNull()
+    expect(summary.querySelector('details')?.open).toBe(false)
+    await user.click(summary.querySelector('details summary') as HTMLElement)
+    expect(summary.querySelector('details')?.open).toBe(true)
+    expect(summary.querySelector('details')?.textContent).toContain(next)
     expect(within(drawer).queryByText('未知失败原因')).toBeNull()
     expect(within(drawer).getAllByText('生成网站 CNAME').length).toBeGreaterThan(0)
   })
@@ -633,14 +637,50 @@ describe('AdminTasksPage', () => {
     expect(within(englishDrawer).queryByText('retries_exhausted')).not.toBeInTheDocument()
   })
 
-  it('uses English request ID and progress punctuation from locale resources', async () => {
+  it('keeps task detail errors compact, expandable and retryable', async () => {
+    await changeLocale('zh-CN')
+    authenticateAdmin()
+    vi.spyOn(jobsApi, 'list').mockResolvedValue({
+      data: [job], page: {}, query: { from: job.created_at, to: job.updated_at },
+    })
+    const detail = vi.spyOn(jobsApi, 'detail')
+      .mockRejectedValueOnce(new ApiError('private task detail', 503, 'job_store_unavailable', 'task-detail-1'))
+      .mockResolvedValue({ data: job })
+    const user = userEvent.setup()
+    renderWithProviders(<AdminTasksPage />, ['/sys/task'])
+    await user.click(await screen.findByRole('button', { name: '详情' }))
+    const drawer = await screen.findByRole('dialog', { name: '任务详情' })
+    expect(await within(drawer).findByText('任务详情加载失败')).toBeInTheDocument()
+    const errorDetails = drawer.querySelector('.jobs-error-details') as HTMLDetailsElement
+    expect(errorDetails.open).toBe(false)
+    await user.click(errorDetails.querySelector('summary') as HTMLElement)
+    expect(errorDetails.open).toBe(true)
+    expect(errorDetails).toHaveTextContent('任务存储暂不可用，请稍后重试（请求 ID：task-detail-1）')
+    expect(within(drawer).queryByText('private task detail')).not.toBeInTheDocument()
+
+    const detailAlert = errorDetails.closest('.ant-alert') as HTMLElement
+    await user.click(within(detailAlert).getByRole('button', { name: '重试' }))
+    expect(await within(drawer).findByText('执行进度')).toBeInTheDocument()
+    expect(detail).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps child query failures in their section and retries without hiding task details', async () => {
     await changeLocale('en-US')
     authenticateAdmin()
+    let attemptRequests = 0
+    let resultRequests = 0
     vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = new URL(String(input), 'https://web.test')
       if (url.pathname.endsWith('/attempts')) {
-        return Promise.resolve(json({
+        attemptRequests += 1
+        if (attemptRequests === 1) return Promise.resolve(json({
           error: { code: 'job_store_unavailable', message: 'private database detail', request_id: 'jobs-detail-1' },
+        }, 503))
+      }
+      if (url.pathname.endsWith('/results')) {
+        resultRequests += 1
+        if (resultRequests === 1) return Promise.resolve(json({
+          error: { code: 'job_store_unavailable', message: 'private result detail', request_id: 'jobs-result-1' },
         }, 503))
       }
       return Promise.resolve(jobResponse(input))
@@ -651,12 +691,23 @@ describe('AdminTasksPage', () => {
     await user.click(await screen.findByRole('button', { name: 'Details' }))
     const drawer = await screen.findByRole('dialog', { name: 'Task details' })
 
-    expect(await within(drawer).findByText(
+    const attemptsSection = within(drawer).getByRole('region', { name: 'Attempts' })
+    const resultsSection = within(drawer).getByRole('region', { name: 'Item results' })
+    expect(await within(attemptsSection).findByText(
       'Task storage is unavailable. Try again later. (Request ID: jobs-detail-1)',
     )).toBeInTheDocument()
+    expect(await within(resultsSection).findByText(
+      'Task storage is unavailable. Try again later. (Request ID: jobs-result-1)',
+    )).toBeInTheDocument()
     expect(within(drawer).getByText('Total: 3')).toBeInTheDocument()
+    expect(within(drawer).queryByText('Failed to load task details')).not.toBeInTheDocument()
     expect(within(drawer).queryByText(/（|）|：/)).not.toBeInTheDocument()
     expect(within(drawer).queryByText('private database detail')).not.toBeInTheDocument()
+
+    await user.click(within(attemptsSection).getByRole('button', { name: 'Retry' }))
+    expect(await within(attemptsSection).findByText('The node is unavailable')).toBeInTheDocument()
+    await user.click(within(resultsSection).getByRole('button', { name: 'Retry' }))
+    expect(await within(resultsSection).findByText('node-1')).toBeInTheDocument()
   })
 
   it('denies a platform principal without read permission before any jobs API request', () => {
