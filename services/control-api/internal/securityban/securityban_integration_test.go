@@ -237,6 +237,26 @@ func TestSecurityBanListLifecycle(t *testing.T) {
 	if err != nil || again.ID == entry.ID {
 		t.Fatalf("ban after release = %+v, %v", again, err)
 	}
+	ccID := uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO security_ban_entries
+		(id,tenant_scope_id,site_id,client_ip,source,rule_id,reason,banned_at,banned_until,source_event_id)
+		VALUES($1,$2,$3,$4,$5,'cc-rule-1','automatic CC ban',$6,$7,$8)`,
+		ccID, a.scope, a.site, "203.0.113.77", securityban.SourceCC, now.now, now.now.Add(10*time.Minute), "cc-event-"+ccID.String()); err != nil {
+		t.Fatalf("insert CC ban fixture: %v", err)
+	}
+	ccBans, err := service.List(ctx, actorA, securityban.ListFilter{Source: securityban.SourceCC,
+		State: securityban.StateActive, Page: 1, Limit: 20})
+	if err != nil || ccBans.Total != 1 || ccBans.Items[0].ID != ccID {
+		t.Fatalf("active CC filter = %+v, %v", ccBans, err)
+	}
+	manualBans, err := service.List(ctx, actorA, securityban.ListFilter{Source: securityban.SourceManual,
+		State: securityban.StateActive, Page: 1, Limit: 20})
+	if err != nil || manualBans.Total != 1 || manualBans.Items[0].ID != again.ID {
+		t.Fatalf("active manual filter = %+v, %v", manualBans, err)
+	}
+	if _, err := service.List(ctx, actorA, securityban.ListFilter{Source: "not-a-source", Page: 1, Limit: 20}); !errors.Is(err, securityban.ErrInvalidInput) {
+		t.Fatalf("invalid source filter: %v", err)
+	}
 	// Expiry: the platform ban on B ends after 120 s and cannot be released.
 	now.now = now.now.Add(3 * time.Minute)
 	expired, err := service.List(ctx, actorB, securityban.ListFilter{SiteID: &b.site, State: securityban.StateExpired, Page: 1, Limit: 20})

@@ -56,6 +56,7 @@ export interface SecurityBanQuery {
   limit: number
   site_id?: string
   client_ip?: string
+  source?: SecurityBanSource
   state?: SecurityBanState
 }
 
@@ -140,9 +141,11 @@ async function send(token: string, path: string, init: RequestInit = {}): Promis
 }
 
 async function list(token: string, audience: SecurityBanAudience, query: SecurityBanQuery): Promise<SecurityBanPage> {
+  if (query.source && !sources.has(query.source)) throw new ApiError('Invalid security ban request', 400, 'invalid_request')
   const params = new URLSearchParams({ page: String(query.page), limit: String(query.limit) })
   if (query.site_id) params.set('site_id', query.site_id)
   if (query.client_ip) params.set('client_ip', query.client_ip)
+  if (query.source) params.set('source', query.source)
   if (query.state) params.set('state', query.state)
   const raw = await send(token, `${base(audience)}?${params.toString()}`)
   if (!record(raw) || !Array.isArray(raw.items) || !Number.isSafeInteger(raw.total) || !Number.isSafeInteger(raw.page) ||

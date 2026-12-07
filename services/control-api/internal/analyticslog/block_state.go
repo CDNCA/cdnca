@@ -44,12 +44,14 @@ type CurrentBlock struct {
 	SiteDisplayID int64         `json:"site_display_id"`
 	Domain        string        `json:"domain"`
 	Position      string        `json:"position"`
-	PolicyID      uuid.UUID     `json:"policy_id"`
-	PolicyVersion int64         `json:"policy_version"`
+	PolicyID      *uuid.UUID    `json:"policy_id,omitempty"`
+	PolicyVersion *int64        `json:"policy_version,omitempty"`
 	CIDR          string        `json:"cidr"`
 	ReasonCode    string        `json:"reason_code"`
 	BlockedAt     time.Time     `json:"blocked_at"`
 	Unlockable    bool          `json:"unlockable"`
+	Source        string        `json:"source,omitempty"`
+	RuleID        string        `json:"rule_id,omitempty"`
 	EdgeProgress  *EdgeProgress `json:"edge_progress,omitempty"`
 }
 
@@ -212,7 +214,7 @@ func (service *BlockStateService) Unlock(ctx context.Context, actor BlockActor, 
 	if err != nil {
 		return BlockUnlockResult{}, err
 	}
-	if prepared.Block.ID != blockID || prepared.Policy.ID != prepared.Block.PolicyID ||
+	if prepared.Block.ID != blockID || prepared.Block.PolicyID == nil || prepared.Policy.ID != *prepared.Block.PolicyID ||
 		prepared.Policy.ScopeID != actor.TargetScopeID || prepared.Policy.Kind != securitypolicy.KindACL ||
 		prepared.ActivePolicyVersion < 1 || prepared.LatestPolicyVersion != prepared.ActivePolicyVersion ||
 		prepared.Policy.Revision != prepared.ActivePolicyVersion || prepared.BindingRevision < 1 ||

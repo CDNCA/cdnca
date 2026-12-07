@@ -222,8 +222,9 @@ func TestBlockStateHandlerUnlockRequiresStableReasonAndIdempotency(t *testing.T)
 			}},
 		}},
 	}
+	blockPolicyID := policyID
 	store := &blockHandlerStoreStub{preparation: BlockUnlockPreparation{
-		Block:  CurrentBlock{ID: blockID, SiteID: siteID, PolicyID: policyID, CIDR: "192.0.2.10/32"},
+		Block:  CurrentBlock{ID: blockID, SiteID: siteID, PolicyID: &blockPolicyID, CIDR: "192.0.2.10/32"},
 		Policy: policy, BindingRevision: 2, ActivePolicyVersion: 3, LatestPolicyVersion: 3,
 		TargetNodeIDs: []uuid.UUID{nodeID},
 	}}

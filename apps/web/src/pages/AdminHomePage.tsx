@@ -5,7 +5,7 @@ import { Button, Result } from 'antd'
 import type { TFunction } from 'i18next'
 import { Activity, CheckCircle2, ChevronDown, CircleAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 
 import { ApiError, type Principal } from '../api/auth'
 import { analyticsApi, type AnalyticsBlockedIPCountResponse, type AnalyticsBlockedIPTrendResponse, type AnalyticsFilter, type AnalyticsPeakBandwidthResponse, type AnalyticsRankResponse, type AnalyticsSummaryResponse, type AnalyticsTrendResponse } from '../api/analytics'
@@ -52,6 +52,7 @@ interface Metric {
   label: string
   value: string
   tone?: 'danger' | 'success'
+  href?: string
 }
 
 type AdminAnalyticsRange = 'today' | 'yesterday' | 'seven_days' | 'thirty_days'
@@ -311,7 +312,7 @@ function MetricBand({ metrics }: { metrics: Metric[] }) {
       {metrics.map((metric) => (
         <div className={`dashboard-metric${metric.tone ? ` is-${metric.tone}` : ''}`} key={metric.label}>
           <dt>{metric.label}</dt>
-          <dd>{metric.value}</dd>
+          <dd>{metric.href ? <Link to={metric.href}>{metric.value}</Link> : metric.value}</dd>
         </div>
       ))}
     </dl>
@@ -687,6 +688,15 @@ function AdminHomePageContent({ owner, ownerKey, principal }: { owner: AdminDash
   // same business-day midnight only when the operations range is seven days.
   const baselineCoversSevenDays = dashboardQuery.data?.meta.range === 'seven_days'
   const usesBaseline = (selectedRange: AdminAnalyticsRange) => selectedRange === 'seven_days' && baselineCoversSevenDays
+  const blockedLogWindow = usesBaseline(networkRange)
+    ? { from: dashboardQuery.data!.meta.from, to: dashboardQuery.data!.meta.to }
+    : analyticsEndAt ? analyticsFilter(analyticsEndAt, networkRange) : undefined
+  const blockedLogParams = new URLSearchParams({ view: 'ccBans' })
+  if (blockedLogWindow) {
+    blockedLogParams.set('from', blockedLogWindow.from)
+    blockedLogParams.set('to', blockedLogWindow.to)
+  }
+  const blockedLogHref = `/monitor/site/block-log?${blockedLogParams.toString()}`
   const readIndependentAnalytics = useCallback(async (selectedRange: AdminAnalyticsRange) => {
     const token = currentAdminDashboardAccess(ownerKey)
     if (!token || !analyticsEndAt) throw staleAdminDashboardRead
@@ -866,12 +876,12 @@ function AdminHomePageContent({ owner, ownerKey, principal }: { owner: AdminDash
                   { label: t('metrics.peakBandwidth'), value: formatAdminBandwidth(peakHourlyBandwidth(networkAnalytics.value) ?? 0, locale) },
                   { label: t('metrics.requests'), value: formatAdminCount(networkAnalytics.value.summary.request_count, 'requests', locale) },
                   { label: t('metrics.totalTraffic'), value: formatAdminBytes(networkAnalytics.value.summary.total_bytes, locale) },
-                  { label: t('metrics.blockedIPCount'), value: networkAnalytics.value.blocked_ip_count === undefined ? t('values.placeholder') : formatAdminCount(networkAnalytics.value.blocked_ip_count, 'blockedIPs', locale) },
+                  { label: t('metrics.blockedIPCount'), value: networkAnalytics.value.blocked_ip_count === undefined ? t('values.placeholder') : formatAdminCount(networkAnalytics.value.blocked_ip_count, 'blockedIPs', locale), href: blockedLogHref },
                 ]} /> : <MetricBand metrics={[
                   { label: t('metrics.peakBandwidth'), value: t('values.placeholder') },
                   { label: t('metrics.requests'), value: t('values.placeholder') },
                   { label: t('metrics.totalTraffic'), value: t('values.placeholder') },
-                  { label: t('metrics.blockedIPCount'), value: t('values.placeholder') },
+                  { label: t('metrics.blockedIPCount'), value: t('values.placeholder'), href: blockedLogHref },
                 ]} />}
               </DashboardBlock>
 

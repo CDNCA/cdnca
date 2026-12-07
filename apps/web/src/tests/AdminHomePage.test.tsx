@@ -684,7 +684,13 @@ describe('AdminHomePage', () => {
 
     expect(await screen.findByText('3,456')).toBeInTheDocument()
     await waitFor(() => expect(analyticsFetchCalls(fetchSpy)).toHaveLength(9))
-    expect(screen.getByText('拉黑IP数', { selector: 'dt' }).parentElement).toHaveTextContent('7个')
+    const blockedMetric = screen.getByText('拉黑IP数', { selector: 'dt' }).parentElement as HTMLElement
+    expect(blockedMetric).toHaveTextContent('7个')
+    const blockedLogURL = new URL(within(blockedMetric).getByRole('link', { name: '7个' }).getAttribute('href')!, 'https://web.test')
+    expect(blockedLogURL.pathname).toBe('/monitor/site/block-log')
+    expect(blockedLogURL.searchParams.get('view')).toBe('ccBans')
+    expect(blockedLogURL.searchParams.has('from')).toBe(true)
+    expect(blockedLogURL.searchParams.has('to')).toBe(true)
     expect(screen.getByRole('tab', { name: '拉黑IP数' })).toHaveAttribute('aria-disabled', 'true')
   })
 

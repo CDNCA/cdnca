@@ -96,6 +96,14 @@ func (s *Store) List(ctx context.Context, actor Actor, filter ListFilter) (ListR
 		}
 		add("entry.client_ip=$%d", client)
 	}
+	if filter.Source != "" {
+		switch filter.Source {
+		case SourceWAF, SourceCC, SourceManual, SourceAutoDefense, SourceMarket:
+		default:
+			return ListResult{}, ErrInvalidInput
+		}
+		add("entry.source=$%d", filter.Source)
+	}
 	switch filter.State {
 	case "":
 	case StateActive:

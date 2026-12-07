@@ -55,7 +55,7 @@ describe('CC automatic ban display and release', () => {
     const dialog = await screen.findByRole('dialog')
     await waitFor(() => expect(within(dialog).getByRole('button', { name: '确认解除' })).toBeEnabled())
     expect(lookup).toHaveBeenCalledWith(expect.any(String), 'tenant', {
-      page: 1, limit: 20, site_id: siteID, client_ip: record.client_ip, state: 'active',
+      page: 1, limit: 20, site_id: siteID, client_ip: record.client_ip, source: 'cc', state: 'active',
     })
     expect(release).not.toHaveBeenCalled()
     await user.click(within(dialog).getByRole('button', { name: '确认解除' }))
@@ -63,6 +63,41 @@ describe('CC automatic ban display and release', () => {
     expect(await screen.findByText('已提交解除封禁，正在下发到节点')).toBeInTheDocument()
     expect(screen.getByText('登录限频')).toBeInTheDocument()
     expect(screen.getByText('3')).toBeInTheDocument()
+  })
+
+  it('includes active CC bans in the current list and releases them from that row', async () => {
+    const actor = principal({ permissions: ['sites.read', 'security_policies.manage'] })
+    useSessionStore.getState().setSession(authResponse(actor), actor)
+    const currentRow = {
+      id: active.id, tenant_id: active.tenant_scope_id, site_id: siteID, site_display_id: 42,
+      domain: record.site_domain!, position: 'CN-Beijing', cidr: `${record.client_ip}/32`,
+      reason_code: 'cc_temporary_ban' as const, blocked_at: active.banned_at, unlockable: true,
+      source: 'cc' as const, rule_id: record.rule_id,
+    }
+    const current = vi.spyOn(analyticsLogsApi, 'listCurrentBlocks')
+      .mockResolvedValueOnce({ data: [currentRow], total_count: 1, snapshot_at: active.banned_at })
+      .mockResolvedValue({ data: [], total_count: 0, snapshot_at: active.banned_at })
+    const lookup = vi.spyOn(securityBansApi, 'list').mockResolvedValue(page([active]))
+    const release = vi.spyOn(securityBansApi, 'release').mockResolvedValue({
+      ...active, state: 'released', released_at: '2026-11-29T08:05:00Z',
+    })
+    const user = userEvent.setup()
+    renderWithProviders(<SiteBlockLogPage />)
+
+    expect(await screen.findByRole('tab', { name: '当前拉黑', selected: true })).toBeInTheDocument()
+    const row = (await screen.findByText(record.site_domain!)).closest('tr')!
+    expect(within(row).getByText('CC 自动封禁')).toBeInTheDocument()
+    expect(within(row).getByText(`${record.client_ip}/32`)).toBeInTheDocument()
+    await user.click(within(row).getByRole('button', { name: '解除封禁' }))
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: '确认解除' })).toBeEnabled())
+    expect(lookup).toHaveBeenCalledWith(expect.any(String), 'tenant', {
+      page: 1, limit: 20, site_id: siteID, client_ip: record.client_ip, source: 'cc', state: 'active',
+    })
+    await user.click(within(dialog).getByRole('button', { name: '确认解除' }))
+    await waitFor(() => expect(release).toHaveBeenCalledWith(expect.any(String), 'tenant', active.id))
+    expect(await screen.findByText('已提交解除封禁，正在下发到节点')).toBeInTheDocument()
+    await waitFor(() => expect(current).toHaveBeenCalledTimes(2))
   })
 
   it('retains expired historical rows and disables release when there is no active ban', async () => {

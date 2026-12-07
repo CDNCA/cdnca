@@ -8,16 +8,18 @@ import { type Dayjs } from 'dayjs'
 import { blockWindow } from './blockWindow'
 import { Download, Unlock } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 
 import type { AnalyticsAudience } from '../api/analytics'
 import {
   analyticsLogsApi,
   isBlockCIDR,
+  type ACLCurrentBlock,
   type BlockEdgeProgress,
   type BlockHistory,
   type BlockStateFilters,
   type CCBan,
+  type CCCurrentBanBlock,
   type CurrentBlock,
   type SiteBlacklistCount,
 } from '../api/analyticsLogs'
@@ -44,6 +46,22 @@ type BlockFilterKey = 'ip' | 'site' | 'filter'
 // The history tab searches by IP and site only; `filter` is a current-blocks field.
 const historyKeys: readonly Extract<BlockFilterKey, 'ip' | 'site'>[] = ['ip', 'site']
 type BlockStateRow = CurrentBlock | BlockHistory
+
+function isCurrentCCBan(row: BlockStateRow): row is CCCurrentBanBlock {
+  return 'source' in row && row.source === 'cc'
+}
+
+function isCurrentACLBlock(row: BlockStateRow): row is ACLCurrentBlock {
+  return 'reason_code' in row && row.reason_code === 'acl_policy_block' && 'policy_id' in row
+}
+
+function securityBanClientIP(cidr: string): string {
+  const slash = cidr.lastIndexOf('/')
+  if (slash < 0) return cidr
+  const address = cidr.slice(0, slash)
+  const prefix = cidr.slice(slash + 1)
+  return prefix === (address.includes(':') ? '128' : '32') ? address : cidr
+}
 
 // 后端每页上限 100（analyticslog/model.go MaxLimit）。
 const pageSizeOptions = [10, 30, 100]
@@ -262,7 +280,8 @@ function BlockStatePanel({ view, owner, ownerKey, principal, filters }: {
     page, setPage, pageSize, setPageSize,
   } = filters
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
-  const [selected, setSelected] = useState<CurrentBlock | null>(null)
+  const [selected, setSelected] = useState<ACLCurrentBlock | null>(null)
+  const [ccReleaseTarget, setCCReleaseTarget] = useState<Pick<CCBan, 'site_id' | 'site_domain' | 'client_ip'> | null>(null)
   const [unlockKey, setUnlockKey] = useState('')
   const [unlocking, setUnlocking] = useState(false)
   const [unlockError, setUnlockError] = useState<string | null>(null)
@@ -335,11 +354,11 @@ function BlockStatePanel({ view, owner, ownerKey, principal, filters }: {
   })
 
   const rows = query.data?.data ?? []
-  const unlockableRows = rows.filter((row): row is CurrentBlock => 'unlockable' in row && row.unlockable)
+  const unlockableRows = rows.filter((row): row is ACLCurrentBlock => isCurrentACLBlock(row) && row.unlockable)
   const total = query.data?.total_count ?? 0
   const hasFilters = Object.keys(applied).length > 0
 
-  const openUnlock = (block: CurrentBlock) => {
+  const openUnlock = (block: ACLCurrentBlock) => {
     setSelected(block)
     setUnlockKey(createUnlockKey())
     setUnlockError(null)
@@ -355,20 +374,27 @@ function BlockStatePanel({ view, owner, ownerKey, principal, filters }: {
         : [t('blockState.table.site'), t('blockState.table.domain'), t('blockState.table.cidr'),
           t('blockState.table.location'), t('blockState.table.filter'), t('blockState.table.blockedAt'),
           t('blockState.table.autoUnlock')],
-      rows.map((row) => (view === 'current'
-        ? [
-          String(row.site_display_id), row.domain, row.cidr, row.position, filterName(t, row.policy_id, policyNames),
-          (row as CurrentBlock).blocked_at,
+      rows.map((row) => {
+        if (view === 'current') {
+          const current = row as CurrentBlock
+          return [
+            String(current.site_display_id), current.domain, current.cidr, current.position,
+            isCurrentCCBan(current) ? t('source.cc', { ns: 'securityBans' })
+              : isCurrentACLBlock(current) ? filterName(t, current.policy_id, policyNames) : '',
+            current.blocked_at,
+          ]
+        }
+        const history = row as BlockHistory
+        return [
+          String(history.site_display_id), history.domain, history.cidr, history.position,
+          filterName(t, history.policy_id, policyNames), history.requested_at,
+          history.auto_unlock ? t('blockState.values.no') : t('blockState.values.yes'),
         ]
-        : [
-          String(row.site_display_id), row.domain, row.cidr, row.position, filterName(t, row.policy_id, policyNames),
-          (row as BlockHistory).requested_at,
-          (row as BlockHistory).auto_unlock ? t('blockState.values.no') : t('blockState.values.yes'),
-        ])),
+      }),
     )
   }
 
-  const unlockRows = async (targets: CurrentBlock[]): Promise<{ accepted: number; failed: number }> => {
+  const unlockRows = async (targets: ACLCurrentBlock[]): Promise<{ accepted: number; failed: number }> => {
     const token = currentBlockAccess(ownerKey)
     if (!token) return { accepted: 0, failed: targets.length }
     let accepted = 0
@@ -441,7 +467,8 @@ function BlockStatePanel({ view, owner, ownerKey, principal, filters }: {
         ? await analyticsLogsApi.listCurrentBlocks(token, 'admin', filters)
         : await analyticsLogsApi.listCurrentBlocks(token, 'tenant', filters)
       if (!currentBlockAccess(ownerKey)) throw staleBlockRead
-      const targets = result.data.filter((row) => row.site_display_id === Number(site) && row.unlockable)
+      const targets = result.data.filter((row): row is ACLCurrentBlock =>
+        isCurrentACLBlock(row) && row.site_display_id === Number(site) && row.unlockable)
       if (targets.length === 0) {
         setSiteUnlockError(t('blockState.states.siteHasNoBlocks'))
         return
@@ -502,7 +529,9 @@ function BlockStatePanel({ view, owner, ownerKey, principal, filters }: {
     { title: t('blockState.table.location'), dataIndex: 'position', key: 'position', width: 180 },
     {
       title: t('blockState.table.filter'), key: 'filter', width: 200, ellipsis: true,
-      render: (_value, row) => filterName(t, row.policy_id, policyNames),
+      render: (_value, row) => isCurrentCCBan(row)
+        ? t('source.cc', { ns: 'securityBans' })
+        : isCurrentACLBlock(row) ? filterName(t, row.policy_id, policyNames) : '',
     },
     {
       title: t('blockState.table.blockedAt'), dataIndex: 'blocked_at', key: 'blocked_at', width: 180,
@@ -511,7 +540,7 @@ function BlockStatePanel({ view, owner, ownerKey, principal, filters }: {
     {
       // Empty, except while an unlock is on its way to the edge.
       title: t('blockState.table.unlockedAt'), key: 'unlocked_at', width: 180,
-      render: (_value, row) => <BlockEdgeProgressText progress={row.edge_progress} />,
+      render: (_value, row) => <BlockEdgeProgressText progress={'edge_progress' in row ? row.edge_progress : undefined} />,
     },
     {
       title: t('blockState.table.actions'), key: 'actions', width: 130,
@@ -520,10 +549,16 @@ function BlockStatePanel({ view, owner, ownerKey, principal, filters }: {
           <Button
             type="link"
             size="small"
-            disabled={!canManage || !('unlockable' in row) || !row.unlockable}
-            onClick={() => openUnlock(row as CurrentBlock)}
+            disabled={!canManage || !isCurrentCCBan(row) && (!isCurrentACLBlock(row) || !row.unlockable)}
+            onClick={() => {
+              if (isCurrentCCBan(row)) {
+                setCCReleaseTarget({ site_id: row.site_id, site_domain: row.domain, client_ip: securityBanClientIP(row.cidr) })
+              } else if (isCurrentACLBlock(row)) {
+                openUnlock(row)
+              }
+            }}
           >
-            {t('blockState.actions.unlock')}
+            {isCurrentCCBan(row) ? t('blockState.ccBans.release') : t('blockState.actions.unlock')}
           </Button>
           <Button
             type="link"
@@ -547,7 +582,9 @@ function BlockStatePanel({ view, owner, ownerKey, principal, filters }: {
     { title: t('blockState.table.location'), dataIndex: 'position', key: 'position', width: 150 },
     {
       title: t('blockState.table.filter'), key: 'filter', width: 150, ellipsis: true,
-      render: (_value, row) => filterName(t, row.policy_id, policyNames),
+      render: (_value, row) => isCurrentCCBan(row)
+        ? t('source.cc', { ns: 'securityBans' })
+        : filterName(t, row.policy_id, policyNames),
     },
     {
       title: t('blockState.table.blockedAt'), dataIndex: 'requested_at', key: 'requested_at', width: 180,
@@ -559,7 +596,7 @@ function BlockStatePanel({ view, owner, ownerKey, principal, filters }: {
         <>
           {'auto_unlock' in row && row.auto_unlock ? t('blockState.values.no') : t('blockState.values.yes')}
           {/* Until the unlock is live on every node, its edge progress sits under the value. */}
-          {row.edge_progress && row.edge_progress.state !== 'promoted' ? (
+          {'edge_progress' in row && row.edge_progress && row.edge_progress.state !== 'promoted' ? (
             <BlockEdgeProgressText progress={row.edge_progress} />
           ) : null}
         </>
@@ -701,7 +738,7 @@ function BlockStatePanel({ view, owner, ownerKey, principal, filters }: {
               setSelectedKeys(keys as string[])
               if (keys.length > 0) setSelectionHint(false)
             },
-            getCheckboxProps: (row) => ({ disabled: !('unlockable' in row) || !row.unlockable }),
+            getCheckboxProps: (row) => ({ disabled: !isCurrentACLBlock(row) || !row.unlockable }),
           }, (row) => `${row.cidr} ${row.domain}`, t('blockState.selectionScope')) : undefined}
           locale={{ emptyText: query.error ? ' ' : t(`blockState.states.empty.${view}`) }}
         />
@@ -725,6 +762,18 @@ function BlockStatePanel({ view, owner, ownerKey, principal, filters }: {
         <p>{t('blockState.unlock.reason')}</p>
         {unlockError ? <Alert type="error" showIcon message={unlockError} /> : null}
       </Modal>
+      {ccReleaseTarget ? <CCBanReleaseDialog
+        row={ccReleaseTarget}
+        audience={audience}
+        ownerKey={ownerKey}
+        onClose={() => setCCReleaseTarget(null)}
+        onReleased={() => {
+          setCCReleaseTarget(null)
+          setSuccess(t('blockState.ccBans.releaseAccepted'))
+          void queryClient.invalidateQueries({ queryKey: ['analytics-block-state', ownerKey] })
+          void queryClient.invalidateQueries({ queryKey: ['security-bans'] })
+        }}
+      /> : null}
       <Modal
         title={t('blockState.unlock.siteTitle')}
         width={420}
@@ -766,8 +815,25 @@ function BlockStatePanel({ view, owner, ownerKey, principal, filters }: {
 
 const ccBanWindowDays = 7
 
+function ccBanWindow(searchParams: URLSearchParams): { from: string; to: string; days: number } {
+  const requestedFrom = searchParams.get('from')
+  const requestedTo = searchParams.get('to')
+  const from = requestedFrom ? Date.parse(requestedFrom) : Number.NaN
+  const to = requestedTo ? Date.parse(requestedTo) : Number.NaN
+  if (Number.isFinite(from) && Number.isFinite(to) && from < to && to - from <= 31 * 86_400_000) {
+    return {
+      from: new Date(from).toISOString(), to: new Date(to).toISOString(),
+      days: Math.max(1, Math.ceil((to - from) / 86_400_000)),
+    }
+  }
+  const end = new Date(Math.ceil(Date.now() / 60_000) * 60_000)
+  const start = new Date(end.getTime() - ccBanWindowDays * 86_400_000)
+  return { from: start.toISOString(), to: end.toISOString(), days: ccBanWindowDays }
+}
+
 function CCBanReleaseDialog({ row, audience, ownerKey, onClose, onReleased }: {
-  row: CCBan; audience: AnalyticsAudience; ownerKey: string; onClose: () => void; onReleased: () => void
+  row: Pick<CCBan, 'site_id' | 'site_domain' | 'client_ip'>
+  audience: AnalyticsAudience; ownerKey: string; onClose: () => void; onReleased: () => void
 }) {
   const { t, i18n } = useTranslation('analyticsLogs')
   const [busy, setBusy] = useState(false)
@@ -779,10 +845,10 @@ function CCBanReleaseDialog({ row, audience, ownerKey, onClose, onReleased }: {
       const token = currentBlockAccess(ownerKey)
       if (!token) throw staleBlockRead
       const result = await securityBansApi.list(token, audience, {
-        page: 1, limit: 20, site_id: row.site_id, client_ip: row.client_ip, state: 'active',
+        page: 1, limit: 20, site_id: row.site_id, client_ip: row.client_ip, source: 'cc', state: 'active',
       })
       if (!currentBlockAccess(ownerKey)) throw staleBlockRead
-      if (result.total !== result.items.length || result.total > 1 || result.items.some((item) => item.site_id !== row.site_id || item.client_ip !== row.client_ip || item.state !== 'active')) {
+      if (result.total !== result.items.length || result.total > 1 || result.items.some((item) => item.site_id !== row.site_id || item.client_ip !== row.client_ip || item.source !== 'cc' || item.state !== 'active')) {
         throw new ApiError('Invalid active ban response', 502, 'invalid_response')
       }
       return result.items[0] ?? null
@@ -836,6 +902,7 @@ function canLookupTenants(principal: Principal): boolean {
 // security log. The platform view lists every tenant; a tenant only narrows it.
 function CCBanPanel({ owner, ownerKey, principal }: { owner: BlockOwner; ownerKey: string; principal: Principal }) {
   const { t, i18n } = useTranslation('analyticsLogs')
+  const [searchParams] = useSearchParams()
   const locale = i18n.resolvedLanguage ?? 'zh-CN'
   const audience: AnalyticsAudience = owner[0] === 'platform' ? 'admin' : 'tenant'
   const canManage = principal.permissions.includes('security_policies.manage') || principal.permissions.includes('platform.admin')
@@ -852,10 +919,10 @@ function CCBanPanel({ owner, ownerKey, principal }: { owner: BlockOwner; ownerKe
   // control-log-ui：租户名搜索同样停下 400ms 再查，不再每按一键查一次用户列表。
   const [tenantSearchDraft, setTenantSearchDraft] = useState('')
   useLiveApply(tenantSearchDraft, tenantSearch, setTenantSearch)
-  const window = useMemo(() => {
-    const to = new Date(Math.ceil(Date.now() / 60_000) * 60_000)
-    return { from: new Date(to.getTime() - ccBanWindowDays * 86_400_000).toISOString(), to: to.toISOString() }
-  }, [])
+  const requestedFrom = searchParams.get('from')
+  const requestedTo = searchParams.get('to')
+  const window = useMemo(() => ccBanWindow(new URLSearchParams({ from: requestedFrom ?? '', to: requestedTo ?? '' })),
+    [requestedFrom, requestedTo])
   const tenants = useQuery({
     queryKey: ['analytics-cc-ban-tenants', ownerKey, tenantSearch] as const,
     queryFn: async () => {
@@ -890,11 +957,11 @@ function CCBanPanel({ owner, ownerKey, principal }: { owner: BlockOwner; ownerKe
   }, { valid: liveTenant === '' || uuidPattern.test(liveTenant) })
   const [ccGeneration] = useLogListGeneration([tenantId, clientIp])
   const query = useQuery({
-    queryKey: ['analytics-cc-bans', ownerKey, ccGeneration, tenantId, window.from, clientIp] as const,
+    queryKey: ['analytics-cc-bans', ownerKey, ccGeneration, tenantId, window.from, window.to, clientIp] as const,
     queryFn: async () => {
       const token = currentBlockAccess(ownerKey)
       if (!token) throw staleBlockRead
-      const filters = { ...window, ...(clientIp ? { clientIp } : {}) }
+      const filters = { from: window.from, to: window.to, ...(clientIp ? { clientIp } : {}) }
       const result = audience === 'admin'
         ? await analyticsLogsApi.listCCBans(token, 'admin', { ...filters, ...(tenantId ? { tenantId } : {}) })
         : await analyticsLogsApi.listCCBans(token, 'tenant', filters)
@@ -970,7 +1037,7 @@ function CCBanPanel({ owner, ownerKey, principal }: { owner: BlockOwner; ownerKe
           onPressEnter={search}
         />
         <Button type="primary" onClick={search}>{t('blockState.ccBans.search')}</Button>
-        <span>{t('blockState.ccBans.window', { days: ccBanWindowDays })}</span>
+        <span>{t('blockState.ccBans.window', { days: window.days })}</span>
       </div>
       {tenantError ? <Alert type="error" showIcon message={t('states.invalidUuid')} /> : null}
       {query.error && !query.isFetching ? (
@@ -1078,10 +1145,14 @@ function BlacklistCountPanel({ owner, ownerKey }: { owner: BlockOwner; ownerKey:
 
 export default function SiteBlockLogPage() {
   const { t } = useTranslation('analyticsLogs')
+  const [searchParams, setSearchParams] = useSearchParams()
   const accessToken = useSessionStore((state) => state.accessToken)
   const principal = useSessionStore((state) => state.principal)
   const sessionEpoch = useSessionStore((state) => state.sessionEpoch)
-  const [view, setView] = useState<BlockView>('current')
+  const [view, setView] = useState<BlockView>(() => {
+    const requested = searchParams.get('view')
+    return requested && ['current', 'count', 'history', 'ccBans'].includes(requested) ? requested as BlockView : 'current'
+  })
   const filters = useBlockFilterState()
   const owner = useMemo(() => principal ? blockOwner(principal, sessionEpoch) : null, [principal, sessionEpoch])
 
@@ -1117,7 +1188,14 @@ export default function SiteBlockLogPage() {
           className="analytics-log-tabs"
           activeKey={view}
           animated={false}
-          onChange={(key) => setView(key as BlockView)}
+          onChange={(key) => {
+            const next = key as BlockView
+            setView(next)
+            const params = new URLSearchParams(searchParams)
+            if (next === 'current') params.delete('view')
+            else params.set('view', next)
+            setSearchParams(params, { replace: true })
+          }}
           // 当前页签的筛选与表格放进它自己的 tabpanel，其余页签不挂载。
           items={(['current', 'count', 'history', 'ccBans'] as BlockView[]).map((key) => ({
             key, label: t(`blockState.tabs.${key}`), children: key === view ? activeContent : null,

@@ -253,6 +253,22 @@
   overflow-wrap: anywhere;
 }
 
+.admin-overview .dashboard-reference-network .dashboard-metric dd a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.admin-overview .dashboard-reference-network .dashboard-metric dd a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.admin-overview .dashboard-reference-network .dashboard-metric dd a:focus-visible {
+  border-radius: 2px;
+  outline: 2px solid var(--cdnca-color-primary, #1677ff);
+  outline-offset: 3px;
+}
+
 .admin-overview .dashboard-reference-monitoring,
 .admin-overview .dashboard-reference-top {
   display: flex;

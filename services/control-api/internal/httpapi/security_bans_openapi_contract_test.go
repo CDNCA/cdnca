@@ -58,6 +58,17 @@ func TestSecurityBansOpenAPIContract(t *testing.T) {
 		if !strings.Contains(string(canonical), "'../../control-security-bans.openapi.yaml#/paths/"+escaped+"'") {
 			t.Errorf("control.yaml does not aggregate %s", path)
 		}
+		if path == "/v1/security-bans" || path == "/v1/admin/security-bans" {
+			foundSource := false
+			for _, parameter := range document.Paths[path]["get"]["parameters"].([]any) {
+				if reference, ok := parameter.(map[string]any)["$ref"].(string); ok && reference == "#/components/parameters/Source" {
+					foundSource = true
+				}
+			}
+			if !foundSource {
+				t.Errorf("%s GET does not expose the source filter", path)
+			}
+		}
 	}
 	for name, value := range map[string]any{"Entry": securityban.Entry{}, "Delivery": securityban.Delivery{},
 		"MarketOrigin": securityban.MarketOrigin{}} {

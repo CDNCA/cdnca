@@ -312,6 +312,22 @@
   white-space: nowrap;
 }
 
+.user-network-metrics dd a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.user-network-metrics dd a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.user-network-metrics dd a:focus-visible {
+  border-radius: 2px;
+  outline: 2px solid var(--cdnca-color-primary, #1677ff);
+  outline-offset: 3px;
+}
+
 /* 监控趋势与 TOP10 是否并排按主内容区宽度（容器查询）决定，不按视口：
    TOP10 卡至少 360px，排行标签与选中底色完整、排名表首列可读；主内容区不足 760px 时上下排列。 */
 .user-dashboard-main {

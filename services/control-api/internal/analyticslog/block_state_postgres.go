@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"sort"
 	"time"
@@ -114,12 +115,12 @@ func NewPostgresBlockStateStore(pool *pgxpool.Pool, now func() time.Time) (*Post
 func (store *PostgresBlockStateStore) ListCurrent(ctx context.Context, scopeID uuid.UUID,
 	request BlockListRequest,
 ) (CurrentBlockPage, error) {
+	now := store.now().UTC()
 	rows, err := store.loadCurrentBindings(ctx, scopeID, request.SiteID)
 	if err != nil {
 		return CurrentBlockPage{}, blockStoreError(ctx, err)
 	}
 	items := make([]CurrentBlock, 0, request.Limit)
-	var totalCount uint64
 	for _, row := range rows {
 		if request.PolicyID != nil && row.policyID != *request.PolicyID {
 			continue
@@ -144,10 +145,12 @@ func (store *PostgresBlockStateStore) ListCurrent(ctx context.Context, scopeID u
 					if request.CIDR != "" && request.CIDR != cidr {
 						continue
 					}
+					policyID := row.policyID
+					policyVersion := row.activeVersion
 					item := CurrentBlock{
 						ID: blockIdentity(row.siteID, row.policyID, cidr), TenantID: row.tenantID, SiteID: row.siteID,
 						SiteDisplayID: row.siteDisplayID, Domain: row.siteDomain, Position: row.siteRegion,
-						PolicyID: row.policyID, PolicyVersion: row.activeVersion, CIDR: cidr,
+						PolicyID: &policyID, PolicyVersion: &policyVersion, CIDR: cidr,
 						ReasonCode: "acl_policy_block", BlockedAt: row.blockedAt,
 						Unlockable: blockBindingUnlockable(row),
 					}
@@ -160,15 +163,86 @@ func (store *PostgresBlockStateStore) ListCurrent(ctx context.Context, scopeID u
 							ReadyNodes: row.readyNodes, FailedNodes: row.failedNodes, SupersededNodes: row.supersededNodes,
 						}
 					}
-					totalCount++
-					if totalCount > uint64(request.Offset) && len(items) < int(request.Limit) {
-						items = append(items, item)
-					}
+					items = append(items, item)
 				}
 			}
 		}
 	}
-	return CurrentBlockPage{Items: items, TotalCount: totalCount, SnapshotAt: store.now().UTC()}, nil
+	aclCount := uint64(len(items))
+	var ccTotalCount uint64
+	if request.PolicyID == nil {
+		ccBans, total, err := store.listCurrentCCBans(ctx, scopeID, request, now, int(request.Offset)+int(request.Limit))
+		if err != nil {
+			return CurrentBlockPage{}, blockStoreError(ctx, err)
+		}
+		items = append(items, ccBans...)
+		ccTotalCount = total
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].BlockedAt.Equal(items[j].BlockedAt) {
+			return items[i].ID.String() < items[j].ID.String()
+		}
+		return items[i].BlockedAt.After(items[j].BlockedAt)
+	})
+	totalCount := aclCount + ccTotalCount
+	start := min(int(request.Offset), len(items))
+	end := min(start+int(request.Limit), len(items))
+	items = append([]CurrentBlock(nil), items[start:end]...)
+	return CurrentBlockPage{Items: items, TotalCount: totalCount, SnapshotAt: now}, nil
+}
+
+func (store *PostgresBlockStateStore) listCurrentCCBans(ctx context.Context, scopeID uuid.UUID,
+	request BlockListRequest, now time.Time, maxItems int,
+) ([]CurrentBlock, uint64, error) {
+	query := `SELECT entry.id,scope.tenant_id,entry.site_id,site.display_id,site.domain,
+		COALESCE(site.region_name,''),entry.client_ip,entry.rule_id,entry.banned_at,count(*) OVER()
+		FROM security_ban_entries entry
+		JOIN access_scopes scope ON scope.id=entry.tenant_scope_id AND scope.kind='tenant'
+		JOIN sites site ON site.id=entry.site_id AND site.scope_id=entry.tenant_scope_id AND site.deleted_at IS NULL
+		WHERE ($1::uuid IS NULL OR entry.tenant_scope_id=$1)
+		AND ($2::uuid IS NULL OR entry.site_id=$2)
+		AND entry.source='cc' AND entry.released_at IS NULL AND entry.banned_until>$3`
+	var scopeFilter any
+	if scopeID != uuid.Nil {
+		scopeFilter = scopeID
+	}
+	args := []any{scopeFilter, request.SiteID, now}
+	if request.CIDR != "" {
+		query += ` AND entry.client_ip=$4::inet`
+		args = append(args, request.CIDR)
+	}
+	query += ` ORDER BY entry.banned_at DESC,entry.id`
+	query += fmt.Sprintf(` LIMIT $%d`, len(args)+1)
+	args = append(args, maxItems)
+	rows, err := store.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	result := make([]CurrentBlock, 0)
+	var total uint64
+	for rows.Next() {
+		var item CurrentBlock
+		var clientIP netip.Prefix
+		var count int64
+		if err := rows.Scan(&item.ID, &item.TenantID, &item.SiteID, &item.SiteDisplayID,
+			&item.Domain, &item.Position, &clientIP, &item.RuleID, &item.BlockedAt, &count); err != nil {
+			return nil, 0, err
+		}
+		if count < 0 {
+			return nil, 0, ErrStorageUnavailable
+		}
+		total = uint64(count)
+		item.CIDR = clientIP.String()
+		item.ReasonCode = "cc_temporary_ban"
+		item.Unlockable = true
+		item.Source = "cc"
+		result = append(result, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return result, total, nil
 }
 
 func (store *PostgresBlockStateStore) ListHistory(ctx context.Context, scopeID uuid.UUID,
@@ -341,9 +415,11 @@ func (store *PostgresBlockStateStore) PrepareUnlock(ctx context.Context, scopeID
 					if loadErr != nil {
 						return BlockUnlockPreparation{}, blockStoreError(ctx, loadErr)
 					}
+					policyID := row.policyID
+					policyVersion := row.activeVersion
 					prepared := BlockUnlockPreparation{
-						Block: CurrentBlock{ID: blockID, TenantID: row.tenantID, SiteID: row.siteID, PolicyID: row.policyID,
-							PolicyVersion: row.activeVersion, CIDR: cidr, ReasonCode: "acl_policy_block",
+						Block: CurrentBlock{ID: blockID, TenantID: row.tenantID, SiteID: row.siteID,
+							PolicyID: &policyID, PolicyVersion: &policyVersion, CIDR: cidr, ReasonCode: "acl_policy_block",
 							BlockedAt: row.blockedAt},
 						Policy: policy, BindingRevision: row.bindingRevision,
 						ActivePolicyVersion: row.activeVersion, LatestPolicyVersion: row.latestVersion,

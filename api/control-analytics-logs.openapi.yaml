@@ -505,13 +505,15 @@ paths:
   /v1/admin/analytics/logs/blocks/current:
     get:
       operationId: listPlatformCurrentBlocks
-      x-summary-zh: "列出全平台当前生效的 ACL 封禁"
-      summary: List current ACL blocks across the customer control plane
+      x-summary-zh: "列出全平台当前生效的 ACL 拉黑和 CC 自动封禁"
+      summary: List active ACL blocks and CC automatic bans across the customer control plane
       description: >-
-        Returns only CIDRs present in the active site ACL policy. A newer
-        unpublished policy revision or open activation makes the item
-        non-unlockable. tenant_id optionally narrows the platform-wide read;
-        every row carries its tenant_id so write actions stay explicitly scoped.
+        Returns CIDRs present in the active site ACL policy and active CC
+        automatic bans. A newer unpublished ACL policy revision or open
+        activation makes an ACL item non-unlockable. CC rows are released
+        through the security ban endpoint. tenant_id optionally narrows the
+        platform-wide read; every row carries its tenant_id so write actions
+        stay explicitly scoped.
       security: [{bearerAuth: []}]
       x-required-permissions: [sites.read]
       parameters:
@@ -530,11 +532,13 @@ paths:
   /v1/analytics/logs/blocks/current:
     get:
       operationId: listTenantCurrentBlocks
-      x-summary-zh: "列出当前租户生效中的 ACL 封禁"
-      summary: List current ACL blocks for the authenticated tenant
+      x-summary-zh: "列出当前租户生效中的 ACL 拉黑和 CC 自动封禁"
+      summary: List active ACL blocks and CC automatic bans for the authenticated tenant
       description: >-
-        Scope comes only from the authenticated tenant identity. Supplying a
-        tenant_id is rejected rather than re-scoping the request.
+        Returns ACL blocks and active CC automatic bans. CC rows are released
+        through the security ban endpoint. Scope comes only from the
+        authenticated tenant identity. Supplying a tenant_id is rejected
+        rather than re-scoping the request.
       security: [{bearerAuth: []}, {cdncaApiKey: []}]
       x-required-permissions: [sites.read]
       parameters:
@@ -1454,6 +1458,10 @@ components:
           minimum: 0
           description: Nodes that ignored the unlock as an old release (they already run a newer revision); not failed.
     CurrentBlock:
+      oneOf:
+        - $ref: '#/components/schemas/ACLCurrentBlock'
+        - $ref: '#/components/schemas/CCCurrentBanBlock'
+    ACLCurrentBlock:
       type: object
       additionalProperties: false
       required: [id, tenant_id, site_id, site_display_id, domain, position, policy_id, policy_version, cidr, reason_code, blocked_at, unlockable]
@@ -1470,7 +1478,25 @@ components:
         reason_code: {type: string, const: acl_policy_block}
         blocked_at: {type: string, format: date-time}
         unlockable: {type: boolean}
+        source: {type: string, const: acl}
         edge_progress: {$ref: '#/components/schemas/EdgeProgress'}
+    CCCurrentBanBlock:
+      type: object
+      additionalProperties: false
+      required: [id, tenant_id, site_id, site_display_id, domain, position, cidr, reason_code, blocked_at, unlockable, source]
+      properties:
+        id: {type: string, format: uuid, description: Security ban entry ID; release it through the security ban endpoint.}
+        tenant_id: {type: string, format: uuid}
+        site_id: {type: string, format: uuid}
+        site_display_id: {type: integer, format: int64, minimum: 1}
+        domain: {type: string}
+        position: {type: string}
+        cidr: {type: string, format: cidr}
+        reason_code: {type: string, const: cc_temporary_ban}
+        blocked_at: {type: string, format: date-time}
+        unlockable: {type: boolean, const: true}
+        source: {type: string, const: cc}
+        rule_id: {type: string, maxLength: 128}
     CurrentBlockPage:
       type: object
       additionalProperties: false

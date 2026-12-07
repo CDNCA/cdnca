@@ -33,9 +33,10 @@ var (
 )
 
 const (
-	SourceWAF    = "waf"
-	SourceCC     = "cc"
-	SourceManual = "manual"
+	SourceWAF         = "waf"
+	SourceCC          = "cc"
+	SourceManual      = "manual"
+	SourceAutoDefense = "autodefense"
 	// SourceMarket: a root subscriber's ban of a market site, written by
 	// this leaf from the subscriber's snapshot (market.go).
 	SourceMarket = "market"
@@ -127,6 +128,7 @@ func entryState(entry Entry, now time.Time) string {
 type ListFilter struct {
 	SiteID   *uuid.UUID
 	ClientIP string
+	Source   string // "" all, or a security ban source
 	State    string // "" all, or active | released | expired
 	Page     int
 	Limit    int

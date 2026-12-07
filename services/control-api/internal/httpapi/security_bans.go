@@ -50,7 +50,7 @@ func (s *Server) handleListSecurityBans(w http.ResponseWriter, r *http.Request) 
 		s.writeAPIError(w, r, http.StatusBadRequest, "validation_error", "limit must be a positive integer")
 		return
 	}
-	filter := securityban.ListFilter{ClientIP: r.URL.Query().Get("client_ip"), State: r.URL.Query().Get("state"),
+	filter := securityban.ListFilter{ClientIP: r.URL.Query().Get("client_ip"), Source: r.URL.Query().Get("source"), State: r.URL.Query().Get("state"),
 		Page: page, Limit: limit}
 	if raw := r.URL.Query().Get("site_id"); raw != "" {
 		siteID, err := uuid.Parse(raw)

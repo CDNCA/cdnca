@@ -269,11 +269,28 @@ describe('analytics logs API', () => {
       .mockResolvedValueOnce(block({ ...progress, superseded_nodes: 2 }))
       .mockResolvedValueOnce(block(progress))
     const current = await analyticsLogsApi.listCurrentBlocks('admin-token', 'admin', { limit: 20, offset: 0 })
-    expect(current.data[0].edge_progress).toMatchObject({ failed_nodes: 0, superseded_nodes: 1 })
+    expect('edge_progress' in current.data[0] && current.data[0].edge_progress)
+      .toMatchObject({ failed_nodes: 0, superseded_nodes: 1 })
     await expect(analyticsLogsApi.listCurrentBlocks('admin-token', 'admin', { limit: 20, offset: 0 }))
       .rejects.toMatchObject({ code: 'invalid_response' })
     await expect(analyticsLogsApi.listCurrentBlocks('admin-token', 'admin', { limit: 20, offset: 0 }))
       .rejects.toMatchObject({ code: 'invalid_response' })
+  })
+
+  it('accepts CC auto-bans in the current block response without ACL policy fields', async () => {
+    const banID = '018f0000-0000-7000-8000-000000000007'
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({
+      data: [{
+        id: banID, tenant_id: tenantID, site_id: siteID, site_display_id: 42,
+        domain: 'cdn.example.test', position: 'CN-Beijing', cidr: '192.0.2.10/32',
+        reason_code: 'cc_temporary_ban', blocked_at: '2026-08-07T08:00:00Z', unlockable: true,
+        source: 'cc',
+      }],
+      total_count: 1, snapshot_at: '2026-08-07T08:01:00Z',
+    }))
+
+    await expect(analyticsLogsApi.listCurrentBlocks('tenant-token', 'tenant', { limit: 10, offset: 0 }))
+      .resolves.toMatchObject({ data: [{ id: banID, source: 'cc', reason_code: 'cc_temporary_ban' }] })
   })
 
   it('validates and scopes current blocks, history, and unlock requests', async () => {
@@ -320,7 +337,7 @@ describe('analytics logs API', () => {
     })
 
     expect(current.data[0]).toMatchObject({ id: blockID, cidr: '192.0.2.10/32', unlockable: false })
-    expect(current.data[0].edge_progress).toMatchObject({ superseded_nodes: 0 })
+    expect('edge_progress' in current.data[0] && current.data[0].edge_progress).toMatchObject({ superseded_nodes: 0 })
     expect(history.data[0]).toMatchObject({ block_id: blockID, result_code: 'recovery_claimed' })
     expect(unlocked).toMatchObject({ block_id: blockID, candidate_id: candidateID, replayed: false })
     const currentURL = new URL(String(fetchSpy.mock.calls[0][0]), 'https://cdnca.test')

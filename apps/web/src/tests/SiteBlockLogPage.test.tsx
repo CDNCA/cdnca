@@ -51,6 +51,21 @@ describe('SiteBlockLogPage', () => {
     expect(document.querySelectorAll('[role="tabpanel"]:not(.ant-tabs-tabpane)')).toHaveLength(0)
   })
 
+  it('opens the CC auto-ban tab from the dashboard deep link', async () => {
+    const actor = principal({ permissions: ['sites.read'] })
+    useSessionStore.getState().setSession(authResponse(actor), actor)
+    const ccBans = vi.spyOn(analyticsLogsApi, 'listCCBans').mockResolvedValue({ data: [], truncated: false })
+    renderWithProviders(<SiteBlockLogPage />, [
+      '/monitor/site/block-log?view=ccBans&from=2026-11-01T00%3A00%3A00.000Z&to=2026-11-08T00%3A00%3A00.000Z',
+    ])
+
+    expect(await screen.findByRole('tab', { name: 'CC 自动封禁', selected: true })).toBeInTheDocument()
+    expect(await screen.findByTestId('block-state-cc-bans')).toBeInTheDocument()
+    await waitFor(() => expect(ccBans).toHaveBeenCalledWith(expect.any(String), 'tenant', {
+      from: '2026-11-01T00:00:00.000Z', to: '2026-11-08T00:00:00.000Z',
+    }))
+  })
+
   it('exposes the competitor current, count, and history tabs and applies the visible filters', async () => {
     const actor = principal({ permissions: ['sites.read', 'security_policies.manage'] })
     useSessionStore.getState().setSession(authResponse(actor), actor)

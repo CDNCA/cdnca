@@ -208,6 +208,11 @@ describe('UserHomePage', () => {
     expect(await screen.findByRole('heading', { name: '网络概览' })).toBeInTheDocument()
     expect(screen.getByText('带宽峰值', { selector: 'dt' }).parentElement).toHaveTextContent('2Mbps')
     expect(screen.getByText('拉黑IP数', { selector: 'dt' }).parentElement).toHaveTextContent('3个')
+    const blockedLogURL = new URL(screen.getByRole('link', { name: '3个' }).getAttribute('href')!, 'https://web.test')
+    expect(blockedLogURL.pathname).toBe('/monitor/site/block-log')
+    expect(blockedLogURL.searchParams.get('view')).toBe('ccBans')
+    expect(blockedLogURL.searchParams.get('from')).toBe('2026-07-30T16:00:00Z')
+    expect(blockedLogURL.searchParams.get('to')).toBe('2026-07-31T16:00:00Z')
   })
 
   it('renders available all-zero aggregates and empty collections as localized facts', async () => {

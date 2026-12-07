@@ -5,7 +5,7 @@ import { Result } from 'antd'
 import type { TFunction } from 'i18next'
 import { Activity, BarChart3, Grid3X3, Megaphone, Pencil } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 
 import { ApiError, type Principal } from '../api/auth'
 import {
@@ -213,7 +213,12 @@ function NetworkMetrics({ data, locale, switching }: { data: TenantDashboard; lo
       <div><dt>{t('metrics.peakBandwidth')}</dt><dd>{bandwidth}</dd></div>
       <div><dt>{t('metrics.requests')}</dt><dd>{requests}</dd></div>
       <div><dt>{t('metrics.totalTraffic')}</dt><dd>{traffic}</dd></div>
-      <div><dt>{t('metrics.blockedIps')}</dt><dd>{blockedIPs}</dd></div>
+      <div>
+        <dt>{t('metrics.blockedIps')}</dt>
+        <dd><Link to={`/monitor/site/block-log?${new URLSearchParams({
+          view: 'ccBans', from: data.meta.from, to: data.meta.to,
+        }).toString()}`}>{blockedIPs}</Link></dd>
+      </div>
     </dl>
   )
 }

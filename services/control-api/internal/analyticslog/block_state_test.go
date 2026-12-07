@@ -102,8 +102,9 @@ func TestBlockUnlockBuildsExactSuccessorAndRealActivation(t *testing.T) {
 		Candidate:  securityactivation.Candidate{ID: uuid.New(), Status: securityactivation.StatusClaimed},
 		ReasonCode: securityactivation.RecoveryResultClaimed,
 	}}
+	blockPolicyID := policyID
 	service, err := NewBlockStateService(blockStateStoreStub{preparation: BlockUnlockPreparation{
-		Block:  CurrentBlock{ID: blockID, SiteID: siteID, PolicyID: policyID, CIDR: "192.0.2.10/32"},
+		Block:  CurrentBlock{ID: blockID, SiteID: siteID, PolicyID: &blockPolicyID, CIDR: "192.0.2.10/32"},
 		Policy: policy, BindingRevision: 4, ActivePolicyVersion: 7, LatestPolicyVersion: 7,
 		TargetNodeIDs: []uuid.UUID{nodeA, nodeB},
 	}}, updater, starter, func() time.Time { return now })

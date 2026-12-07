@@ -142,21 +142,33 @@ export interface BlockEdgeProgress {
   superseded_nodes: number
 }
 
-export interface CurrentBlock {
+interface CurrentBlockBase {
   id: string
   tenant_id: string
   site_id: string
   site_display_id: number
   domain: string
   position: string
-  policy_id: string
-  policy_version: number
   cidr: string
-  reason_code: 'acl_policy_block'
   blocked_at: string
   unlockable: boolean
+}
+
+export interface ACLCurrentBlock extends CurrentBlockBase {
+  source?: 'acl'
+  policy_id: string
+  policy_version: number
+  reason_code: 'acl_policy_block'
   edge_progress?: BlockEdgeProgress
 }
+
+export interface CCCurrentBanBlock extends CurrentBlockBase {
+  source: 'cc'
+  rule_id?: string
+  reason_code: 'cc_temporary_ban'
+}
+
+export type CurrentBlock = ACLCurrentBlock | CCCurrentBanBlock
 
 export interface BlockHistory {
   id: string
@@ -602,16 +614,22 @@ function isSiteDisplayID(value: unknown): value is number {
 }
 
 function isCurrentBlock(value: unknown): value is CurrentBlock {
-  if (!isRecord(value) || !hasExactKeys(value, [
+  if (!isRecord(value) || !isUUID(value.id) || !isUUID(value.tenant_id) || !isUUID(value.site_id) ||
+    !isSiteDisplayID(value.site_display_id) || typeof value.domain !== 'string' || typeof value.position !== 'string' ||
+    !isCIDR(value.cidr) || !isDateTime(value.blocked_at) || typeof value.unlockable !== 'boolean') return false
+  if (value.source === 'cc') {
+    return hasExactKeys(value, [
+      'id', 'tenant_id', 'site_id', 'site_display_id', 'domain', 'position', 'cidr', 'reason_code', 'blocked_at',
+      'unlockable', 'source',
+    ], ['rule_id']) && value.reason_code === 'cc_temporary_ban' &&
+      (!('rule_id' in value) || isText(value.rule_id, 128))
+  }
+  return (value.source === undefined || value.source === 'acl') && hasExactKeys(value, [
     'id', 'tenant_id', 'site_id', 'site_display_id', 'domain', 'position', 'policy_id', 'policy_version',
     'cidr', 'reason_code', 'blocked_at', 'unlockable',
-  ], ['edge_progress'])) return false
-  return isUUID(value.id) && isUUID(value.tenant_id) && isUUID(value.site_id) && isSiteDisplayID(value.site_display_id) &&
-    typeof value.domain === 'string' && typeof value.position === 'string' &&
-    isUUID(value.policy_id) &&
+  ], ['edge_progress', 'source']) && isUUID(value.policy_id) &&
     typeof value.policy_version === 'number' && Number.isSafeInteger(value.policy_version) && value.policy_version >= 1 &&
-    isCIDR(value.cidr) && value.reason_code === 'acl_policy_block' && isDateTime(value.blocked_at) &&
-    typeof value.unlockable === 'boolean' && (!('edge_progress' in value) || isBlockProgress(value.edge_progress))
+    value.reason_code === 'acl_policy_block' && (!('edge_progress' in value) || isBlockProgress(value.edge_progress))
 }
 
 function isBlockHistory(value: unknown): value is BlockHistory {

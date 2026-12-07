@@ -534,7 +534,7 @@ export const zhCN = {
         unlockAccepted: '解锁发布已受理，候选版本 {{candidate}}。',
         batchAccepted: '已受理 {{accepted}} 条解锁，失败 {{failed}} 条。',
         selectFirst: '请先选择要解锁的记录',
-        empty: { current: '当前没有生效的 ACL 拉黑记录', count: '暂无黑名单统计', history: '暂无解锁历史' },
+        empty: { current: '当前没有生效的拉黑记录', count: '暂无黑名单统计', history: '暂无解锁历史' },
         siteIdRequired: '请选择网站。', siteIdInvalid: '网站ID格式不正确。',
         siteHasNoBlocks: '当前筛选范围内该网站没有可解锁的拉黑记录。',
         siteIdAmbiguous: '该网站 ID 在多个租户中重复，无法安全批量解锁。',

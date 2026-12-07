@@ -534,7 +534,7 @@ export const enUS = {
         unlockAccepted: 'Unlock rollout accepted as candidate {{candidate}}.',
         batchAccepted: 'Accepted {{accepted}} unlocks, {{failed}} failed.',
         selectFirst: 'Select the records to unlock first',
-        empty: { current: 'No active ACL blocks', count: 'No blacklist counts', history: 'No unlock history' },
+        empty: { current: 'No active blocks or CC bans', count: 'No blacklist counts', history: 'No unlock history' },
         siteIdRequired: 'Choose a site.', siteIdInvalid: 'The site ID must be a positive integer.',
         siteHasNoBlocks: 'This site has no unlockable blocks within the current filters.',
         siteIdAmbiguous: 'This site ID exists in multiple tenants and cannot be safely unlocked in bulk.',
