@@ -37,6 +37,7 @@ import CnameFailureActions from './CnameFailureActions'
 import CnamePending from './CnamePending'
 import SiteCnameChangeModal from './SiteCnameChangeModal'
 import { cnameFailureText } from './cnameFailureText'
+import { useSessionStore } from '../../auth/session'
 import { SiteGroupSelect } from './SitePackageGroupSelects'
 import '../../i18n/siteOriginForwarding'
 import '../../i18n/originWeight'
@@ -137,6 +138,7 @@ export default function BasicSiteTab({
   const { t, i18n } = useTranslation(['sites', 'cnameAllocations', 'siteOriginForwarding'])
   const { t: tW } = useTranslation('originWeight')
   const { t: tCname } = useTranslation('siteCnameRegeneration')
+  const cnameSessionEpoch = useSessionStore((state) => state.sessionEpoch)
   const queryClient = useQueryClient()
   const { modal } = App.useApp()
   const { t: tHttps } = useTranslation('siteHttps')
@@ -504,8 +506,9 @@ export default function BasicSiteTab({
         <p className="site-basic-modal-help">{t('edit.basic.help.domains')}</p>
       </Modal>
 
-      {cnameOpen ? <SiteCnameChangeModal key={detail.id} detail={detail} disabled={readOnly || cnameReadOnly || !canManageDNS}
-        accessToken={accessToken} onClose={() => setCnameOpen(false)} onSaved={onCnameLabelSaved} /> : null}
+      <SiteCnameChangeModal key={`${detail.id}:${cnameSessionEpoch}`} open={cnameOpen} detail={{ ...detail, basic: value }}
+        disabled={readOnly || cnameReadOnly || !canManageDNS} accessToken={accessToken}
+        onClose={() => setCnameOpen(false)} onSaved={onCnameLabelSaved} />
 
       <Modal className="site-origin-modal" title={editingOrigin === null ? t('edit.basic.origin.addTitle') : t('edit.basic.origin.editTitle')} open={originOpen} width={MODAL_WIDTH.S} onCancel={closeOrigin}
         footer={<ModalFooter okText={t('actions.confirm')} cancelText={t('actions.cancel')} okDisabled={originReadOnly || !originDraft.host.trim()} onCancel={closeOrigin} onOk={saveOrigin} />}>

@@ -12,6 +12,7 @@ import { localizedApiError } from '../../i18n/apiError'
 import '../../i18n/siteCnameChange'
 
 interface Props {
+  open?: boolean
   detail: SiteDetail
   disabled: boolean
   accessToken?: string
@@ -23,6 +24,7 @@ const refusalKeys: Record<string, string> = {
   cname_domain_unavailable: 'invalidDomain',
   cname_label_invalid: 'invalidLabel', cname_label_reserved: 'labelReserved', cname_label_taken: 'labelTaken',
   version_conflict: 'versionConflict', idempotency_conflict: 'idempotencyConflict', site_locked: 'siteLocked',
+  site_dns_mutation_in_progress: 'busy',
   permission_denied: 'forbidden', not_found: 'notFound', validation_error: 'invalidRequest',
 }
 
@@ -32,7 +34,7 @@ function sessionIdentity(siteID: string): string {
     session.principal?.scope_id, session.principal?.tenant_id, session.principal?.user_id])
 }
 
-export default function SiteCnameChangeModal({ detail, disabled, accessToken, onClose, onSaved }: Props) {
+export default function SiteCnameChangeModal({ open = true, detail, disabled, accessToken, onClose, onSaved }: Props) {
   const { t } = useTranslation('siteCnameChange')
   const session = useSessionStore()
   const token = accessToken ?? session.accessToken
@@ -50,7 +52,7 @@ export default function SiteCnameChangeModal({ detail, disabled, accessToken, on
   const attempt = useRef<{ identity: string; input: SiteCnameChange; key: string } | null>(null)
   const options = useQuery({
     queryKey: ['site-cname-options', identity], gcTime: 0, retry: false,
-    enabled: Boolean(token) && !disabled, refetchOnWindowFocus: true,
+    enabled: open && Boolean(token) && !disabled, refetchOnWindowFocus: true,
     queryFn: async () => {
       if (sessionIdentity(detail.id) !== identity) throw new ApiError('Session changed', 403, 'permission_denied')
       const result = await siteCnameApi.options(token!, detail.id)
@@ -68,6 +70,15 @@ export default function SiteCnameChangeModal({ detail, disabled, accessToken, on
   const allowed = !disabled && Boolean(token) && customAllowed && Boolean(selectedDomain && domains.includes(selectedDomain)) &&
     (mode === 'random' || customAllowed && labelValid)
   const frozen = saving || unconfirmed
+  const close = () => {
+    if (!attempt.current) {
+      setMode('random')
+      setDomain(undefined)
+      setLabel(detail.basic.cname_custom_label ?? '')
+      setError(undefined)
+    }
+    onClose()
+  }
 
   const change = async () => {
     if (savingRef.current || !token || disabled) return
@@ -85,7 +96,11 @@ export default function SiteCnameChangeModal({ detail, disabled, accessToken, on
     setError(undefined)
     try {
       const saved = await siteCnameApi.change(token, detail.id, sent.input, sent.key)
-      if (currentIdentity.current === sent.identity && sessionIdentity(detail.id) === sent.identity) onSaved(saved)
+      if (currentIdentity.current === sent.identity && sessionIdentity(detail.id) === sent.identity) {
+        attempt.current = null
+        setUnconfirmed(false)
+        onSaved(saved)
+      }
     } catch (cause) {
       if (currentIdentity.current !== sent.identity) return
       const unknown = !(cause instanceof ApiError) || cause.status === 0 || cause.status >= 500 ||
@@ -100,10 +115,10 @@ export default function SiteCnameChangeModal({ detail, disabled, accessToken, on
     }
   }
 
-  return <Modal className="site-cname-change-modal" title={t('title')} open width={MODAL_WIDTH.S}
-    onCancel={() => { if (!frozen) onClose() }} closable={!frozen} keyboard={!frozen} maskClosable={!frozen} destroyOnHidden
+  return <Modal className="site-cname-change-modal" title={t('title')} open={open} width={MODAL_WIDTH.S}
+    onCancel={close} closable={{ 'aria-label': t('closeDialog') }} destroyOnHidden
     footer={<div className="cdnca-modal-footer">
-      <Button disabled={frozen} onClick={onClose}>{t('cancel')}</Button>
+      <Button onClick={close}>{t(unconfirmed ? 'close' : 'cancel')}</Button>
       <Button type="primary" loading={saving} disabled={disabled || !token || saving || (!unconfirmed && !allowed)}
         onClick={() => void change()}>{t(unconfirmed ? 'retry' : 'confirm')}</Button>
     </div>}>
@@ -114,6 +129,9 @@ export default function SiteCnameChangeModal({ detail, disabled, accessToken, on
           : !ready ? <span role="status">{t('loading')}</span>
             : domains.length === 0 ? <Alert type="warning" showIcon message={t('empty')} /> : null}
       <Form layout="vertical" requiredMark={false}>
+        <Form.Item label={t('current')}>
+          <span className="site-cname-current">{detail.basic.cname || '—'}</span>
+        </Form.Item>
         <Form.Item label={t('mode')}>
           <Radio.Group aria-label={t('mode')} value={mode} disabled={frozen || !ready || disabled}
             onChange={(event) => { setMode(event.target.value); setError(undefined) }}>

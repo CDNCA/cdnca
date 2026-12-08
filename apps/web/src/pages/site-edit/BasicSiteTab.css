@@ -76,3 +76,8 @@
 .site-edit-v4 .site-basic-cname .ant-btn > span {
   min-width: 0;
 }
+
+.site-cname-change-modal .site-cname-current,
+.site-cname-change-modal code {
+  overflow-wrap: anywhere;
+}

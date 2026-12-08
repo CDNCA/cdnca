@@ -2,6 +2,7 @@ import i18n from './index'
 
 const zhCN = {
   title: '更改 CNAME',
+  current: '当前 CNAME',
   mode: '更换方式',
   random: '随机更换',
   specified: '指定更换',
@@ -9,7 +10,7 @@ const zhCN = {
   hostnamePlaceholder: '例如 shop',
   domain: '域名',
   domainPlaceholder: '请选择域名',
-  preview: '预览',
+  preview: '新 CNAME',
   randomPreview: '自动生成主机名',
   warning: '旧 CNAME 约 24 小时后失效，请及时把域名解析改为新地址',
   loading: '正在读取可用域名',
@@ -25,14 +26,18 @@ const zhCN = {
   siteLocked: '网站已锁定，暂时不能更改 CNAME',
   notFound: '网站不存在或已被删除',
   invalidRequest: '更换参数无效，请重新选择域名并检查主机名',
+  busy: 'CNAME 生成任务正在处理，请稍后重试',
   retry: '重试',
-  unconfirmed: '更换结果尚未确认，请重试原请求',
+  unconfirmed: '暂未收到更换结果，可以关闭弹窗后重试',
+  close: '关闭',
+  closeDialog: '关闭弹窗',
   cancel: '取消',
   confirm: '确认更换',
 }
 
 const enUS: typeof zhCN = {
   title: 'Change CNAME',
+  current: 'Current CNAME',
   mode: 'Replacement mode',
   random: 'Random hostname',
   specified: 'Specified hostname',
@@ -40,7 +45,7 @@ const enUS: typeof zhCN = {
   hostnamePlaceholder: 'For example shop',
   domain: 'Domain',
   domainPlaceholder: 'Select a domain',
-  preview: 'Preview',
+  preview: 'New CNAME',
   randomPreview: 'Generated hostname',
   warning: 'The old CNAME expires in about 24 hours. Point your domain to the new address before then.',
   loading: 'Loading available domains',
@@ -56,8 +61,11 @@ const enUS: typeof zhCN = {
   siteLocked: 'The site is locked. Its CNAME cannot be changed right now.',
   notFound: 'The site does not exist or has been deleted.',
   invalidRequest: 'The replacement is invalid. Select a domain and check the hostname.',
+  busy: 'A CNAME generation task is in progress. Try again shortly.',
   retry: 'Retry',
-  unconfirmed: 'The result is not confirmed. Retry the same request.',
+  unconfirmed: 'The replacement result has not arrived. You can close this dialog and retry later.',
+  close: 'Close',
+  closeDialog: 'Close dialog',
   cancel: 'Cancel',
   confirm: 'Change CNAME',
 }
