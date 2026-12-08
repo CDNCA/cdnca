@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -9,7 +9,8 @@ const libraryPath = new URL('../scripts/lib/node-time-sync.sh', import.meta.url)
 const library = () => readFileSync(libraryPath, 'utf8')
 
 function fixture({ manager = 'systemd-timesyncd', config = '', extra = {}, invalid = false, restartFails = false,
-  activeState = 'active', unitFileState = 'enabled', offset = '-4.5ms', oldSystemd = '', realParser = false } = {}) {
+  activeState = 'active', unitFileState = 'enabled', offset = '-4.5ms', oldSystemd = '', realParser = false, confinedParser = false,
+  trackingSamples } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'cdnca-clock-'))
   for (const dir of ['bin', 'run/systemd/system', 'etc/chrony', 'etc/systemd/timesyncd.conf.d']) mkdirSync(join(root, dir), { recursive: true })
   mkdirSync(join(root, 'run/lock')); chmodSync(join(root, 'run/lock'), 0o1777)
@@ -21,6 +22,7 @@ function fixture({ manager = 'systemd-timesyncd', config = '', extra = {}, inval
     writeFileSync(join(root, path), content)
   }
   const calls = join(root, 'calls')
+  writeFileSync(join(root, 'tracking-samples.json'), JSON.stringify(trackingSamples ?? null))
   const stubs = {
     systemctl: `#!/bin/sh
 echo "systemctl $*" >> '${calls}'
@@ -34,14 +36,34 @@ esac
 `,
     chronyd: `#!/bin/sh
 echo "chronyd $*" >> '${calls}'
+${confinedParser ? `python3 - "$3" <<'PY'
+from pathlib import Path
+import os, stat, sys
+p=Path(sys.argv[1])
+if p.parent != Path('${root}/etc/chrony'):
+    print('AppArmor refuses a configuration outside /etc/chrony', file=sys.stderr)
+    sys.exit(1)
+s=p.lstat()
+assert stat.S_ISREG(s.st_mode) and stat.S_IMODE(s.st_mode) == 0o600 and s.st_uid == os.getuid() and s.st_nlink == 1
+Path('${root}/candidate-path').write_text(str(p))
+PY
+exit $?
+` : ''}
 ${realParser ? 'exec ' + process.env.CDNCA_REAL_CHRONYD + ' "$@"' : invalid ? 'exit 1' : 'exit 0'}
 `,
     chronyc: `#!/bin/sh
 echo "chronyc $*" >> '${calls}'
 if [ "$1" = -c ]; then
- n=0; [ ! -f '${root}/tracking' ] || n=$(cat '${root}/tracking')
- echo $((n+1)) > '${root}/tracking'
- echo "ref,2,$n,0.001,0,0,0,0,0,0,0,1,Normal"
+ python3 - <<'PY'
+from pathlib import Path
+import json
+root=Path('${root}')
+counter=root/'tracking'
+n=int(counter.read_text()) if counter.exists() else 0
+counter.write_text(str(n+1))
+samples=json.loads((root/'tracking-samples.json').read_text())
+print(samples[min(n,len(samples)-1)] if samples else f'REF,192.0.2.1,2,{1796750000+n},0.001,0,0,0,0,0,0,0,1,Normal')
+PY
 fi
 exit 0
 `,
@@ -68,10 +90,14 @@ else echo NTPSynchronized=yes; fi
   }
   return {
     root, configPath,
-    run(wait = false) {
-      return spawnSync('/bin/sh', ['-c', library() + '\ncdnca_configure_time_sync "$1" "$2"', 'clock-test', root, wait ? 'wait' : ''], {
-        encoding: 'utf8', env: { ...process.env, PATH: join(root, 'bin') + ':/usr/bin:/bin:/usr/sbin:/sbin' },
+    run(wait = false, timeout = 0) {
+      const result = spawnSync('/bin/sh', ['-c', 'umask 077\n' + library() + '\ncdnca_configure_time_sync "$1" "$2"', 'clock-test', root, wait ? 'wait' : ''], {
+        detached: true, timeout, killSignal: 'SIGKILL', encoding: 'utf8', env: { ...process.env, PATH: join(root, 'bin') + ':/usr/bin:/bin:/usr/sbin:/sbin' },
       })
+      if (result.error?.code === 'ETIMEDOUT') {
+        try { process.kill(-result.pid, 'SIGKILL') } catch (error) { if (error.code !== 'ESRCH') throw error }
+      }
+      return result
     },
     calls: () => existsSync(calls) ? readFileSync(calls, 'utf8') : '',
     cleanup: () => rmSync(root, { recursive: true, force: true }),
@@ -87,6 +113,29 @@ test('timesyncd persists bounded polling once and does not restart unchanged con
     const b = f.run(); assert.equal(b.status, 0, b.stderr)
     assert.equal(f.calls().split('systemctl restart systemd-timesyncd.service').length - 1, 1)
     assert.doesNotMatch(f.calls(), /disable|set-time|set-ntp/)
+  } finally { f.cleanup() }
+})
+
+test('timesyncd can read a newly created configuration directory under the installer private umask', () => {
+  const f = fixture()
+  try {
+    const directory = join(f.root, 'etc/systemd/timesyncd.conf.d')
+    rmSync(directory, { recursive: true })
+    const r = f.run(); assert.equal(r.status, 0, r.stderr)
+    assert.equal(statSync(directory).mode & 0o777, 0o755)
+    assert.equal(statSync(join(directory, '60-cdnca-clock.conf')).mode & 0o777, 0o644)
+  } finally { f.cleanup() }
+})
+
+test('timesyncd refuses an administrator private directory without changing its permissions', () => {
+  const f = fixture()
+  try {
+    const directory = join(f.root, 'etc/systemd/timesyncd.conf.d')
+    chmodSync(directory, 0o700)
+    const r = f.run(); assert.notEqual(r.status, 0); assert.match(r.stderr, /CLOCK_SYNC_POLICY_CONFLICT/)
+    assert.equal(statSync(directory).mode & 0o777, 0o700)
+    assert.ok(!existsSync(join(directory, '60-cdnca-clock.conf')))
+    assert.doesNotMatch(f.calls(), /systemctl restart/)
   } finally { f.cleanup() }
 })
 
@@ -129,7 +178,18 @@ test('chrony validation failure leaves every original file unchanged and does no
   try {
     const r = f.run(); assert.notEqual(r.status, 0); assert.match(r.stderr, /CLOCK_SYNC_CONFIG_INVALID/)
     assert.equal(readFileSync(f.configPath, 'utf8'), original)
+    assert.deepEqual(readdirSync(join(f.root, 'etc/chrony')), ['chrony.conf'])
     assert.doesNotMatch(f.calls(), /systemctl restart/)
+  } finally { f.cleanup() }
+})
+
+test('confined chronyd reads a private candidate beside its configuration and the candidate is removed', () => {
+  const f = fixture({ manager: 'chrony', config: 'server ntp.example iburst\n', confinedParser: true })
+  try {
+    const r = f.run(); assert.equal(r.status, 0, r.stderr)
+    assert.equal(readFileSync(f.configPath, 'utf8'), 'server ntp.example iburst maxpoll 6\nmakestep 30 -1\n')
+    assert.ok(!existsSync(readFileSync(join(f.root, 'candidate-path'), 'utf8')))
+    assert.equal(f.calls().split('systemctl restart chrony.service').length - 1, 1)
   } finally { f.cleanup() }
 })
 
@@ -211,12 +271,29 @@ test('fresh synchronization waits for a new daemon packet despite an old synchro
 test('chrony bootstrap waits for a new tracking reference without restarting again', () => {
   const f = fixture({ manager: 'chrony', config: 'server ntp.example iburst\n' })
   try {
-    const r = f.run(true); assert.equal(r.status, 0, r.stderr)
+    const r = f.run(true, 8000); assert.equal(r.status, 0, r.stderr)
     assert.match(f.calls(), /chronyc burst 1\/2/)
     assert.ok(f.calls().split('chronyc -c tracking').length > 2)
     assert.equal(f.calls().split('systemctl restart chrony.service').length - 1, 1)
   } finally { f.cleanup() }
 })
+
+for (const [name, reference, offset, leap] of [
+  ['old reference', 1796750000, '0.001', 'Normal'],
+  ['remaining offset', 1796750001, '205', 'Normal'],
+  ['unsynchronized leap', 1796750001, '0.001', 'Not synchronised'],
+]) {
+  test(`chrony rejects ${name} until a fresh settled Normal sample arrives at the same stratum`, () => {
+    const row = (ref, remaining, status) => `REF,192.0.2.1,2,${ref},${remaining},0,0,0,0,0,0,0,1,${status}`
+    const f = fixture({ manager: 'chrony', config: 'server ntp.example iburst\n', trackingSamples: [
+      row(1796750000, '0.001', 'Normal'), row(reference, offset, leap), row(1796750002, '0.001', 'Normal'),
+    ] })
+    try {
+      const r = f.run(true, 8000); assert.equal(r.status, 0, r.stderr)
+      assert.equal(readFileSync(join(f.root, 'tracking'), 'utf8'), '3')
+    } finally { f.cleanup() }
+  })
+}
 
 for (const manager of ['apt-get', 'dnf', 'yum']) {
   test(`first install with no daemon provisions only one official ${manager} chrony package`, () => {

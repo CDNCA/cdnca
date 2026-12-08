@@ -63,7 +63,7 @@ def wait_sync(name):
     previous = None
     if name != 'systemd-timesyncd.service':
         initial = command(['chronyc', '-c', 'tracking']).stdout.split(',')
-        previous = initial[2] if len(initial) >= 13 else None
+        previous = initial[3] if len(initial) >= 14 else None
         command(['chronyc', 'burst', '1/2'])
     while time.monotonic() < deadline:
         if name == 'systemd-timesyncd.service':
@@ -88,8 +88,8 @@ def wait_sync(name):
                 if (offset[2] is not None or not seconds) and seconds < 1: return
         else:
             tracking = command(['chronyc', '-c', 'tracking']).stdout.strip().split(',')
-            if len(tracking) >= 13 and previous is not None and tracking[2] != previous and \
-                    tracking[-1] == 'Normal' and abs(float(tracking[3])) < 1:
+            if len(tracking) >= 14 and previous is not None and tracking[3] != previous and \
+                    tracking[-1] == 'Normal' and abs(float(tracking[4])) < 1:
                 return
         time.sleep(2)
     refuse('CLOCK_SYNC_FRESH_SAMPLE_TIMEOUT')
@@ -97,7 +97,11 @@ def wait_sync(name):
 
 def atomic(p, data, mode):
     safe(p)
-    p.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    previous_umask = os.umask(0o022)
+    try:
+        p.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    finally:
+        os.umask(previous_umask)
     fd, temporary = tempfile.mkstemp(prefix='.cdnca-clock-', dir=str(p.parent))
     try:
         with os.fdopen(fd, 'wb') as stream:
@@ -170,6 +174,10 @@ def run():
     if name == 'systemd-timesyncd.service':
         managed = path('/etc/systemd/timesyncd.conf.d/60-cdnca-clock.conf')
         safe(managed)
+        if (managed.parent.exists() and managed.parent.stat().st_mode & 0o005 != 0o005) or \
+                (managed.parent.parent.exists() and not managed.parent.parent.stat().st_mode & 0o001) or \
+                (managed.exists() and not managed.stat().st_mode & 0o004):
+            refuse('CLOCK_SYNC_POLICY_CONFLICT')
         content = '[Time]\nPollIntervalMinSec=32\nPollIntervalMaxSec=64\n'
         if managed.exists():
             read(managed)
@@ -288,8 +296,8 @@ def run():
         if not step_count[0]:
             changes[main] += (b'' if changes[main].endswith(b'\n') else b'\n') + b'makestep 30 -1\n'
             flattened += '\nmakestep 30 -1\n'
-        # Parse the full expanded candidate before changing any original.
-        with tempfile.NamedTemporaryFile(prefix='cdnca-chrony-', mode='w') as candidate:
+        # Keep the candidate inside chronyd's AppArmor-readable config directory.
+        with tempfile.NamedTemporaryFile(prefix='.cdnca-chrony-', suffix='.candidate', dir=str(main.parent), mode='w') as candidate:
             candidate.write(flattened); candidate.flush()
             if command(['chronyd', '-p', '-f', candidate.name]).returncode:
                 refuse('CLOCK_SYNC_CONFIG_INVALID')
