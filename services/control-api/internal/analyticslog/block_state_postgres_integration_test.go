@@ -4,6 +4,9 @@ package analyticslog
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -57,6 +60,37 @@ func TestCurrentBlockListIncludesOnlyActiveCCBans(t *testing.T) {
 	defer cancel()
 	now := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
 	tenantID, scopeID, ownerID, siteID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	store, err := NewPostgresBlockStateStore(pool, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	platform := Principal{
+		ID: ownerID.String(), ScopeID: uuid.NewString(), ScopeKind: "platform", credentialKind: credentialSession,
+	}
+	tenant := tenantBlockPrincipal(scopeID, ownerID)
+	checkHTTPPage := func(t *testing.T, principal Principal, path string, total uint64, wantID uuid.UUID) {
+		t.Helper()
+		handler, _, _ := newBlockHandlerForTest(t, store, func(*http.Request) (Principal, error) {
+			return principal, nil
+		}, new(recordingAuthorizer))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		var page CurrentBlockPage
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || response.Code != http.StatusOK ||
+			page.Items == nil || page.TotalCount != total || !page.SnapshotAt.Equal(now) {
+			t.Fatalf("current HTTP response=%d body=%s error=%v", response.Code, response.Body.String(), err)
+		}
+		if wantID == uuid.Nil && len(page.Items) != 0 || wantID != uuid.Nil &&
+			(len(page.Items) != 1 || page.Items[0].ID != wantID) {
+			t.Fatalf("current HTTP items=%+v want ID=%s", page.Items, wantID)
+		}
+	}
+	t.Run("fresh platform returns array", func(t *testing.T) {
+		checkHTTPPage(t, platform, "/v1/admin/analytics/logs/blocks/current?limit=10&offset=0", 0, uuid.Nil)
+	})
+	t.Run("fresh tenant returns array", func(t *testing.T) {
+		checkHTTPPage(t, tenant, "/v1/analytics/logs/blocks/current?limit=10&offset=0", 0, uuid.Nil)
+	})
 	if _, err := pool.Exec(ctx, `INSERT INTO tenants(id,display_name) VALUES($1,'CC list fixture')`, tenantID); err != nil {
 		t.Fatal(err)
 	}
@@ -102,10 +136,6 @@ func TestCurrentBlockListIncludesOnlyActiveCCBans(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	store, err := NewPostgresBlockStateStore(pool, func() time.Time { return now })
-	if err != nil {
-		t.Fatal(err)
-	}
 	page, err := store.ListCurrent(ctx, scopeID, BlockListRequest{Limit: 10})
 	if err != nil {
 		t.Fatal(err)
@@ -124,6 +154,25 @@ func TestCurrentBlockListIncludesOnlyActiveCCBans(t *testing.T) {
 	policyFiltered, err := store.ListCurrent(ctx, scopeID, BlockListRequest{Limit: 10, PolicyID: &policyID})
 	if err != nil || policyFiltered.TotalCount != 0 || len(policyFiltered.Items) != 0 {
 		t.Fatalf("ACL policy filter included a CC ban = (%+v, %v)", policyFiltered, err)
+	}
+	for _, test := range []struct {
+		name      string
+		principal Principal
+		path      string
+		total     uint64
+		wantID    uuid.UUID
+	}{
+		{name: "active platform ban", principal: platform, path: "/v1/admin/analytics/logs/blocks/current?limit=10", total: 1, wantID: activeID},
+		{name: "active tenant ban", principal: tenant, path: "/v1/analytics/logs/blocks/current?limit=10", total: 1, wantID: activeID},
+		{name: "offset at end returns array", principal: tenant, path: "/v1/analytics/logs/blocks/current?limit=10&offset=1", total: 1},
+		{name: "offset beyond end returns array", principal: platform, path: "/v1/admin/analytics/logs/blocks/current?limit=10&offset=20", total: 1},
+		{name: "policy filter returns array", principal: tenant, path: "/v1/analytics/logs/blocks/current?limit=10&policy_id=" + policyID.String()},
+		{name: "IP filter returns array", principal: tenant, path: "/v1/analytics/logs/blocks/current?limit=10&cidr=192.0.2.99%2F32"},
+		{name: "other tenant returns array", principal: tenantBlockPrincipal(uuid.New(), ownerID), path: "/v1/analytics/logs/blocks/current?limit=10"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checkHTTPPage(t, test.principal, test.path, test.total, test.wantID)
+		})
 	}
 }
 

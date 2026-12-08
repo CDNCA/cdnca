@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/cdnca/cdnca/services/control-api/internal/dnscheck"
@@ -225,6 +226,7 @@ func (adapter *ReconcileAdapter) Mutate(ctx context.Context, mutation dnscheck.P
 	}
 	recordID, mutateErr := adapter.remote.Mutate(ctx, claim.Config, mutation.Operation)
 	if err := releaseMutationCredentialLease(credentialLease); err != nil {
+		slog.WarnContext(ctx, "DNS provider mutation credential lease release failed", "job_id", claim.JobID, "provider_type", claim.Config.ProviderType, "provider_error_code", ErrorCodeOf(mutateErr))
 		if uncertainErr := adapter.markMutationUncertain(mutation, claim, providerRequestID); uncertainErr != nil {
 			return dnscheck.ProviderMutationResult{}, providerRecoveryPersistenceFailed(providerRequestID)
 		}
@@ -232,6 +234,7 @@ func (adapter *ReconcileAdapter) Mutate(ctx context.Context, mutation dnscheck.P
 	}
 	if mutateErr != nil {
 		if mutationResultUnknown(mutateErr) {
+			slog.WarnContext(ctx, "DNS provider mutation result uncertain", "job_id", claim.JobID, "provider_type", claim.Config.ProviderType, "provider_error_code", ErrorCodeOf(mutateErr))
 			if uncertainErr := adapter.markMutationUncertain(mutation, claim, providerRequestID); uncertainErr != nil {
 				return dnscheck.ProviderMutationResult{}, providerRecoveryPersistenceFailed(providerRequestID)
 			}
@@ -245,6 +248,7 @@ func (adapter *ReconcileAdapter) Mutate(ctx context.Context, mutation dnscheck.P
 	}
 	lookup, err = adapter.remote.Lookup(ctx, claim.Config, mutation.Operation)
 	if err != nil {
+		slog.WarnContext(ctx, "DNS provider mutation confirmation failed", "job_id", claim.JobID, "provider_type", claim.Config.ProviderType, "provider_error_code", ErrorCodeOf(err))
 		retryAfter := providerRecoveryRetryAfter(err)
 		if uncertainErr := adapter.markMutationUncertain(mutation, claim, providerRequestID); uncertainErr != nil {
 			return dnscheck.ProviderMutationResult{}, providerRecoveryPersistenceFailedWithRetryAfter(providerRequestID, retryAfter)
@@ -253,6 +257,7 @@ func (adapter *ReconcileAdapter) Mutate(ctx context.Context, mutation dnscheck.P
 	}
 	if !lookup.TargetComplete || lookup.Ambiguous || lookup.Conflict ||
 		!validReference(lookup.RecordID, 256) || recordID != "" && lookup.RecordID != recordID {
+		slog.WarnContext(ctx, "DNS provider mutation confirmation incomplete", "job_id", claim.JobID, "provider_type", claim.Config.ProviderType, "target_complete", lookup.TargetComplete, "ambiguous", lookup.Ambiguous, "conflict", lookup.Conflict)
 		if uncertainErr := adapter.markMutationUncertain(mutation, claim, providerRequestID); uncertainErr != nil {
 			return dnscheck.ProviderMutationResult{}, providerRecoveryPersistenceFailed(providerRequestID)
 		}

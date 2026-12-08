@@ -187,7 +187,7 @@ func (store *PostgresBlockStateStore) ListCurrent(ctx context.Context, scopeID u
 	totalCount := aclCount + ccTotalCount
 	start := min(int(request.Offset), len(items))
 	end := min(start+int(request.Limit), len(items))
-	items = append([]CurrentBlock(nil), items[start:end]...)
+	items = items[start:end]
 	return CurrentBlockPage{Items: items, TotalCount: totalCount, SnapshotAt: now}, nil
 }
 
