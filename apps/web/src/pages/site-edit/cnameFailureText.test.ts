@@ -22,6 +22,11 @@ describe('cnameFailureText (cname-retry)', () => {
       .toBe('The operator has no DNS permission for this tenant')
   })
 
+  it('explains the DNS provider plan record limit without suggesting repeated retries', () => {
+    expect(cnameFailureText('dns_provider_remote_record_limit_exceeded', 'cdn.example.com', t, exists))
+      .toBe('DNS 服务商解析套餐的记录数量已达上限，请调整解析套餐或 DNS 账号后重新生成')
+  })
+
   it('fix-nopkg: tells a site without a package to set a platform default line group', () => {
     expect(cnameFailureText('cname_no_default_line_group', '', t, exists))
       .toBe('网站未绑定套餐且没有平台默认线路组，请在节点管理 → 线路组设一个平台默认线路组')

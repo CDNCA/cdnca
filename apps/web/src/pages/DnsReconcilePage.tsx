@@ -536,7 +536,9 @@ function DnsReconcileContent({ owner, ownerKey, siteID, context, canChangeDomain
   </span>
   const errorCount = Object.keys(fieldErrors).length
   const backToCheck = () => navigate('/site/list', { state: { siteSubnav: 'dnsCheck', dnsCheckBack: context.back } })
-  const failureReason = status === 'timed_out' ? t('failureReasons.timed_out') : task?.result.error_code ? t('failureReasons.provider') : t('failureReasons.unknown')
+  const failureReason = status === 'timed_out' ? t('failureReasons.timed_out')
+    : task?.result.error_code === 'dns_provider_remote_record_limit_exceeded' ? t('failureReasons.record_limit')
+      : task?.result.error_code ? t('failureReasons.provider') : t('failureReasons.unknown')
   const observations = task?.result.last_check?.observations ?? []
   const waitMinutes = Math.max(1, Math.ceil((task?.request.propagation_window_seconds ?? Number(propagationWindow)) / 60))
   const seconds = <span className="dns-fix-unit">{t('units.seconds')}</span>

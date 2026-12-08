@@ -126,6 +126,7 @@ func serveProduction(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	configureHostClock(ctx)
 	// An upgrade or toolset refresh replaces this file with the release's
 	// signed helper (packaging lib.sh install_helper_from_sbom). The running
 	// process keeps its inode; it exits after the exchange that saw the change

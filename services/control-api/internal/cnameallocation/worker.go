@@ -369,8 +369,8 @@ func ApplyFailureCode(err error) string {
 }
 
 func childFailureCode(task dnsreconcile.Task) string {
-	if task.Result.ErrorCode == FailureDNSPermissionDenied {
-		return FailureDNSPermissionDenied
+	if task.Result.ErrorCode == FailureDNSPermissionDenied || task.Result.ErrorCode == "dns_provider_remote_record_limit_exceeded" {
+		return task.Result.ErrorCode
 	}
 	written := len(task.Result.Operations) > 0
 	for _, operation := range task.Result.Operations {

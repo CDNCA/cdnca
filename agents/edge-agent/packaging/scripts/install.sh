@@ -2,6 +2,17 @@
 set -eu
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+if [ "${1:-}" = --configure-clock-sync ]; then
+  [ "$#" -eq 1 ] && [ "${script_dir}" = /usr/libexec/cdnca-edge-agent ] || {
+    printf '%s\n' 'cdnca-edge-agent packaging: --configure-clock-sync is internal' >&2
+    exit 64
+  }
+  . "${script_dir}/lib.sh"
+  # Maintenance is best effort. A safe refusal is logged by the configurator;
+  # it must not fail the helper or the Agent that is already serving traffic.
+  cdnca_configure_time_sync || true
+  exit 0
+fi
 # Internal: a transient root unit started by an upgrade inside the helper unit
 # (where /usr/libexec is read-only) replaces the packaging helper with a
 # staged, signed copy (lib.sh install_helper_from_sbom). Only the installed
@@ -230,6 +241,7 @@ if [ "${refresh_toolset}" = true ]; then
   fi
   rm -f -- "${helper_error}"
   write_toolset_record ok "${VERIFIED_VERSION}" '' "${helper_outcome}" "${helper_reason}"
+  configure_time_sync_after_refresh
   release_lock
   trap - EXIT HUP INT TERM
   if [ "${helper_outcome}" = ok ] && [ -z "${DESTDIR}" ]; then

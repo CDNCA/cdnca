@@ -55,6 +55,7 @@ const zhCN = {
   },
   failureReasons: {
     timed_out: '等待生效超时', provider: 'DNS 服务商返回错误', unknown: '原因未知',
+    record_limit: 'DNS 服务商解析套餐的记录数量已达上限',
   },
   actions: {
     apply: '开始修复', refreshTask: '刷新', retrySameRequest: '用原请求再试一次', abandonRefresh: '放弃并刷新',
@@ -179,6 +180,7 @@ const enUS = {
   },
   failureReasons: {
     timed_out: 'waiting for the change timed out', provider: 'the DNS provider returned an error', unknown: 'unknown reason',
+    record_limit: 'the DNS provider plan has reached its record limit',
   },
   actions: {
     apply: 'Start fix', refreshTask: 'Refresh', retrySameRequest: 'Retry the same request', abandonRefresh: 'Give up and refresh',

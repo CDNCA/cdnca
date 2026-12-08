@@ -428,7 +428,7 @@ func mapReconcilePostMutationError(err error, providerRequestID string) error {
 	mapped := mapReconcileError(err)
 	var remote *Error
 	if !errors.As(err, &remote) ||
-		(remote.Code != CodeCredentialsRejected && remote.Code != CodeRateLimited) {
+		(remote.Code != CodeCredentialsRejected && remote.Code != CodeRateLimited && remote.Code != CodeRecordLimitExceeded) {
 		return mapped
 	}
 	var providerErr *dnscheck.ProviderError

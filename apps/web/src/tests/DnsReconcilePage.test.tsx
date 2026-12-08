@@ -488,6 +488,26 @@ describe('DnsReconcilePage', () => {
     await checkAndPlan(user)
     expect(await screen.findByRole('button', { name: '开始修复' })).toBeEnabled()
   })
+  it('shows the DNS plan record limit in the existing failure result', async () => {
+    authenticate()
+    const limited: DNSReconcileTask = {
+      ...task,
+      job: { ...task.job, state: 'failed' },
+      result: { ...result, status: 'failed', error_class: 'permanent', error_code: 'dns_provider_remote_record_limit_exceeded' },
+    }
+    vi.spyOn(dnsReconcileApi, 'dryRun').mockResolvedValue(planned)
+    vi.spyOn(dnsReconcileApi, 'apply').mockResolvedValue(limited)
+    vi.spyOn(dnsReconcileApi, 'get').mockResolvedValue(limited)
+    mockZones()
+    const user = userEvent.setup()
+    renderPage(undefined, false, contextState)
+    await checkAndPlan(user)
+    await startFix(user)
+
+    expect(await screen.findByText('修复没有完成：DNS 服务商解析套餐的记录数量已达上限')).toBeInTheDocument()
+    expect(screen.queryByText('修复没有完成：DNS 服务商返回错误')).not.toBeInTheDocument()
+  })
+
   it('renders durable operation, resolver, compensation and LKG evidence without exposing private errors', async () => {
     authenticate()
     const diagnosticTask: DNSReconcileTask = {

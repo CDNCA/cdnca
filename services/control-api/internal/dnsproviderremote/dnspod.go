@@ -261,6 +261,13 @@ func (p *dnsPodProvider) requestWithOptions(
 			if path == "/Record.Create" || path == "/Record.Modify" {
 				return dnsPodEnvelope{}, failure(CodeLineNotInPlan, false)
 			}
+		case "500025", "500026":
+			// DNSPod documents these as A/CNAME load-balancing limits.
+			// Only a successful HTTP response to a write proves refusal;
+			// an unknown or malformed response may still have applied it.
+			if response.status == http.StatusOK && (path == "/Record.Create" || path == "/Record.Modify") {
+				return dnsPodEnvelope{}, failure(CodeRecordLimitExceeded, false)
+			}
 		case "13":
 			// 当前域名未添加解析: the account does not host this domain.
 			return dnsPodEnvelope{}, failure(CodeZoneNotHosted, false)

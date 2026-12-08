@@ -44,6 +44,9 @@ const (
 	// configured plan tier excludes it, or the provider refused or does not
 	// list it). The line falls back to the default line's answer.
 	CodeLineNotInPlan ErrorCode = "dns_provider_remote_line_not_in_plan"
+	// CodeRecordLimitExceeded: the provider explicitly refused a record
+	// because the DNS account's plan has reached its record limit.
+	CodeRecordLimitExceeded ErrorCode = "dns_provider_remote_record_limit_exceeded"
 	// CodeZoneNotHosted: the provider account does not host the zone by this
 	// name (DNSPod code 13), e.g. a CNAME zone that is a subdomain of the
 	// hosted domain.
