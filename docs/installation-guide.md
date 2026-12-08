@@ -115,6 +115,8 @@ bash install-control.sh upgrade --package "$PWD/cdnca-control-native.tar"
 
 每一步都会打印在终端；完整记录用 `journalctl -u cdnca-control-local-upgrade` 查看。升级在 systemd 临时单元里运行，SSH 断开不会打断；中途被打断时用同一个整包再执行一次，从中断处继续。升级后用 `bash install-control.sh check` 核对安装状态。节点不需要重装，主控重启后自动重连。
 
+社区版 1.0.53 的主控增量包以 1.0.52 为基线。当前安装器使用上面的签名整包升级命令，不会自动选择增量包；其他已安装版本也使用整包。社区版与商业版的迁移编号独立，跨版本类型迁移需要对应版本验证过的迁移流程。
+
 ## 2. 节点端安装
 
 ### 2.1 获取节点安装命令

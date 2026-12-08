@@ -1,6 +1,6 @@
 # 社区版可选混淆构建
 
-公开源码和普通 Go 构建保持可用。`scripts/ce-release/build.sh` 默认不启用混淆；正式发行可显式设置：
+社区版官方发行使用普通 Go 构建，显式设置 `CE_OBFUSCATE=0`，不传入 garble seed 或映射目录。商业版发行使用混淆构建。以下开关仅供自行构建社区版时选用，不作为社区版官方发行命令：
 
 ```bash
 CE_OBFUSCATE=1 \
