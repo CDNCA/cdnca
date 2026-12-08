@@ -753,9 +753,10 @@ func (source *dnsReconcileRecoveryTenantSource) PendingTenants(ctx context.Conte
 		      NOT IN ('running','transient_failed') OR EXISTS (
 			SELECT 1 FROM dns_reconcile_provider_recovery_failures failure
 			WHERE failure.tenant_id=claim.tenant_id AND failure.client_request_id=claim.client_request_id
-			  AND failure.disposition='quarantined'))
+			  AND failure.disposition='quarantined')
+		      OR claim.lease_expires_at<=clock_timestamp()-interval '30 minutes')
 		  AND NOT EXISTS (SELECT 1 FROM dns_reconcile_provider_recovery_continuations continuation
-			WHERE continuation.tenant_id=claim.tenant_id AND continuation.job_id=claim.job_id)
+			WHERE continuation.tenant_id=claim.tenant_id AND continuation.job_id=claim.job_id AND continuation.consumed_at IS NULL)
 		  AND NOT EXISTS (SELECT 1 FROM dns_reconcile_provider_recovery_leases recovery_lease
 			WHERE recovery_lease.tenant_id=claim.tenant_id
 			  AND recovery_lease.client_request_id=claim.client_request_id AND recovery_lease.state='active')
@@ -808,6 +809,9 @@ func (runner *dnsReconcileRecoveryRunner) RunOnce(ctx context.Context, tenantID 
 func (runner *dnsReconcileRecoveryRunner) recoverDueUncertain(ctx context.Context,
 	tenantID uuid.UUID, limit int) error {
 	if err := runner.source.finalizeAbandonedApplyClaims(ctx, tenantID, limit); err != nil {
+		return err
+	}
+	if err := runner.source.finalizeStaleRunningClaims(ctx, tenantID, limit); err != nil {
 		return err
 	}
 	if err := runner.source.markExpiredPersistenceFailuresUncertain(ctx, tenantID, limit); err != nil {
@@ -920,7 +924,7 @@ func (source *dnsReconcileRecoveryTenantSource) recordRecoveryCandidateFailure(
 // (N8): the job is terminal and either the latest task event no
 // longer has the claim's operation running or transient_failed (recovery only
 // takes those) or recovery quarantined it, with no recovery lease or
-// continuation on it. Left claimed or
+// unconsumed continuation on it. Left claimed or
 // uncertain such a claim locks the site, zone and provider (089/474) for
 // good. It becomes conflict (089: outcome not recorded, zone revision kept),
 // so a new reconcile task plans from the provider's live records. The
@@ -967,7 +971,7 @@ func (source *dnsReconcileRecoveryTenantSource) finalizeAbandonedApplyClaims(
 			WHERE failure.tenant_id=claim.tenant_id AND failure.client_request_id=claim.client_request_id
 			  AND failure.disposition='quarantined'))
 		  AND NOT EXISTS (SELECT 1 FROM dns_reconcile_provider_recovery_continuations continuation
-			WHERE continuation.tenant_id=claim.tenant_id AND continuation.job_id=claim.job_id)
+			WHERE continuation.tenant_id=claim.tenant_id AND continuation.job_id=claim.job_id AND continuation.consumed_at IS NULL)
 		  AND NOT EXISTS (SELECT 1 FROM dns_reconcile_provider_recovery_leases recovery_lease
 			WHERE recovery_lease.tenant_id=claim.tenant_id
 			  AND recovery_lease.client_request_id=claim.client_request_id AND recovery_lease.state='active')
@@ -977,6 +981,67 @@ func (source *dnsReconcileRecoveryTenantSource) finalizeAbandonedApplyClaims(
 		UPDATE dns_reconcile_provider_mutation_claims claim
 		SET state='conflict',final_zone_revision=claim.expected_zone_revision,finalized_at=clock_timestamp()
 		FROM abandoned WHERE claim.ctid=abandoned.ctid`, tenantID, limit)
+	if err != nil {
+		return dnsreconcile.ErrUnavailable
+	}
+	return nil
+}
+
+// finalizeStaleRunningClaims ends apply claims whose op snapshot is still
+// running or transient_failed after the control-api process restarted: the
+// op status is frozen in the snapshot and recovery will never flip it, so the
+// claim blocks the site forever. The safety window (30 minutes past lease
+// expiry) ensures a live recovery worker with a valid lease is never raced.
+// All binding conditions from 089 are retained; only the op-status and
+// quarantine guards are removed (they are what prevents finalizeAbandonedApplyClaims
+// from touching these claims).
+func (source *dnsReconcileRecoveryTenantSource) finalizeStaleRunningClaims(
+	ctx context.Context, tenantID uuid.UUID, limit int) error {
+	_, err := source.pool.Exec(ctx, `WITH stale AS (
+		SELECT claim.ctid
+		FROM dns_reconcile_provider_mutation_claims claim
+		JOIN background_jobs job ON job.tenant_id=claim.tenant_id AND job.id=claim.job_id
+		JOIN dns_reconcile_tasks task ON task.tenant_id=claim.tenant_id AND task.job_id=claim.job_id
+		 AND task.site_id IS NOT DISTINCT FROM claim.site_id AND task.stream_id IS NOT DISTINCT FROM claim.stream_id
+		 AND task.zone_id=claim.zone_id
+		JOIN access_scopes scope ON scope.id=task.tenant_scope_id AND scope.kind='tenant'
+		 AND scope.tenant_id=task.tenant_id
+		JOIN dns_zones zone ON zone.scope_id=task.tenant_scope_id AND zone.id=task.zone_id
+		 AND zone.revision=claim.expected_zone_revision
+		JOIN dns_providers provider ON provider.scope_id=zone.scope_id AND provider.id=zone.provider_id
+		 AND provider.id=claim.provider_id AND provider.revision=claim.expected_provider_revision
+		JOIN dns_reconcile_operations operation ON operation.tenant_id=claim.tenant_id
+		 AND operation.job_id=claim.job_id AND operation.phase=claim.phase AND operation.ordinal=claim.operation_ordinal
+		CROSS JOIN LATERAL dns_reconcile_anchor_507(task.tenant_scope_id,task.site_id,task.stream_id,zone,provider) anchor
+		JOIN LATERAL (
+			SELECT event.result_snapshot
+			FROM dns_reconcile_task_events event
+			WHERE event.tenant_id=claim.tenant_id AND event.job_id=claim.job_id
+			ORDER BY event.event_sequence DESC LIMIT 1
+		) latest ON true
+		WHERE claim.tenant_id=$1 AND claim.phase='apply'
+		  AND claim.state IN ('claimed','uncertain')
+		  AND claim.lease_expires_at<=clock_timestamp()-interval '30 minutes'
+		  AND anchor.revision=claim.expected_site_revision
+		  AND task.provider_mutation_site_revision=claim.expected_site_revision
+		  AND task.provider_mutation_site_config_digest=claim.site_config_digest
+		  AND anchor.config_digest=claim.site_config_digest
+		  AND dns_reconcile_operation_digest_089(operation.operation)=claim.operation_digest
+		  AND anchor.authority_digest=claim.authority_digest
+		  AND dns_reconcile_provider_config_digest_089(zone,provider)=claim.provider_config_digest
+		  AND dns_reconcile_credential_digest_089(provider.credential_key_id,provider.credential_ciphertext)=claim.credential_digest
+		  AND job.state IN ('failed','partial_failed','cancelled')
+		  AND NOT EXISTS (SELECT 1 FROM dns_reconcile_provider_recovery_continuations continuation
+			WHERE continuation.tenant_id=claim.tenant_id AND continuation.job_id=claim.job_id AND continuation.consumed_at IS NULL)
+		  AND NOT EXISTS (SELECT 1 FROM dns_reconcile_provider_recovery_leases recovery_lease
+			WHERE recovery_lease.tenant_id=claim.tenant_id
+			  AND recovery_lease.client_request_id=claim.client_request_id AND recovery_lease.state='active')
+		ORDER BY claim.claimed_at,claim.client_request_id
+		LIMIT $2 FOR UPDATE OF claim SKIP LOCKED
+		)
+		UPDATE dns_reconcile_provider_mutation_claims claim
+		SET state='conflict',final_zone_revision=claim.expected_zone_revision,finalized_at=clock_timestamp()
+		FROM stale WHERE claim.ctid=stale.ctid`, tenantID, limit)
 	if err != nil {
 		return dnsreconcile.ErrUnavailable
 	}

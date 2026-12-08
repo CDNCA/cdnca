@@ -231,7 +231,7 @@ func (s *Service) ChangeCNAME(ctx context.Context, actor Actor, request ChangeCN
 		return s.store.completeWrite(ctx, tx, actor.UserID, "site.update", request.IdempotencyKey, request.ID, 200, result.Site)
 	})
 	if err != nil {
-		return WriteResult{}, err
+		return WriteResult{}, claimSuspendedError(err)
 	}
 	redact(&result.Site, actor.ScopeKind)
 	return result, nil
