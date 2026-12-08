@@ -4106,7 +4106,11 @@ main() {
   export APT_CONFIG="$TEMP_DIR/apt-lock.conf"
   if ! require_commands; then install_dependencies; fi
   require_commands || fail 'required commands are still missing after dependency installation'
-  cdnca_prepare_time_sync || fail 'CLOCK_SYNC_SETUP_FAILED: see the clock recovery reason above'
+  if systemd-detect-virt --container --quiet; then
+    log "$(msg '容器继承宿主时间' 'container inherits host time')"
+  else
+    cdnca_prepare_time_sync || fail 'CLOCK_SYNC_SETUP_FAILED: see the clock recovery reason above'
+  fi
   check_control_clock_after_sync
   load_console_defaults
   normalise_defaults
