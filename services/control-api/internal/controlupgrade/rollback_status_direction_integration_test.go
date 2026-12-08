@@ -90,10 +90,10 @@ func TestRolloutPersistenceAcceptsRestoredRollbackFailureAndFailsPlan(t *testing
 	}
 	production := store.(*Store)
 	failedAt := publishedAt.Add(5 * time.Second)
-	forward := restoredRollbackStatus(t, command, nodeID(955), transactionID, failedAt,
-		plan.CurrentVersion, plan.TargetVersion)
-	if _, _, err := production.PrepareRolloutStatus(t.Context(), identity, forward); err == nil {
-		t.Fatal("failed rollback with the forward tuple was accepted")
+	unrelated := restoredRollbackStatus(t, command, nodeID(955), transactionID, failedAt,
+		"9.9.9", plan.TargetVersion)
+	if _, _, err := production.PrepareRolloutStatus(t.Context(), identity, unrelated); err == nil {
+		t.Fatal("failed rollback with an unrelated version was accepted")
 	}
 	restored := restoredRollbackStatus(t, command, nodeID(955), transactionID, failedAt,
 		plan.TargetVersion, plan.CurrentVersion)

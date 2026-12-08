@@ -946,17 +946,27 @@ func (m *dynamicRoutingManager) Pointers() (deployment.Pointers, error) {
 // the upgrade receipt: one scope's root digests, or for several scopes the
 // of their sorted "scope root" lines (current roots; previous roots,
 // a scope without one counting its current), since every scope's release is
-// active at once.
+// active at once. An empty serving set hashes zero lines for both pointers.
 func (m *dynamicRoutingManager) NodePointers() (deployment.Pointers, error) {
-	scopes := m.Scopes()
-	if len(scopes) <= 1 {
-		return m.Pointers()
+	ids, err := m.scopeIDs()
+	if err != nil {
+		return deployment.Pointers{}, err
 	}
 	current, previous := sha256.New(), sha256.New()
-	for _, scopeID := range scopes {
+	var single deployment.Pointers
+	active := 0
+	for _, scopeID := range ids {
 		scope, err := m.load(scopeID)
 		if err != nil {
 			return deployment.Pointers{}, err
+		}
+		if scope.Current == nil {
+			continue
+		}
+		active++
+		single = deployment.Pointers{Current: scope.Current.ConfigVersionID, CurrentDigest: scope.Current.RootSHA256}
+		if scope.Previous != nil {
+			single.Previous, single.PreviousDigest = scope.Previous.ConfigVersionID, scope.Previous.RootSHA256
 		}
 		fmt.Fprintf(current, "%s %s\n", scopeID, scope.Current.RootSHA256)
 		last := scope.Current
@@ -964,6 +974,9 @@ func (m *dynamicRoutingManager) NodePointers() (deployment.Pointers, error) {
 			last = scope.Previous
 		}
 		fmt.Fprintf(previous, "%s %s\n", scopeID, last.RootSHA256)
+	}
+	if active == 1 {
+		return single, nil
 	}
 	return deployment.Pointers{CurrentDigest: hex.EncodeToString(current.Sum(nil)), PreviousDigest: hex.EncodeToString(previous.Sum(nil))}, nil
 }

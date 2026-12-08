@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
@@ -102,7 +104,9 @@ func TestDynamicRoutingDrainWithoutReloadCompletesAndDeadlineFails(t *testing.T)
 func TestDynamicRoutingNodePointersForUpgradeReceipt(t *testing.T) {
 	remaining := 0
 	manager, _ := drainTestManager(t, &remaining)
-	if pointers, err := manager.NodePointers(); err != nil || pointers.CurrentDigest != "" {
+	empty := sha256.Sum256(nil)
+	if pointers, err := manager.NodePointers(); err != nil || pointers.CurrentDigest != hex.EncodeToString(empty[:]) ||
+		pointers.PreviousDigest != hex.EncodeToString(empty[:]) {
 		t.Fatalf("empty node: %+v %v", pointers, err)
 	}
 	seedDrainScope(t, manager, drainScope, "d1", nil)

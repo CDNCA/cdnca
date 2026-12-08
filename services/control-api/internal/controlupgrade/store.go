@@ -1989,9 +1989,8 @@ func validRolloutStatusSemantics(plan RolloutPlan, command RolloutNodeCommand,
 			(rollbackTriggerError == "" || payload.ErrorCode == rollbackTriggerError)
 	case "failed":
 		validVersions := payload.CurrentVersion == plan.CurrentVersion &&
-			(command.Action == "upgrade" && payload.PreviousVersion == "" ||
-				command.Action == "rollback" &&
-					(payload.PreviousVersion == "" || payload.PreviousVersion == plan.TargetVersion))
+			(payload.PreviousVersion == "" || payload.PreviousVersion == plan.TargetVersion) ||
+			payload.CurrentVersion == plan.TargetVersion && payload.PreviousVersion == plan.CurrentVersion
 		return validVersions && payload.InstallerTransactionID != "" &&
 			payload.ErrorCode != "" && payload.ErrorCode != "ROLLBACK_FAILED" && payload.AlertRequired &&
 			(command.Action == "upgrade" || command.Action == "rollback")

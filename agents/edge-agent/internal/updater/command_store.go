@@ -2059,8 +2059,7 @@ func (s *DurableUpgradeStore) validateStatusBindingLocked(status EdgeUpgradeStat
 		}
 	case EdgeUpgradeStateFailed:
 		if hasTransaction && status.ErrorCode != "" && status.AlertRequired &&
-			(matches(current, "") || matches(target, current) ||
-				command.Command.Action == string(ActionRollback) && matches(current, target)) {
+			(matches(current, "") || matches(target, current) || matches(current, target)) {
 			return nil
 		}
 	case EdgeUpgradeStateUncertain:
