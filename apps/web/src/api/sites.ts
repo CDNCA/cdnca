@@ -194,6 +194,8 @@ export interface SiteAccessReadiness {
     failure_code?: string
     /** dns_resolved / dns_points_elsewhere：第一个指向别处的域名、它当前解析到的值（CNAME 目标或 A/AAAA）与应改成的 CNAME。 */
     dns_mismatch?: SiteDNSMismatch
+    /** dns_resolved：仅返回匹配当前域名与 CNAME 的公网检测；code 为空表示该域名通过。 */
+    domain_results?: Array<{ domain: string; code?: string; observed?: string[] }>
   }>
 }
 
@@ -212,6 +214,7 @@ export type SitePackageUnavailableReason = 'no_package' | 'package_disabled' | '
 export interface SiteAutoDNSStatus {
   provider_id: string
   provider_name: string
+  generation?: number
   state: 'pending' | 'done' | 'failed'
   failure_code: string | null
   attempts: number

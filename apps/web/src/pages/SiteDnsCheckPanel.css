@@ -1,0 +1,5 @@
+.site-dns-check-panel { min-width: 0; }
+.site-dns-check-target { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.site-dns-check-target > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site-dns-check-target > button { flex-shrink: 0; }
+.site-dns-check-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }

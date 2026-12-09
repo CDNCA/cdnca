@@ -46,6 +46,7 @@ type AutoDNSStatus struct {
 	ProviderID   uuid.UUID          `json:"provider_id"`
 	ProviderName string             `json:"provider_name"`
 	State        string             `json:"state"`
+	Generation   int64              `json:"generation"`
 	FailureCode  *string            `json:"failure_code"`
 	Attempts     int                `json:"attempts"`
 	Results      []AutoDNSRecordRow `json:"results"`
@@ -306,7 +307,7 @@ func loadAutoDNSStatuses(ctx context.Context, db autoDNSQuerier, siteIDs []uuid.
 		return statuses, nil
 	}
 	rows, err := db.Query(ctx, `SELECT task.site_id, task.provider_id, provider.name, task.state, task.failure_code,
-			task.attempts, task.results, task.updated_at
+			task.attempts, task.results, task.updated_at, task.generation
 		FROM site_auto_dns_tasks task
 		JOIN dns_providers provider ON provider.scope_id=task.scope_id AND provider.id=task.provider_id
 		WHERE task.site_id = ANY($1)`, siteIDs)
@@ -319,7 +320,7 @@ func loadAutoDNSStatuses(ctx context.Context, db autoDNSQuerier, siteIDs []uuid.
 		var status AutoDNSStatus
 		var results []byte
 		if err := rows.Scan(&siteID, &status.ProviderID, &status.ProviderName, &status.State, &status.FailureCode,
-			&status.Attempts, &results, &status.UpdatedAt); err != nil {
+			&status.Attempts, &results, &status.UpdatedAt, &status.Generation); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(results, &status.Results); err != nil {

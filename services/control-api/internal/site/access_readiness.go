@@ -79,6 +79,8 @@ type AccessCheck struct {
 	//. Observed is the public DNS answer of the
 	// owner's own domain, so every actor gets it.
 	DNSMismatch *DNSMismatch `json:"dns_mismatch,omitempty"`
+	// DNS results are exposed only for a check of the current CNAME and domains.
+	DomainResults []DNSDomainResult `json:"domain_results,omitempty"`
 }
 
 // DNSMismatch: Domain resolves to Observed (its CNAME target, or its A/AAAA
@@ -196,6 +198,7 @@ func buildAccessReadiness(facts accessFacts, now time.Time) AccessReadiness {
 	default:
 		at := facts.DNS.CheckedAt.UTC()
 		dns.OK, dns.Detail, dns.CheckedAt = facts.DNS.OK, facts.DNS.Detail, &at
+		dns.DomainResults = facts.DNS.Results
 		if dns.OK {
 			dns.Detail = ""
 		}

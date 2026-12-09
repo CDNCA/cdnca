@@ -1260,6 +1260,16 @@ components:
           type: [string, 'null']
           format: date-time
           description: When the fact was read; for dns_resolved, when the stored check ran (null before one ran for the current CNAME and domains).
+        domain_results:
+          type: array
+          readOnly: true
+          description: >-
+            dns_resolved only: the stored public-resolution result for each
+            domain, sharing checked_at. Returned only when the checked CNAME
+            and complete domain set match the site's current target; omitted
+            before a matching check or when its results are empty. Independent
+            of the DNS API automatic-record task and its failure state.
+          items: {$ref: '#/components/schemas/SiteDNSDomainResult'}
         failed_nodes:
           type: array
           maxItems: 1000
@@ -1292,6 +1302,24 @@ components:
             subscription is suspended; the site is published again once it is resumed), package_cancelled (the
             subscription is cancelled, e.g. its billing service was terminated; it does not come back, even when it was
             suspended before). Null while the package is valid.
+    SiteDNSDomainResult:
+      type: object
+      additionalProperties: false
+      required: [domain]
+      properties:
+        domain: {type: string}
+        code:
+          type: string
+          pattern: '^[a-z0-9_.-]{0,128}$'
+          description: >-
+            Absent or empty when this domain resolves to the site's CNAME or
+            published endpoint addresses. Otherwise dns_points_elsewhere,
+            dns_not_found or dns_lookup_failed; other codes may be added.
+        observed:
+          type: array
+          maxItems: 8
+          items: {type: string}
+          description: dns_points_elsewhere only - the observed CNAME target or A/AAAA addresses.
     SiteAutoDNSStatus:
       type: object
       additionalProperties: false
@@ -1312,6 +1340,12 @@ components:
             wildcard_domain, dns_record_conflict, dns_provider_<code>,
             retries_exhausted:<code>.
         attempts: {type: integer, minimum: 0}
+        generation:
+          type: integer
+          format: int64
+          minimum: 1
+          readOnly: true
+          description: Identifies the scheduled synchronization round; increases on each manual sync and stays unchanged while that round completes.
         results:
           type: array
           items:
