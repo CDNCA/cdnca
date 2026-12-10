@@ -63,6 +63,17 @@ func (source *Source) CurrentRevision(ctx context.Context, request dnscheck.Prov
 
 func (source *Source) AcquireMutationClaim(ctx context.Context,
 	mutation dnscheck.ProviderMutation) (dnsproviderremote.MutationClaim, error) {
+	return source.acquireMutationClaim(ctx, mutation, false)
+}
+
+// AcquireRecoveryClaim cannot create a claim or reopen a resolved write.
+func (source *Source) AcquireRecoveryClaim(ctx context.Context,
+	mutation dnscheck.ProviderMutation) (dnsproviderremote.MutationClaim, error) {
+	return source.acquireMutationClaim(ctx, mutation, true)
+}
+
+func (source *Source) acquireMutationClaim(ctx context.Context,
+	mutation dnscheck.ProviderMutation, lookupOnly bool) (dnsproviderremote.MutationClaim, error) {
 	if source == nil || source.pool == nil || source.cipher == nil || ctx == nil ||
 		mutation.TenantID == uuid.Nil || mutation.SiteID == uuid.Nil || mutation.ZoneID == uuid.Nil ||
 		mutation.ExpectedRevision < 1 {
@@ -78,6 +89,13 @@ func (source *Source) AcquireMutationClaim(ctx context.Context,
 		existing, found, err := loadExistingMutationClaim(ctx, tx, mutation)
 		if err != nil {
 			return err
+		}
+		if lookupOnly && (!found || existing.State == dnsproviderremote.MutationClaimed) {
+			return dnscheck.ErrProviderRevisionConflict
+		}
+		if lookupOnly && existing.State == dnsproviderremote.MutationNotApplied {
+			result = existing
+			return nil
 		}
 		if found && (existing.State == dnsproviderremote.MutationSucceeded ||
 			existing.State == dnsproviderremote.MutationConflict) {
@@ -222,8 +240,10 @@ func (source *Source) AcquireMutationClaim(ctx context.Context,
 		// The claim row is held by the worker whose credential fence spans the provider
 		// call (AcquireMutationCredentialLease); waiting would park this worker for the
 		// whole bounded provider I/O, so back off like any other active claim.
+		// Another site's active claim on this zone also requires a retry, not a revision conflict.
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		if errors.As(err, &pgErr) && (pgErr.Code == "55P03" ||
+			pgErr.Code == "23505" && pgErr.ConstraintName == "dns_reconcile_provider_mutation_claims_active_zone_idx") {
 			return dnsproviderremote.MutationClaim{}, &dnscheck.ProviderError{
 				Class: dnscheck.ProviderErrorTransient, Code: "provider_recovery_pending", RetryAfter: time.Second,
 				ProviderRequestID: dnsproviderremote.ProviderMutationRequestID(mutation.ClientRequestID),

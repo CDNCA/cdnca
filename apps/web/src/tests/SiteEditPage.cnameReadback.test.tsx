@@ -77,19 +77,32 @@ beforeEach(async () => {
 })
 
 describe('site CNAME dialog readback through the real edit page', () => {
+  it('reads back a desired-domain-only change without replacing the current address', async () => {
+    let current = { ...pending, basic: { ...pending.basic, cname_domain: 'cdn.example.com' } }
+    vi.mocked(sitesApi.detail).mockImplementation(async () => current)
+    const { client } = show()
+    await screen.findByRole('heading', { name: 'example.com' })
+    await waitFor(() => expect(field()).toHaveTextContent(pending.basic.cname))
+    current = { ...current, version: 3, basic: { ...current.basic, cname_domain: 'next.example.com' } }
+    await act(async () => { await client.refetchQueries({ queryKey: ['site-cname-state'] }) })
+    await waitFor(() => expect(client.getQueriesData<SiteDetail>({ queryKey: ['site-detail'] })[0]?.[1]?.basic.cname_domain).toBe('next.example.com'))
+    expect(screen.getByText('正在生成 next.example.com 下的新 CNAME')).toBeInTheDocument()
+    expect(field()).toHaveTextContent(pending.basic.cname)
+  })
+
   it('applies the PUT result, polls the pending task and saves basic changes with the new revision', async () => {
     let current = detail
     vi.mocked(sitesApi.detail).mockImplementation(async () => current)
     vi.mocked(siteCnameApi.change).mockImplementation(async () => { current = pending; return pending })
     const { client } = show()
     fireEvent.click(await openCname())
-    await waitFor(() => expect(field()).toHaveTextContent(i18n.t('cnameAllocations:states.pending')), { timeout: 1_500 })
+    await waitFor(() => expect(field()).toHaveTextContent(i18n.t('siteCnameRegeneration:cell.pending')), { timeout: 1_500 })
     expect(client.getQueriesData<SiteDetail>({ queryKey: ['site-detail'] })[0]?.[1]?.version).toBe(2)
     expect(siteCnameApi.change).toHaveBeenCalledWith(expect.any(String), detail.id,
       { expected_version: 1, mode: 'random', domain: 'cdn.example.com' }, expect.any(String))
     current = done
     await waitFor(() => expect(field()).toHaveTextContent('new.cdn.example.com'), { timeout: 6_000 })
-    expect(field()).not.toHaveTextContent(i18n.t('cnameAllocations:states.pending'))
+    expect(field()).not.toHaveTextContent(i18n.t('siteCnameRegeneration:cell.pending'))
     const domain = screen.getByRole('textbox', { name: '域名' })
     fireEvent.change(domain, { target: { value: 'saved.example.com' } })
     fireEvent.blur(domain)
@@ -109,7 +122,7 @@ describe('site CNAME dialog readback through the real edit page', () => {
     const backups = screen.getByRole('textbox', { name: '备用源' })
     fireEvent.change(backups, { target: { value: '192.0.2.99:8080' } })
     fireEvent.click(await openCname())
-    await waitFor(() => expect(field()).toHaveTextContent(i18n.t('cnameAllocations:states.pending')), { timeout: 1_500 })
+    await waitFor(() => expect(field()).toHaveTextContent(i18n.t('siteCnameRegeneration:cell.pending')), { timeout: 1_500 })
     expect(domain).toHaveValue('')
     expect(backups).toHaveValue('192.0.2.99:8080')
     current = done
@@ -140,10 +153,10 @@ describe('site CNAME dialog readback through the real edit page', () => {
     vi.mocked(siteCnameApi.change).mockImplementation(async () => { current = pending; return pending })
     const { client } = show()
     fireEvent.click(await openCname())
-    await waitFor(() => expect(field()).toHaveTextContent(i18n.t('cnameAllocations:states.pending')))
+    await waitFor(() => expect(field()).toHaveTextContent(i18n.t('siteCnameRegeneration:cell.pending')))
     current = { ...done, version: 1, basic: { ...done.basic, cname: 'stale.cdn.example.com' } }
     await act(async () => { await client.refetchQueries({ queryKey: ['site-cname-state'] }) })
-    expect(field()).toHaveTextContent(i18n.t('cnameAllocations:states.pending'))
+    expect(field()).toHaveTextContent(i18n.t('siteCnameRegeneration:cell.pending'))
     expect(field()).not.toHaveTextContent('stale.cdn.example.com')
     expect(client.getQueriesData<SiteDetail>({ queryKey: ['site-detail'] })[0]?.[1]?.version).toBe(2)
     current = done

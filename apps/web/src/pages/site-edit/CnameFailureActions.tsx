@@ -16,7 +16,7 @@ import {
 // (platform admins, missing line), 联系管理员 (tenants, platform-side gaps),
 // 重新生成 (not for a tenant when only the platform can fix it) and 知道了. The reason code (as a short Chinese label, 10-27 用户) and
 // extra detail sit in the dialog.
-export default function CnameFailureActions({ code, reason, admin, onRegenerate, regenerateDisabled, extraDetail, siteID }: {
+export default function CnameFailureActions({ code, reason, admin, onRegenerate, regenerateDisabled, extraDetail, siteID, taskID }: {
   code: string | null | undefined
   /** The one-sentence reason (cnameFailureText). */
   reason: string
@@ -26,6 +26,7 @@ export default function CnameFailureActions({ code, reason, admin, onRegenerate,
   extraDetail?: ReactNode
   /** 普通用户“联系管理员”时预填到工单的网站。 */
   siteID?: string
+  taskID?: string | null
 }) {
   const { t } = useTranslation('siteCnameRegeneration')
   const navigate = useNavigate()
@@ -37,6 +38,7 @@ export default function CnameFailureActions({ code, reason, admin, onRegenerate,
   if (admin && cnameFailureNeedsLine(code)) actions.push({ label: t('cell.goLineGroups'), primary: true, onClick: () => navigate(lineGroupsPath) })
   if (!admin && (cnameFailureNeedsLine(code) || cnameFailureNeedsPlatform(code))) actions.push({ label: t('cell.contactAdmin'), primary: true, onClick: () => navigate(tenantTicketPathFor(siteID)) })
   if (onRegenerate && !regenerateDisabled && (admin || !cnameRegenerateBlockedForTenant(code))) actions.push({ label: t('cell.regenerate'), onClick: onRegenerate })
+  if (taskID) actions.push({ label: t('pending.taskCenter'), onClick: () => navigate(`${admin ? '/sys/task' : '/task'}?task_id=${encodeURIComponent(taskID)}`) })
   return (
     <>
       <button

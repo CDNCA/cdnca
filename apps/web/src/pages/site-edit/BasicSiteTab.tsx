@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { App, Button, Input, InputNumber, Modal, Popconfirm, Radio, Select, Switch, Tag, Tooltip } from 'antd'
+import { App, Button, Input, InputNumber, Modal, Popconfirm, Radio, Select, Switch, Tag, Tooltip, Typography } from 'antd'
 import { CircleHelp, Clipboard, Globe2, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
@@ -144,6 +144,9 @@ export default function BasicSiteTab({
   const { t: tHttps } = useTranslation('siteHttps')
   const { t: tTransfer } = useTranslation('siteTransfer')
   const cnameReason = cnameFailureText(value.cname_failure_code, value.cname_domain, tCname, i18n.exists, role === 'admin')
+  const cnameTransition = value.cname_state === 'pending' || value.cname_state === 'failed'
+  const cnameTarget = cnameTransition && value.cname_domain
+    ? tCname(value.cname_state === 'pending' ? 'transition.pendingDomain' : 'transition.failedDomain', { domain: value.cname_domain }) : null
   // 失败码有具体原因时弹窗只写这一句；诊断明细（含管理员菜单路径）只在管理员遇到未知码时附上。
   const cnameReasonKnown = Boolean(value.cname_failure_code) && i18n.exists(`siteCnameRegeneration:failures.${value.cname_failure_code}`)
   const [, setSearchParams] = useSearchParams()
@@ -289,14 +292,11 @@ export default function BasicSiteTab({
             )}
           </div>
           <div className="site-basic-fact">
-            <span>{t('edit.basic.fields.cname')}</span>
-            <div className="site-basic-cname">
+            <span>{value.cname && cnameTransition ? tCname('transition.current') : t('edit.basic.fields.cname')}</span>
+            <div className="site-basic-cname" style={cnameTarget ? { flexWrap: 'wrap' } : undefined}>
               {value.cname || (value.cname_state !== 'failed' && value.cname_state !== 'pending') ? <strong>{value.cname || t('values.placeholder')}</strong> : null}
-              {/* 还没有 CNAME 的生成中显示停滞原因；生成失败或卡住时可直接重新生成。 */}
-              {!value.cname && value.cname_state === 'pending' ? <CnamePending code={value.cname_pending_code} taskID={value.cname_task_id} admin={role === 'admin'} /> : null}
-              {/* CNAME state next to the CNAME itself (it used to be an Alert at the bottom of the tab). */}
-              {value.cname && value.cname_state === 'pending' ? <Tag color="processing">{t('cnameAllocations:states.pending')}</Tag> : null}
-              {value.cname_state === 'failed' ? <CnameFailureActions code={value.cname_failure_code} reason={cnameReason} admin={role === 'admin'} siteID={detail.id} onRegenerate={canManageDNS ? () => onChange({ ...value, cname_regenerate: true }) : undefined} regenerateDisabled={readOnly} extraDetail={accessToken && role === 'admin' && detail.scope_id && !cnameReasonKnown ? <CnameFailureReason accessToken={accessToken} siteID={detail.id} audience={{ kind: 'platform', scopeID: detail.scope_id }} /> : null} /> : null}
+              {value.cname_state === 'pending' ? <CnamePending code={value.cname_pending_code} taskID={value.cname_task_id} admin={role === 'admin'} /> : null}
+              {value.cname_state === 'failed' ? <CnameFailureActions code={value.cname_failure_code} reason={cnameReason} admin={role === 'admin'} siteID={detail.id} taskID={value.cname_task_id} onRegenerate={canManageDNS ? () => onChange({ ...value, cname_regenerate: true }) : undefined} regenerateDisabled={readOnly} extraDetail={accessToken && role === 'admin' && detail.scope_id && !cnameReasonKnown ? <CnameFailureReason accessToken={accessToken} siteID={detail.id} audience={{ kind: 'platform', scopeID: detail.scope_id }} /> : null} /> : null}
               {value.cname_state === 'pending' && cnamePollExpired ? (
                 <span className="site-cname-poll-timeout" role="status" data-testid="site-basic-cname-poll-timeout">
                   {tCname('pending.pollTimeout')}
@@ -321,6 +321,7 @@ export default function BasicSiteTab({
               <Button type="link" size="small" disabled={readOnly || cnameReadOnly || !canManageDNS} onClick={() => setCnameOpen(true)}>
                 {t('edit.actions.changeCname')}
               </Button>
+              {cnameTarget ? <Typography.Text type="secondary" style={{ flexBasis: '100%', overflowWrap: 'anywhere' }}>{cnameTarget}</Typography.Text> : null}
             </div>
           </div>
         </div>

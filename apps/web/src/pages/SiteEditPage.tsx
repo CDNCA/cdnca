@@ -202,7 +202,7 @@ const cnamePollWindowMs = 60_000
 
 // 判断轮询读到的 CNAME 状态是否与页面上的不同。
 function cnameStateKey(basic: SiteBasicConfig): string {
-  return JSON.stringify([basic.cname, basic.cname_state, basic.cname_failure_code ?? null, basic.cname_pending_code ?? null, basic.cname_task_id ?? null])
+  return JSON.stringify([basic.cname, basic.cname_domain ?? null, basic.cname_state, basic.cname_failure_code ?? null, basic.cname_pending_code ?? null, basic.cname_task_id ?? null])
 }
 
 function cloneOriginPool(pool: SiteOriginPool): SiteOriginPool {

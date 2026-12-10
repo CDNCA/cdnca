@@ -106,6 +106,7 @@ type dnsReconcileRecoveryCandidate struct {
 	jobID            uuid.UUID
 	claimID          uuid.UUID
 	recoveryLeaseID  uuid.UUID
+	lookupOnly       bool
 	siteID           uuid.UUID
 	zoneID           uuid.UUID
 	clientRequestID  string
@@ -701,7 +702,8 @@ func (source *dnsReconcileRecoveryTenantSource) PendingTenants(ctx context.Conte
 			WHERE event.tenant_id=claim.tenant_id AND event.job_id=claim.job_id
 			ORDER BY event.event_sequence DESC LIMIT 1
 		) latest ON true
-			WHERE continuation.tenant_id IS NULL AND recovery_lease.tenant_id IS NULL
+			WHERE (continuation.tenant_id IS NULL OR dns_reconcile_terminal_lookup_717(claim))
+			  AND recovery_lease.tenant_id IS NULL
 			  AND (failure.tenant_id IS NULL OR
 			       (failure.disposition='backoff' AND failure.retry_not_before<=clock_timestamp()))
 			  AND (
@@ -850,12 +852,38 @@ func (runner *dnsReconcileRecoveryRunner) recoverDueUncertain(ctx context.Contex
 				continue
 			}
 			lookupContext, cancel := context.WithTimeout(ctx, defaultDNSReconcileDomainConfig().OverallTimeout)
-			_, mutationErr := provider.Mutate(lookupContext, dnscheck.ProviderMutation{
+			observe := provider.Mutate
+			if candidate.lookupOnly {
+				recovery, ok := provider.(interface {
+					RecoverMutation(context.Context, dnscheck.ProviderMutation) (dnscheck.ProviderMutationResult, error)
+				})
+				if !ok {
+					cancel()
+					if err := runner.source.recordRecoveryCandidateFailure(ctx, candidate, "provider_recovery_provider_unavailable", "backoff"); err != nil {
+						return err
+					}
+					continue
+				}
+				observe = recovery.RecoverMutation
+			}
+			_, mutationErr := observe(lookupContext, dnscheck.ProviderMutation{
 				ClientRequestID: candidate.clientRequestID, TenantID: candidate.tenantID,
 				SiteID: candidate.siteID, ZoneID: candidate.zoneID,
 				ExpectedRevision: candidate.expectedRevision, Operation: operation,
 			})
 			cancel()
+			if candidate.lookupOnly {
+				settled, err := runner.source.releaseTerminalLookup(ctx, candidate)
+				if err != nil {
+					return err
+				}
+				if settled {
+					continue
+				}
+				if mutationErr == nil {
+					mutationErr = dnsreconcile.ErrUnavailable
+				}
+			}
 			if mutationErr != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -889,6 +917,27 @@ func (runner *dnsReconcileRecoveryRunner) recoverDueUncertain(ctx context.Contex
 		}
 	}
 	return nil
+}
+
+// A consumed grant never grants another attempt. Only the exact provider claim
+// may settle; the failed job, its events, site and LKG remain unchanged.
+func (source *dnsReconcileRecoveryTenantSource) releaseTerminalLookup(ctx context.Context, candidate dnsReconcileRecoveryCandidate) (bool, error) {
+	command, err := source.pool.Exec(ctx, `UPDATE dns_reconcile_provider_recovery_leases lease
+		SET state='released'
+		FROM dns_reconcile_provider_mutation_claims claim
+		WHERE lease.tenant_id=$1 AND lease.client_request_id=$2 AND lease.job_id=$3
+		  AND lease.recovery_lease_id=$4 AND lease.state='active' AND lease.lease_expires_at>clock_timestamp()
+		  AND claim.tenant_id=lease.tenant_id AND claim.client_request_id=lease.client_request_id AND claim.job_id=lease.job_id
+		  AND claim.state IN ('succeeded','not_applied','conflict')
+		  AND claim.provider_request_id=$5 AND claim.expected_zone_revision=$6
+		  AND ((claim.state IN ('not_applied','conflict') AND claim.final_zone_revision=claim.expected_zone_revision) OR
+		       (claim.state='succeeded' AND claim.final_zone_revision=claim.expected_zone_revision+1))`,
+		candidate.tenantID, candidate.clientRequestID, candidate.jobID, candidate.recoveryLeaseID,
+		candidate.providerRequest, candidate.expectedRevision)
+	if err != nil {
+		return false, dnsreconcile.ErrUnavailable
+	}
+	return command.RowsAffected() == 1, nil
 }
 
 func (source *dnsReconcileRecoveryTenantSource) recordRecoveryCandidateFailure(
@@ -1080,7 +1129,8 @@ func (source *dnsReconcileRecoveryTenantSource) dueUncertainCandidates(
 		       claim.client_request_id,claim.phase,claim.operation_ordinal,claim.state,
 		       claim.expected_zone_revision,claim.provider_request_id,
 		       COALESCE(claim.provider_record_id,''),COALESCE(claim.final_zone_revision,0),
-		       latest.event_sequence,operation.operation,latest.result_snapshot,clock_timestamp()
+		       latest.event_sequence,operation.operation,latest.result_snapshot,clock_timestamp(),
+		       continuation.consumed_at IS NOT NULL AS lookup_only
 		FROM dns_reconcile_provider_mutation_claims claim
 			JOIN background_jobs job ON job.tenant_id=claim.tenant_id AND job.id=claim.job_id
 			LEFT JOIN dns_reconcile_provider_recovery_failures failure
@@ -1100,7 +1150,8 @@ func (source *dnsReconcileRecoveryTenantSource) dueUncertainCandidates(
 			WHERE event.tenant_id=claim.tenant_id AND event.job_id=claim.job_id
 			ORDER BY event.event_sequence DESC LIMIT 1
 		) latest ON true
-			WHERE claim.tenant_id=$1 AND continuation.tenant_id IS NULL
+			WHERE claim.tenant_id=$1 AND
+			  (continuation.tenant_id IS NULL OR dns_reconcile_terminal_lookup_717(claim))
 			  AND recovery_lease.tenant_id IS NULL
 			  AND (failure.tenant_id IS NULL OR
 			       (failure.disposition='backoff' AND failure.retry_not_before<=clock_timestamp()))
@@ -1142,7 +1193,7 @@ func (source *dnsReconcileRecoveryTenantSource) dueUncertainCandidates(
 			&candidate.zoneID, &candidate.clientRequestID, &candidate.phase, &candidate.ordinal,
 			&candidate.claimState, &candidate.expectedRevision, &candidate.providerRequest,
 			&candidate.providerRecord, &candidate.finalRevision, &candidate.eventSequence,
-			&candidate.operationJSON, &candidate.resultSnapshot, &candidate.serverNow,
+			&candidate.operationJSON, &candidate.resultSnapshot, &candidate.serverNow, &candidate.lookupOnly,
 			&candidate.recoveryLeaseID); err != nil {
 			return nil, dnsreconcile.ErrUnavailable
 		}

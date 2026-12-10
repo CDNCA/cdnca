@@ -2518,24 +2518,16 @@ function SiteListPageSession({
         title: t('columns.cname'),
         dataIndex: 'cname',
         width: siteListColumnWidths.cname[role],
-        render: (value: string, item) => (
-          item.cname_state === 'failed' ? (
-            <span className="site-cname-cell site-cname-failed" data-testid="site-cname-failed">
-              <CnameFailureActions
-                code={item.cname_failure_code}
-                reason={cnameFailureText(item.cname_failure_code, item.cname_domain, tCname, i18nInstance.exists, role === 'admin')}
-                admin={role === 'admin'}
-                siteID={item.id}
-                onRegenerate={canRegenerateCname ? () => openSiteRegenerate(item) : undefined}
-                regenerateDisabled={batchLocked}
-              />
-            </span>
-          ) : item.cname_state === 'pending' && !value ? (
-            <CnamePending code={item.cname_pending_code} taskID={item.cname_task_id} admin={role === 'admin'}
-              onRegenerate={canRegenerateCname ? () => openSiteRegenerate(item) : undefined} regenerateDisabled={batchLocked} />
-          ) : value ? (
-            <span className="site-cname-cell">
-              <span className="site-cname-value" title={value}>{value}</span>
+        render: (value: string, item) => {
+          const transition = item.cname_state === 'pending' || item.cname_state === 'failed'
+          const target = transition && item.cname_domain
+            ? tCname(item.cname_state === 'pending' ? 'transition.pendingDomain' : 'transition.failedDomain', { domain: item.cname_domain }) : null
+          if (!value && !transition) return t('values.placeholder')
+          return <div>
+            {value ? <span className="site-cname-cell">
+              <span className="site-cname-value" title={value}>
+                {transition ? <span>{tCname('transition.current')} </span> : null}{value}
+              </span>
               <Tooltip title={t('actions.copyCname')}>
                 <button
                   type="button"
@@ -2546,9 +2538,20 @@ function SiteListPageSession({
                   <Copy size={13} aria-hidden="true" />
                 </button>
               </Tooltip>
-            </span>
-          ) : t('values.placeholder')
-        ),
+            </span> : null}
+            {item.cname_state === 'failed' ? <span className="site-cname-cell site-cname-failed" data-testid="site-cname-failed">
+              <CnameFailureActions
+                code={item.cname_failure_code}
+                reason={cnameFailureText(item.cname_failure_code, item.cname_domain, tCname, i18nInstance.exists, role === 'admin')}
+                admin={role === 'admin'} siteID={item.id} taskID={item.cname_task_id}
+                onRegenerate={canRegenerateCname ? () => openSiteRegenerate(item) : undefined}
+                regenerateDisabled={batchLocked}
+              />
+            </span> : item.cname_state === 'pending' ? <CnamePending code={item.cname_pending_code} taskID={item.cname_task_id} admin={role === 'admin'}
+              onRegenerate={canRegenerateCname ? () => openSiteRegenerate(item) : undefined} regenerateDisabled={batchLocked} /> : null}
+            {target ? <div style={{ overflowWrap: 'anywhere' }}>{target}</div> : null}
+          </div>
+        },
       },
       {
         title: t('columns.https'),

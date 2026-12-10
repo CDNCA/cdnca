@@ -8,9 +8,24 @@ import CnameFailureActions from './CnameFailureActions'
 
 function TicketProbe() { return <div>工单页 {useLocation().search}</div> }
 
+function TaskProbe() { const location = useLocation(); return <div>{location.pathname + location.search}</div> }
+
 const reason = '尚未配置 DNS 服务商（节点管理 → DNS配置）'
 
 describe('CnameFailureActions (ui-feedback-modal)', () => {
+  it.each([true, false])('links the failed task using the correct role route (admin=%s)', async (admin) => {
+    const taskID = '11111111-1111-4111-8111-111111111111'
+    const path = admin ? '/sys/task' : '/task'
+    const user = userEvent.setup()
+    renderWithProviders(<Routes>
+      <Route path="/site/list" element={<CnameFailureActions code="dns_reconcile_failed" reason="解析同步失败" admin={admin} taskID={taskID} />} />
+      <Route path={path} element={<TaskProbe />} />
+    </Routes>, ['/site/list'])
+    await user.click(screen.getByRole('button', { name: 'CNAME 生成失败' }))
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '去任务中心' }))
+    expect(await screen.findByText(`${path}?task_id=${taskID}`)).toBeInTheDocument()
+  })
+
   it('shows a 生成失败 mark in place; the dialog holds the reason, 去 DNS 配置, 重新生成 and 知道了', async () => {
     const onRegenerate = vi.fn()
     const user = userEvent.setup({ delay: null })

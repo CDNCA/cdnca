@@ -269,6 +269,26 @@ beforeEach(() => {
 })
 
 describe('SiteListPage', () => {
+  it.each(['pending', 'failed'] as const)('keeps the current address, target domain and task status together (%s)', async (state) => {
+    setSiteSession({ permissions: ['sites.read', 'sites.manage', 'dns.manage'] })
+    const transition: SiteListItem = { ...site, cname: 'old.current.example.com', cname_state: state,
+      cname_domain: 'next.example.com', cname_pending_code: 'cname_stalled', cname_failure_code: 'dns_reconcile_failed',
+      cname_task_id: '11111111-1111-4111-8111-111111111111', cname_current_revision: 30, cname_lkg_revision: 14 }
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(response([transition]))
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+    renderWithProviders(<SiteListPage />, ['/site/list'])
+    const row = (await screen.findByText(site.domain)).closest('tr')!
+    expect(within(row).getByText('当前 CNAME')).toBeInTheDocument()
+    expect(within(row).getByText(transition.cname)).toBeInTheDocument()
+    expect(within(row).getByText(`${state === 'pending' ? '正在' : '未能'}生成 next.example.com 下的新 CNAME`)).toBeInTheDocument()
+    await user.click(within(row).getByRole('button', { name: /复制\s*CNAME/ }))
+    expect(copy).toHaveBeenCalledWith(transition.cname)
+    await user.click(state === 'pending' ? within(row).getByTestId('site-cname-stalled') : within(row).getByRole('button', { name: 'CNAME 生成失败' }))
+    const dialog = await findDialog(state === 'pending' ? '生成中（已停滞）' : 'CNAME 生成失败')
+    expect(within(dialog).getByRole('button', { name: '去任务中心' })).toBeInTheDocument()
+  })
+
   // WEB-C01/C05: HTTPS on without a bound certificate is not shown green.
   it('WEB-C01: shows HTTPS without a certificate as needing one, not as a green "on"', async () => {
     setSiteSession()

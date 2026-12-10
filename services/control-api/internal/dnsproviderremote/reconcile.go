@@ -105,10 +105,29 @@ func (adapter *ReconcileAdapter) CurrentRevision(ctx context.Context, request dn
 }
 
 func (adapter *ReconcileAdapter) Mutate(ctx context.Context, mutation dnscheck.ProviderMutation) (dnscheck.ProviderMutationResult, error) {
+	return adapter.mutate(ctx, mutation, false)
+}
+
+// RecoverMutation observes an uncertain write without replaying a provider mutation.
+func (adapter *ReconcileAdapter) RecoverMutation(ctx context.Context, mutation dnscheck.ProviderMutation) (dnscheck.ProviderMutationResult, error) {
+	return adapter.mutate(ctx, mutation, true)
+}
+
+func (adapter *ReconcileAdapter) mutate(ctx context.Context, mutation dnscheck.ProviderMutation, lookupOnly bool) (dnscheck.ProviderMutationResult, error) {
 	if adapter == nil || adapter.authority == nil || adapter.remote == nil || !validReconcileMutation(ctx, mutation) {
 		return dnscheck.ProviderMutationResult{}, failure(CodeInvalidInput, false)
 	}
-	claim, err := adapter.authority.AcquireMutationClaim(ctx, mutation)
+	acquire := adapter.authority.AcquireMutationClaim
+	if lookupOnly {
+		authority, ok := adapter.authority.(interface {
+			AcquireRecoveryClaim(context.Context, dnscheck.ProviderMutation) (MutationClaim, error)
+		})
+		if !ok {
+			return dnscheck.ProviderMutationResult{}, failure(CodeInvalidInput, false)
+		}
+		acquire = authority.AcquireRecoveryClaim
+	}
+	claim, err := acquire(ctx, mutation)
 	if err != nil {
 		return dnscheck.ProviderMutationResult{}, err
 	}
@@ -124,8 +143,16 @@ func (adapter *ReconcileAdapter) Mutate(ctx context.Context, mutation dnscheck.P
 		}, nil
 	case MutationConflict:
 		return dnscheck.ProviderMutationResult{}, dnscheck.ErrProviderRevisionConflict
+	case MutationNotApplied:
+		if lookupOnly {
+			return dnscheck.ProviderMutationResult{}, providerRecoveryPending(providerRequestID)
+		}
+		return dnscheck.ProviderMutationResult{}, dnscheck.ErrProviderRevisionConflict
 	case MutationClaimed, MutationUncertain:
 	default:
+		return dnscheck.ProviderMutationResult{}, dnscheck.ErrProviderRevisionConflict
+	}
+	if lookupOnly && claim.State != MutationUncertain {
 		return dnscheck.ProviderMutationResult{}, dnscheck.ErrProviderRevisionConflict
 	}
 	if claim.Revision != mutation.ExpectedRevision && claim.Revision != mutation.ExpectedRevision+1 {

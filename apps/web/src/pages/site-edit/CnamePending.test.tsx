@@ -9,6 +9,16 @@ import CnamePending from './CnamePending'
 function TaskProbe() { return <div>任务中心 {useLocation().search}</div> }
 
 describe('CnamePending', () => {
+  it('opens the pending task even before a stall reason exists', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<Routes>
+      <Route path="/site/list" element={<CnamePending code={null} taskID="11111111-1111-4111-8111-111111111111" admin={false} />} />
+      <Route path="/task" element={<TaskProbe />} />
+    </Routes>, ['/site/list'])
+    await user.click(screen.getByRole('button', { name: '生成中，点击查看进度' }))
+    expect(await screen.findByText('任务中心 ?task_id=11111111-1111-4111-8111-111111111111')).toBeInTheDocument()
+  })
+
   it('a pending CNAME without a stall code stays a plain 生成中 tag', () => {
     renderWithProviders(<CnamePending code={null} admin onRegenerate={vi.fn()} />)
     expect(screen.getByTestId('site-cname-pending')).toHaveTextContent('生成中')

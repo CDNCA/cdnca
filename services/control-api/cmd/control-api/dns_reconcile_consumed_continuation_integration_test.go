@@ -18,9 +18,12 @@ import (
 
 // A real recovery grant is consumed atomically, then its continued attempt
 // fails with a new uncertain claim, as on 126 (2026-12-08 16:38 UTC).
-func seedFailedDNSContinuation(t *testing.T, pool *pgxpool.Pool, status dnscheck.OperationStatus) (dnsRuntimeRecoveryFixture, *dnsReconcileRecoveryTenantSource) {
+func seedFailedDNSContinuation(t *testing.T, pool *pgxpool.Pool, status dnscheck.OperationStatus, setup ...func(dnsRuntimeRecoveryFixture)) (dnsRuntimeRecoveryFixture, *dnsReconcileRecoveryTenantSource) {
 	t.Helper()
 	fixture := seedDNSRuntimeRecovery(t, pool, 1)
+	for _, prepare := range setup {
+		prepare(fixture)
+	}
 	markDNSRuntimeRecoveryDue(t, pool, fixture, "uncertain")
 	if _, err := pool.Exec(t.Context(), `UPDATE dns_reconcile_provider_mutation_claims
 		SET state='not_applied',final_zone_revision=expected_zone_revision,finalized_at=clock_timestamp()

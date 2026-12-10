@@ -13,6 +13,11 @@ const zhCN = {
   queued: '已排队',
   regenerateQueued: '已开始重新生成 {{domain}} 的 CNAME',
   taskID: '任务 ID：{{id}}',
+  transition: {
+    current: '当前 CNAME',
+    pendingDomain: '正在生成 {{domain}} 下的新 CNAME',
+    failedDomain: '未能生成 {{domain}} 下的新 CNAME',
+  },
   errors: {
     cname_not_configured: '站点尚未配置 CNAME。',
     cname_not_failed: '仅 CNAME 生成失败的站点可重新生成。',
@@ -151,6 +156,11 @@ const enUS: typeof zhCN = {
   queued: 'Queued',
   regenerateQueued: 'Regenerating the CNAME of {{domain}}',
   taskID: 'Task ID: {{id}}',
+  transition: {
+    current: 'Current CNAME',
+    pendingDomain: 'Generating a new CNAME under {{domain}}',
+    failedDomain: 'Could not generate a new CNAME under {{domain}}',
+  },
   errors: {
     cname_not_configured: 'The site does not have a CNAME configuration.',
     cname_not_failed: 'Only a failed CNAME can be regenerated.',

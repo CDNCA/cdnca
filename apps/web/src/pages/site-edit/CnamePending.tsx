@@ -27,13 +27,15 @@ export default function CnamePending({ code, taskID, admin, onRegenerate, regene
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const reason = cnamePendingReason(code, t, (key) => i18n.exists(key))
-  if (!reason) return <Tag color="processing" data-testid="site-cname-pending">{t('cell.pending')}</Tag>
+  const taskPath = taskID ? `${admin ? '/sys/task' : '/task'}?task_id=${encodeURIComponent(taskID)}` : null
+  if (!reason) {
+    const mark = <Tag color="processing" data-testid="site-cname-pending">{t('cell.pending')}</Tag>
+    return taskPath ? <button type="button" className="site-cname-pending-mark" title={t('pending.hint')}
+      aria-label={t('pending.hint')} onClick={() => navigate(taskPath)}>{mark}</button> : mark
+  }
   const actions: FeedbackAction[] = []
   if (onRegenerate && !regenerateDisabled) actions.push({ label: t('action'), primary: true, onClick: () => { setOpen(false); onRegenerate() } })
-  if (taskID) {
-    const path = `${admin ? '/sys/task' : '/task'}?task_id=${encodeURIComponent(taskID)}`
-    actions.push({ label: t('pending.taskCenter'), onClick: () => navigate(path) })
-  }
+  if (taskPath) actions.push({ label: t('pending.taskCenter'), onClick: () => navigate(taskPath) })
   return (
     <>
       <button type="button" className="site-cname-pending-mark" aria-haspopup="dialog" title={reason}
