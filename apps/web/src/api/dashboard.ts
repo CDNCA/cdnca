@@ -128,7 +128,16 @@ export interface DashboardFilters {
   nodeId?: string
 }
 
+export interface AdminHomeDetails {
+  ranks: NonNullable<DashboardAnalyticsOverview['top_extended']>
+  blocked_ip_count?: string
+  peak_bandwidth_bps?: string
+  blocked_ip_trend?: Array<{ hour: string; blocked_ip_count: string }>
+}
+
 export interface AdminDashboard {
+  analytics_range?: 'today'
+  home_details?: AdminHomeDetails
   dashboard_version: 2
   meta: DashboardMeta
   accounts: DashboardSection<{
@@ -473,14 +482,16 @@ function isRankSnapshot(value: unknown): value is NonNullable<DashboardAnalytics
     (item.scheme === undefined || item.scheme === 'http' || item.scheme === 'https'))
 }
 
-function isAnalyticsOverview(value: unknown): value is DashboardAnalyticsOverview {
-  if (!isRecord(value) || !hasExactKeys(value, ['summary', 'trend', 'top'], ['blocked_ip_count', 'blocked_ip_trend_available', 'peak_bandwidth_bps', 'top_extended', 'settling_minutes']) ||
+function isAnalyticsOverview(value: unknown, home = false): value is DashboardAnalyticsOverview {
+  if (!isRecord(value) || !hasExactKeys(value, ['summary', 'trend', 'top'], home ? ['settling_minutes'] : ['blocked_ip_count', 'blocked_ip_trend_available', 'peak_bandwidth_bps', 'top_extended', 'settling_minutes']) ||
     ('settling_minutes' in value && (!isCount(value.settling_minutes) || value.settling_minutes === 0)) ||
     ('blocked_ip_count' in value && !isUnsignedDecimal(value.blocked_ip_count)) ||
     ('peak_bandwidth_bps' in value && !isUnsignedDecimal(value.peak_bandwidth_bps)) ||
     ('blocked_ip_trend_available' in value && typeof value.blocked_ip_trend_available !== 'boolean') || !isAnalytics(value.summary) ||
-    !Array.isArray(value.trend) || value.trend.length > 744 || !value.trend.every(isTrendPoint) ||
-    !Array.isArray(value.top) || value.top.length !== 3 ||
+    !Array.isArray(value.trend) || value.trend.length > (home ? 25 : 744) || !value.trend.every(isTrendPoint) ||
+    !Array.isArray(value.top)) return false
+  if (home) return value.top.length === 0
+  if (value.top.length !== 3 ||
     !value.top.every((snapshot) => isRankSnapshot(snapshot) && ['domain', 'region', 'carrier'].includes(snapshot.dimension))) return false
   const dimensions = value.top.map((snapshot) => snapshot.dimension)
   if (new Set(dimensions).size !== dimensions.length || !(['domain', 'region', 'carrier'] as const).every((dimension) => dimensions.includes(dimension))) return false
@@ -547,14 +558,38 @@ function isNotices(value: unknown): value is TenantDashboard['notices'] extends 
     isDateTime(item.published_at) && isOptionalDate(item, 'read_at'))
 }
 
-function parseAdmin(value: unknown, range: AdminDashboardRange, timezone: string): AdminDashboard {
+function isHomeDetails(value: unknown, snapshotAt: string): value is AdminHomeDetails {
+  if (!isRecord(value) || !hasExactKeys(value, ['ranks'], ['blocked_ip_count', 'blocked_ip_trend', 'peak_bandwidth_bps']) ||
+    !Array.isArray(value.ranks) || value.ranks.length > 4 ||
+    !value.ranks.every((rank) => isRankSnapshot(rank) && rank.dimension !== 'carrier' && Date.parse(rank.snapshot_at) === Date.parse(snapshotAt)) ||
+    new Set(value.ranks.map((rank) => rank.dimension)).size !== value.ranks.length ||
+    ('blocked_ip_count' in value && !isUnsignedDecimal(value.blocked_ip_count)) ||
+    ('peak_bandwidth_bps' in value && !isUnsignedDecimal(value.peak_bandwidth_bps))) return false
+  const points = value.blocked_ip_trend
+  return points === undefined || (Array.isArray(points) && points.length <= 25 &&
+    points.every((point, i) => isRecord(point) && hasExactKeys(point, ['hour', 'blocked_ip_count']) &&
+      isDateTime(point.hour) && isUnsignedDecimal(point.blocked_ip_count) &&
+      (i === 0 || Date.parse(point.hour) > Date.parse(points[i - 1].hour))))
+}
+
+function parseAdmin(value: unknown, range: AdminDashboardRange, timezone: string, requestedHome = false): AdminDashboard {
   const keys = [
     'dashboard_version', 'meta', 'accounts', 'subscriptions', 'billing', 'resources', 'operations',
     'entitlement', 'node_health', 'analytics_health', 'account_security', 'network', 'analytics',
   ]
-  if (!isRecord(value) || !hasExactKeys(value, keys, ['profile', 'operation_charts']) || value.dashboard_version !== 2 || !isMeta(value.meta, range, timezone)) throw invalidResponse()
+  if (!isRecord(value) || value.dashboard_version !== 2 || !isMeta(value.meta, range, timezone)) throw invalidResponse()
+  const home = requestedHome && value.analytics_range === 'today'
+  if (home) keys.push('analytics_range')
+  const details = value.home_details
+  if (details !== undefined) {
+    if (!home || !isHomeDetails(details, value.meta.snapshot_at)) throw invalidResponse()
+    keys.push('home_details')
+  }
+  if (!hasExactKeys(value, keys, ['profile', 'operation_charts'])) throw invalidResponse()
   return {
     dashboard_version: 2,
+    ...(home ? { analytics_range: 'today' } : {}),
+    ...(details ? { home_details: details } : {}),
     meta: value.meta,
     accounts: parseSection(value.accounts, isAdminAccounts),
     subscriptions: parseSection(value.subscriptions, isAdminSubscriptions),
@@ -568,7 +603,7 @@ function parseAdmin(value: unknown, range: AdminDashboardRange, timezone: string
     analytics_health: parseSection(value.analytics_health, isAnalyticsHealth),
     account_security: parseSection(value.account_security, isAccountSecurity),
     network: parseSection(value.network, isNetwork),
-    analytics: parseSection(value.analytics, isAnalyticsOverview),
+    analytics: parseSection(value.analytics, (v): v is DashboardAnalyticsOverview => isAnalyticsOverview(v, home)),
   }
 }
 
@@ -597,21 +632,19 @@ function parseTenant(value: unknown, range: TenantDashboardRange, timezone: stri
 }
 
 async function request(path: string, accessToken: string, signal?: AbortSignal): Promise<unknown> {
-  let response: Response
+  let response: Response | undefined
   try {
     response = await fetch(`${apiRoot}${path}`, {
       credentials: 'include',
       headers: { Authorization: `Bearer ${accessToken}` },
       signal,
     })
-  } catch {
-    throw networkApiError()
-  }
-  if (!response.ok) throw await responseApiError(response)
-  try {
+    if (!response.ok) throw await responseApiError(response)
     return await response.json()
-  } catch {
-    throw invalidResponse()
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    if (signal?.aborted && error instanceof DOMException && error.name === 'AbortError') throw error
+    throw response ? invalidResponse() : networkApiError()
   }
 }
 
@@ -633,10 +666,18 @@ async function admin(
   range: AdminDashboardRange,
   timezone: string,
   signal?: AbortSignal,
-  filters: DashboardFilters = {},
+  filters: DashboardFilters & { view?: 'home' } = {},
 ): Promise<AdminDashboard> {
-  const raw = await request(`/v1/admin/dashboard?${query(range, timezone, filters)}`, accessToken, signal)
-  return parseAdmin(raw, range, timezone)
+  const path = `/v1/admin/dashboard?${query(range, timezone, filters)}`
+  if (filters.view === 'home') {
+    try {
+      return parseAdmin(await request(`${path}&view=home`, accessToken, signal), range, timezone, true)
+    } catch (error) {
+      // A controller predating the home projection rejects unknown query parameters.
+      if (signal?.aborted || !(error instanceof ApiError) || error.status !== 400 || error.code !== 'dashboard_invalid_request') throw error
+    }
+  }
+  return parseAdmin(await request(path, accessToken, signal), range, timezone)
 }
 
 async function tenant(

@@ -59,7 +59,8 @@ describe('InstallationLockBanner', () => {
     renderWithProviders(<InstallationLockBanner />)
     expect(await screen.findByText('本主控授权已被锁定，后台处于只读状态')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '重新检查' }))
-    expect(await screen.findByText(/重新检查失败（license_unreachable），锁定状态未改变/)).toBeInTheDocument()
+    expect(await screen.findByText('无法连接授权服务，请检查网络后重试 · 请求号 req-1234')).toBeInTheDocument()
+    expect(screen.queryByText(/license_unreachable/)).not.toBeInTheDocument()
     expect(screen.getByText('本主控授权已被锁定，后台处于只读状态')).toBeInTheDocument()
   })
 

@@ -172,14 +172,16 @@ function invalidResponse(): ApiError {
   return new ApiError('API response was invalid', 502, 'invalid_response')
 }
 
-async function request(path: string, accessToken: string): Promise<unknown> {
+async function request(path: string, accessToken: string, signal?: AbortSignal): Promise<unknown> {
   let response: Response
   try {
     response = await fetch(`${apiRoot}${path}`, {
       credentials: 'include',
       headers: { Authorization: `Bearer ${accessToken}` },
+      signal,
     })
-  } catch {
+  } catch (error) {
+    if (signal?.aborted && error === signal.reason) throw error
     throw networkApiError()
   }
   if (!response.ok) throw await responseApiError(response)
@@ -407,8 +409,9 @@ async function summary<A extends AnalyticsAudience>(
   accessToken: string,
   audience: A,
   filters: AnalyticsFilters<NoInfer<A>>,
+  signal?: AbortSignal,
 ): Promise<AnalyticsSummaryResponse> {
-  const raw = await request(`${basePath(audience)}/summary?${queryString(audience, filters, { includeDomain: true, includeListenPort: true })}`, accessToken)
+  const raw = await request(`${basePath(audience)}/summary?${queryString(audience, filters, { includeDomain: true, includeListenPort: true })}`, accessToken, signal)
   return parseSummary(raw)
 }
 
@@ -416,8 +419,9 @@ async function trend<A extends AnalyticsAudience>(
   accessToken: string,
   audience: A,
   filters: AnalyticsFilters<NoInfer<A>>,
+  signal?: AbortSignal,
 ): Promise<AnalyticsTrendResponse> {
-  const raw = await request(`${basePath(audience)}/hourly-trend?${queryString(audience, filters)}`, accessToken)
+  const raw = await request(`${basePath(audience)}/hourly-trend?${queryString(audience, filters)}`, accessToken, signal)
   return parseTrend(raw)
 }
 
@@ -425,8 +429,9 @@ async function blockedIPCount<A extends AnalyticsAudience>(
   accessToken: string,
   audience: A,
   filters: AnalyticsFilters<NoInfer<A>>,
+  signal?: AbortSignal,
 ): Promise<AnalyticsBlockedIPCountResponse> {
-  const raw = await request(`${basePath(audience)}/blocked-ip-count?${queryString(audience, filters)}`, accessToken)
+  const raw = await request(`${basePath(audience)}/blocked-ip-count?${queryString(audience, filters)}`, accessToken, signal)
   return parseBlockedIPCount(raw)
 }
 
@@ -435,8 +440,9 @@ async function peakBandwidth<A extends AnalyticsAudience>(
   accessToken: string,
   audience: A,
   filters: AnalyticsFilters<NoInfer<A>>,
+  signal?: AbortSignal,
 ): Promise<AnalyticsPeakBandwidthResponse> {
-  const raw = await request(`${basePath(audience)}/peak-bandwidth?${queryString(audience, filters)}`, accessToken)
+  const raw = await request(`${basePath(audience)}/peak-bandwidth?${queryString(audience, filters)}`, accessToken, signal)
   return parsePeakBandwidth(raw)
 }
 
@@ -444,8 +450,9 @@ async function blockedIPTrend<A extends AnalyticsAudience>(
   accessToken: string,
   audience: A,
   filters: AnalyticsFilters<NoInfer<A>>,
+  signal?: AbortSignal,
 ): Promise<AnalyticsBlockedIPTrendResponse> {
-  const raw = await request(`${basePath(audience)}/blocked-ip-trend?${queryString(audience, filters)}`, accessToken)
+  const raw = await request(`${basePath(audience)}/blocked-ip-trend?${queryString(audience, filters)}`, accessToken, signal)
   return parseBlockedIPTrend(raw)
 }
 
@@ -465,13 +472,14 @@ async function rank<A extends AnalyticsAudience>(
   filters: AnalyticsFilters<NoInfer<A>>,
   limit: number,
   cursor?: string,
+  signal?: AbortSignal,
 ): Promise<AnalyticsRankResponse> {
   const query = queryString(audience, filters, {
     includeDomain: true,
     includeListenPort: true,
     rank: { limit, cursor },
   })
-  const raw = await request(`${basePath(audience)}/top/${encodeURIComponent(dimension)}?${query}`, accessToken)
+  const raw = await request(`${basePath(audience)}/top/${encodeURIComponent(dimension)}?${query}`, accessToken, signal)
   return parseRank(raw, dimension)
 }
 

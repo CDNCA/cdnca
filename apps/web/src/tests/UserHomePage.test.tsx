@@ -5,6 +5,7 @@ import { focusManager, QueryClient, QueryClientProvider, useQueryClient } from '
 import { useSessionStore } from '../auth/session'
 import i18n, { changeLocale } from '../i18n'
 import { UserHomePage } from '../pages/UserHomePage'
+import { prefetchTenantDashboard } from '../pages/tenantHomeDashboardQuery'
 import { defaultThemeLayout, ThemeRuntimeContext } from '../theme/runtime'
 import { authResponse, principal } from '../test/fixtures'
 import { renderWithProviders } from '../test/render'
@@ -111,6 +112,89 @@ function json(body: unknown, status = 200): Response {
 }
 
 describe('UserHomePage', () => {
+  it.each(['in flight', 'complete'])('shares one %s prefetch with the page and revalidates invalidated reads', async (phase) => {
+    authenticateUser()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const first = deferred<Response>()
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(json(dashboardWithFacts('today', '新套餐', '新公告', 500)))
+    const mount = () => renderWithProviders(<QueryClientProvider client={client}><UserHomePage /></QueryClientProvider>, ['/home'])
+    prefetchTenantDashboard(client)
+    prefetchTenantDashboard(client)
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    if (phase === 'complete') {
+      first.resolve(json(tenantDashboard()))
+      await waitFor(() => expect(client.isFetching()).toBe(0))
+    }
+    const page = mount()
+    if (phase === 'in flight') first.resolve(json(tenantDashboard()))
+    expect(await screen.findByText('维护通知')).toBeInTheDocument()
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    page.unmount()
+    await client.invalidateQueries({ queryKey: ['dashboard', 'tenant'] })
+    const next = mount()
+    expect(await screen.findByText('新公告')).toBeInTheDocument()
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    next.unmount()
+    client.clear()
+  })
+
+  it('revalidates a recently prefetched calendar range across Shanghai midnight', async () => {
+    authenticateUser()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-15T15:59:59Z'))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(json(tenantDashboard()))
+      .mockResolvedValueOnce(json(dashboardWithFacts('today', '新套餐', '新公告', 500)))
+    prefetchTenantDashboard(client)
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    now.mockReturnValue(Date.parse('2026-12-15T16:00:01Z'))
+    const page = renderWithProviders(<QueryClientProvider client={client}><UserHomePage /></QueryClientProvider>, ['/home'])
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    expect(await screen.findByText('新公告')).toBeInTheDocument()
+    page.unmount()
+    client.clear()
+  })
+
+  it.each(['permission', 'session'])('discards an unobserved prefetch after a %s change', async (kind) => {
+    authenticateUser()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const pending = deferred<Response>()
+    vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(pending.promise)
+    prefetchTenantDashboard(client)
+    if (kind === 'session') authenticateUser({ tenant_id: '018f0000-0000-7000-8000-000000000123' })
+    else useSessionStore.getState().updatePrincipal({ permissions: [] })
+    pending.resolve(json(tenantDashboard()))
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    const [query] = client.getQueryCache().getAll()
+    expect(query.state.status).toBe('error')
+    expect(query.state.data).toBeUndefined()
+    expect(query.queryKey).not.toContain(accessToken)
+    client.clear()
+  })
+
+  it.each([403, 504])('does not repeat a prefetched HTTP %i on mount', async (status) => {
+    authenticateUser()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(json({ error: { code: status === 403 ? 'dashboard_scope_forbidden' : 'dashboard_query_timeout' } }, status))
+      .mockResolvedValueOnce(json(tenantDashboard()))
+    prefetchTenantDashboard(client)
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    const page = renderWithProviders(<QueryClientProvider client={client}><UserHomePage /></QueryClientProvider>, ['/home'])
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    if (status === 504) {
+      await userEvent.setup().click(screen.getByRole('button', { name: '重试' }))
+      expect(await screen.findByText('维护通知')).toBeInTheDocument()
+      expect(fetchSpy).toHaveBeenCalledTimes(2)
+    } else {
+      expect(document.querySelector('.identity-forbidden')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+    }
+    page.unmount()
+    client.clear()
+  })
+
   it('renders the six community modules with authoritative tenant facts', async () => {
     authenticateUser()
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(tenantDashboard()))
@@ -522,7 +606,7 @@ describe('UserHomePage', () => {
       error: { code: 'dashboard_query_timeout', message: 'private database query', request_id: 'dashboard-safe-3' },
     }, 504))
     renderWithProviders(<UserHomePage />, ['/home'])
-    expect(await screen.findByText('服务数据查询超时，请稍后重试')).toBeInTheDocument()
+    expect(await screen.findByText('服务数据查询超时')).toBeInTheDocument()
     expect(screen.queryByText(/private database/i)).not.toBeInTheDocument()
     expect(screen.getByLabelText('账户概览')).toBeInTheDocument()
     await userEvent.setup().click(screen.getByRole('button', { name: '重试' }))
@@ -562,13 +646,19 @@ describe('UserHomePage', () => {
     },
   )
 
-  it('uses the existing localized 403 surface for a server denial without leaking its raw message', async () => {
+  it.each([
+    ['zh-CN', '无权查看服务概览', '请联系管理员检查当前账号的查看权限'],
+    ['zh-TW', '無權查看服務概覽', '請聯繫管理員檢查當前賬號的查看權限'],
+    ['en-US', 'You cannot view the service overview', 'Ask your administrator to check your account permissions.'],
+  ] as const)('explains how to resolve a server denial in %s without leaking its raw message', async (locale, title, action) => {
+    await changeLocale(locale)
     authenticateUser()
     const deniedFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({
       error: { code: 'dashboard_scope_forbidden', message: 'private scope', request_id: 'dashboard-safe-4' },
     }, 403))
     renderWithProviders(<UserHomePage />, ['/home'])
-    expect(await screen.findByText('无权查看服务概览')).toBeInTheDocument()
+    expect(await screen.findByText(title)).toBeInTheDocument()
+    expect(screen.getByText(action)).toBeInTheDocument()
     expect(screen.queryByText('账户概览')).not.toBeInTheDocument()
     expect(screen.queryByText('企业套餐')).not.toBeInTheDocument()
     expect(screen.queryByText(/private scope/i)).not.toBeInTheDocument()
@@ -596,6 +686,7 @@ describe('UserHomePage', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch')
     renderWithProviders(<UserHomePage />, ['/home'])
     expect(screen.getByText('无权查看服务概览')).toBeInTheDocument()
+    expect(screen.getByText('请联系管理员检查当前账号的查看权限')).toBeInTheDocument()
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
@@ -944,7 +1035,7 @@ describe('UserHomePage', () => {
       expect(await screen.findByText('today.example.com')).toBeInTheDocument()
 
       await user.click(rangeRadio('昨日'))
-      expect(await screen.findByText('服务数据存储暂不可用，请稍后重试')).toBeInTheDocument()
+      expect(await screen.findByText('服务数据存储暂不可用')).toBeInTheDocument()
       expect(screen.queryByText('today.example.com')).not.toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: '重试' }))
       expect(await screen.findByText('yesterday.example.com')).toBeInTheDocument()

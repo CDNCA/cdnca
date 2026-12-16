@@ -29,13 +29,20 @@ paths:
         Requires a live platform session and platform.admin. The calendar
         window is constructed in timezone, converted to a left-closed,
         right-open UTC window, and must remain hour aligned and no longer than
-        31 local calendar days (745 elapsed hours across a fall-back). Every
-        query parameter is required, single-valued, and strict;
-        unknown parameters and tenant_id are rejected.
+        31 local calendar days (745 elapsed hours across a fall-back).
+        Range and timezone are required. All parameters are single-valued.
+        Unknown parameters and tenant_id are rejected. With view=home, the
+        operating window and meta remain unchanged and analytics_range is
+        always today, even when the analytics dependency is unavailable.
+        Only this view may include home_details. Its metrics use the same
+        business day, and its rankings cover the 30 minutes ending at the
+        server snapshot rounded down to a minute. Omitted dimensions or
+        metrics can be read independently. An empty list is a successful read.
       security: [{bearerAuth: []}]
       x-required-permissions: [platform.admin]
       parameters:
         - $ref: '#/components/parameters/AdminRange'
+        - $ref: '#/components/parameters/AdminView'
         - $ref: '#/components/parameters/Timezone'
         - $ref: '#/components/parameters/SiteID'
         - $ref: '#/components/parameters/NodeID'
@@ -107,6 +114,17 @@ components:
       schema:
         type: string
         enum: [seven_days, thirty_days, previous_month]
+    AdminView:
+      name: view
+      in: query
+      required: false
+      description: >-
+        Omit for full analytics covering range. The platform-only home view
+        reads summary and hourly trend for the entire local calendar day
+        containing meta.generated_at, using the same meta.snapshot_at cutoff
+        and site/node filters. It returns an empty top array and omits
+        top_extended, peak_bandwidth_bps and blocked_ip_count.
+      schema: {type: string, enum: [home]}
     TenantRange:
       name: range
       in: query
@@ -221,12 +239,53 @@ components:
         resources: {$ref: '#/components/schemas/AdminResourceSection'}
         operations: {$ref: '#/components/schemas/OperationSection'}
         operation_charts: {$ref: '#/components/schemas/OperationChartsSection'}
+        profile: {$ref: '#/components/schemas/ProfileSection'}
         entitlement: {$ref: '#/components/schemas/EntitlementSection'}
         node_health: {$ref: '#/components/schemas/NodeHealthSection'}
         analytics_health: {$ref: '#/components/schemas/AnalyticsHealthSection'}
         account_security: {$ref: '#/components/schemas/AccountSecuritySection'}
         network: {$ref: '#/components/schemas/NetworkSection'}
-        analytics: {$ref: '#/components/schemas/AnalyticsSection'}
+        analytics_range:
+          type: string
+          const: today
+          description: Present exactly when view=home, including degraded responses.
+        home_details: {$ref: '#/components/schemas/AdminHomeDetails'}
+        analytics: {type: object}
+      if: {required: [analytics_range]}
+      then:
+        properties:
+          analytics: {$ref: '#/components/schemas/AdminHomeAnalyticsSection'}
+      else:
+        not: {required: [home_details]}
+        properties:
+          analytics: {$ref: '#/components/schemas/AnalyticsSection'}
+    AdminHomeDetails:
+      type: object
+      additionalProperties: false
+      required: [ranks]
+      properties:
+        ranks:
+          type: array
+          maxItems: 4
+          description: At most one result per dimension, each with snapshot_at equal to meta.snapshot_at.
+          items:
+            allOf:
+              - $ref: '#/components/schemas/AnalyticsExtendedRankSnapshot'
+              - properties:
+                  dimension: {enum: [domain, url, ip, region]}
+        blocked_ip_count: {$ref: '#/components/schemas/UnsignedIntegerString'}
+        peak_bandwidth_bps: {$ref: '#/components/schemas/UnsignedIntegerString'}
+        blocked_ip_trend:
+          type: array
+          maxItems: 25
+          description: Unique hourly buckets in increasing order.
+          items:
+            type: object
+            additionalProperties: false
+            required: [hour, blocked_ip_count]
+            properties:
+              hour: {type: string, format: date-time}
+              blocked_ip_count: {$ref: '#/components/schemas/UnsignedIntegerString'}
     TenantDashboard:
       type: object
       additionalProperties: false
@@ -634,6 +693,8 @@ components:
           minItems: 5
           maxItems: 5
           items: {$ref: '#/components/schemas/AnalyticsExtendedRankSnapshot'}
+        peak_bandwidth_bps: {$ref: '#/components/schemas/UnsignedIntegerString'}
+        blocked_ip_count: {$ref: '#/components/schemas/UnsignedIntegerString'}
         settling_minutes:
           type: integer
           minimum: 1
@@ -863,6 +924,27 @@ components:
             - type: object
               required: [value]
               properties: {value: {$ref: '#/components/schemas/NetworkStats'}}
+          unevaluatedProperties: false
+        - $ref: '#/components/schemas/UnavailableSection'
+    AdminHomeAnalyticsSection:
+      oneOf:
+        - allOf:
+            - $ref: '#/components/schemas/AvailableFlag'
+            - type: object
+              required: [value]
+              properties:
+                value:
+                  type: object
+                  additionalProperties: false
+                  required: [summary, trend, top]
+                  properties:
+                    summary: {$ref: '#/components/schemas/AnalyticsSummary'}
+                    trend:
+                      type: array
+                      maxItems: 25
+                      items: {$ref: '#/components/schemas/AnalyticsTrendPoint'}
+                    top: {type: array, maxItems: 0, items: false}
+                    settling_minutes: {type: integer, minimum: 1}
           unevaluatedProperties: false
         - $ref: '#/components/schemas/UnavailableSection'
     AnalyticsSection:

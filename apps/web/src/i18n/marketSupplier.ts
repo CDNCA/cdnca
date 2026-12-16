@@ -118,7 +118,8 @@ const zhCN = {
       default: '影响：已发布的网站与四层转发继续服务；新增网站、扩容与升级暂停。',
     },
     reason: '原因：{{text}}', until: '预计 {{time}} 自动解除', permanent: '未设解除时间', readonly: '可以登录、查看数据、修改自己的密码与两步验证，其他修改暂不可用。',
-    check: '重新检查', checking: '检查中', unlocked: '授权已恢复', stillLocked: '仍处于锁定状态', checkFailed: '重新检查失败（{{code}}），锁定状态未改变，请稍后再试', requestId: '请求号 {{id}}',
+    check: '重新检查', checking: '检查中', unlocked: '授权已恢复', stillLocked: '仍处于锁定状态',
+    checkFailed: '无法确认最新授权状态，请稍后重试', unreachable: '无法连接授权服务，请检查网络后重试', requestId: '请求号 {{id}}',
     // narrow screens fold the description of the pinned banner.
     details: '详情', hideDetails: '收起', expandDetails: '展开锁定详情', collapseDetails: '收起锁定详情',
     actions: {
@@ -257,7 +258,8 @@ const enUS: typeof zhCN = {
       default: 'Impact: published sites and layer 4 forwards keep serving; new sites, scaling and upgrades are paused.',
     },
     reason: 'Reason: {{text}}', until: 'Lifts automatically at {{time}}', permanent: 'No lift time set', readonly: 'You can sign in, view data and change your own password and two-step verification; other changes are unavailable.',
-    check: 'Check again', checking: 'Checking', unlocked: 'License restored', stillLocked: 'Still locked', checkFailed: 'Check failed ({{code}}); the lock is unchanged, try again later', requestId: 'request {{id}}',
+    check: 'Check again', checking: 'Checking', unlocked: 'License restored', stillLocked: 'Still locked',
+    checkFailed: 'Unable to confirm the latest license status. Try again later.', unreachable: 'Unable to reach the license service. Check your connection and try again.', requestId: 'request {{id}}',
     details: 'Details', hideDetails: 'Hide', expandDetails: 'Details of the lock', collapseDetails: 'Hide the lock details',
     actions: {
       installation_banned: 'What to do: the license provider (operator) lifts the ban; contact them about the reason. It lifts at its end time, or select "Check again" after it is lifted to recover now.',

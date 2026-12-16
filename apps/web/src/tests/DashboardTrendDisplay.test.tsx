@@ -7,9 +7,9 @@ import type { DashboardAnalyticsOverview } from '../api/dashboard'
 import i18n from '../i18n'
 import { renderWithProviders } from '../test/render'
 
-const renderer = vi.hoisted(() => ({ setOption: vi.fn() }))
+const renderer = vi.hoisted(() => ({ setOption: vi.fn(), resize: vi.fn() }))
 vi.mock('../components/echartsRuntime', () => ({
-  init: () => ({ setOption: renderer.setOption, resize: vi.fn(), dispose: vi.fn() }),
+  init: () => ({ ...renderer, getWidth: () => 480, getHeight: () => 252, dispose: vi.fn() }),
 }))
 
 const summary: DashboardAnalyticsOverview['summary'] = {
@@ -27,6 +27,34 @@ async function trendOption(locale = 'zh-CN', hour = '2026-09-25T05:00:00Z') {
 }
 
 describe('dashboard trend display', () => {
+  it('shows a lone sample immediately', async () => {
+    const option = await trendOption()
+    expect(option.animation).toBe(false)
+    expect(option.series[0].data).toEqual([summary.average_bandwidth_bps])
+  })
+
+  it('keeps a missing tooltip value distinct from zero', async () => {
+    const option = await trendOption()
+    expect(option.tooltip.valueFormatter(null)).toBe(i18n.t('dashboardOverview:values.placeholder'))
+    expect(option.tooltip.valueFormatter(0)).not.toBe(option.tooltip.valueFormatter(null))
+  })
+
+  it.each([2, 24])('shows all %i trend rings at full size in the first frame', async (count) => {
+    renderer.setOption.mockClear()
+    const trend = Array.from({ length: count }, (_, index) => ({
+      ...summary, hour: `2026-09-25T${String(index).padStart(2, '0')}:00:00Z`, average_bandwidth_bps: index,
+    }))
+    renderWithProviders(<DashboardAnalyticsView mode="trend" locale="zh-CN" analytics={{ summary, trend, top: [] }} />)
+    await waitFor(() => expect(renderer.setOption).toHaveBeenCalled())
+    const option = renderer.setOption.mock.calls.at(-1)![0]
+    expect(option.animation).toBe(false)
+    expect(option.series[0]).toMatchObject({
+      showSymbol: true, showAllSymbol: true, symbol: 'emptyCircle', symbolSize: 6,
+      data: trend.map(point => point.average_bandwidth_bps),
+    })
+    expect(option.tooltip.trigger).toBe('axis')
+  })
+
   it('updates the existing chart after light-dark-light changes', async () => {
     await trendOption()
     act(() => document.body.classList.add('i-theme-dark'))
@@ -57,6 +85,28 @@ describe('dashboard trend display', () => {
     const fire = () => act(() => { for (const callback of callbacks) callback([], {} as ResizeObserver) })
     return { observed, fire }
   }
+
+  it('skips the initial equal-size notification but resizes for sidebar and height changes', async () => {
+    const originalObserver = window.ResizeObserver
+    const { observed, fire } = observeRankTabs()
+    try {
+      renderer.resize.mockClear()
+      await trendOption()
+      const plot = observed.find(element => element.classList.contains('analytics-trend-chart'))!
+      const notify = (width: number, height: number) => {
+        Object.defineProperty(plot, 'clientWidth', { value: width, configurable: true })
+        Object.defineProperty(plot, 'clientHeight', { value: height, configurable: true })
+        fire()
+      }
+      notify(480, 252)
+      expect(renderer.resize).not.toHaveBeenCalled()
+      notify(620, 252)
+      notify(480, 280)
+      expect(renderer.resize).toHaveBeenCalledTimes(2)
+    } finally {
+      window.ResizeObserver = originalObserver
+    }
+  })
 
   function sizeRankTabs(container: HTMLElement, barWidth: number, tabsWidth: number) {
     const bar = container.querySelector<HTMLElement>('.dashboard-rank-tabbar')!
@@ -182,7 +232,7 @@ describe('dashboard trend display', () => {
     const chart = echarts.init(null, undefined, { renderer: 'svg', ssr: true, width: 600, height: 300 })
     try {
       const option = await trendOption()
-      chart.setOption({ ...option, animation: false } as EChartsOption)
+      chart.setOption(option as EChartsOption)
       const svg = new DOMParser().parseFromString(chart.renderToSVGString(), 'image/svg+xml')
       const ring = svg.querySelector('path[ecmeta_data_index="0"]')
       expect(ring).not.toBeNull()
@@ -190,7 +240,7 @@ describe('dashboard trend display', () => {
     } finally {
       chart.dispose()
       canvasContext.mockRestore()
-      document.body.classList.remove('i-theme-dark')
+      await act(async () => { document.body.classList.remove('i-theme-dark') })
     }
   })
 })

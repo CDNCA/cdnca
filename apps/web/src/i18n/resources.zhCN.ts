@@ -1586,9 +1586,9 @@ export const zhCN = {
     },
     states: { pageLoading: '服务概览加载中', loading: '服务数据加载中' },
     errors: {
-      permission_denied: '当前账号无权查看用户服务概览', network_error: '无法连接服务，请稍后重试',
-      request_failed: '服务数据加载失败，请稍后重试', invalid_response: '服务响应无效，请稍后重试',
-      dashboard_storage_unavailable: '服务数据存储暂不可用，请稍后重试', dashboard_query_timeout: '服务数据查询超时，请稍后重试',
+      permission_denied: '请联系管理员检查当前账号的查看权限', network_error: '无法连接服务',
+      request_failed: '服务数据加载失败', invalid_response: '服务响应无效',
+      dashboard_storage_unavailable: '服务数据存储暂不可用', dashboard_query_timeout: '服务数据查询超时',
       dashboard_request_cancelled: '服务数据请求已取消，请重新选择时间范围',
       unknownCode: '服务数据加载失败（{{code}}），请稍后重试', forbiddenTitle: '无权查看服务概览',
     },

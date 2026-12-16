@@ -174,14 +174,11 @@ You need two x86_64 Linux servers (Ubuntu 24.04 official; Ubuntu 22.04, Debian 1
 
 ### Step 1: Install the control plane
 
-On the control plane server, download `install-control.sh` from the Community Edition release server and run it (the same files, with SHA256 sums and the release public key, are on [GitHub Releases](https://github.com/CDNCA/cdnca/releases/latest); for local package files, see the [installation guide](docs/installation-guide.md)):
+Download and run the Community Edition installer on the control plane server. The [latest GitHub release](https://github.com/CDNCA/cdnca/releases/latest) includes the full packages, Docker images, SHA-256 checksums and release public key. For local files and upgrades, see the [installation guide](docs/installation-guide.md).
 
 ```bash
-curl -fsSLO https://www.cdnca.com/downloads/ce/install-control.sh
-```
-
-```bash
-bash install-control.sh --release-server https://www.cdnca.com/downloads/ce --lang en
+curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downloads/ce/install-control.sh &&
+  bash install-control.sh --release-server https://www.cdnca.com/downloads/ce --lang en
 ```
 
 The installer runs 12 steps and asks for the console's public domain or IP, the HTTPS port (default 443), a certificate contact email, and the first administrator's username and password (not echoed). At the end it prints an installation summary (also saved to `/root/cdnca-install-summary.txt`, root only) with the console URL and the ports to open: **443 and the two node channel (Gateway) ports.** `install-control.sh check` re-verifies the installation at any time.

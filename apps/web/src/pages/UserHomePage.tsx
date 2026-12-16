@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Result } from 'antd'
 import type { TFunction } from 'i18next'
@@ -9,12 +9,10 @@ import { Link, useNavigate } from 'react-router-dom'
 
 import { ApiError, type Principal } from '../api/auth'
 import {
-  dashboardApi,
   formatDashboardBytes,
   formatDashboardInteger,
   formatDashboardLoginSource,
   type DashboardAnalyticsOverview,
-  type DashboardFilters,
   type DashboardSection,
   type DashboardUnavailableReason,
   type TenantDashboard,
@@ -24,44 +22,21 @@ import { useSessionStore } from '../auth/session'
 import { DashboardAnalyticsView } from '../components/DashboardOverview'
 import { DataState } from '../components/DataState'
 import { localizedUnknownApiError } from '../i18n/apiError'
-import { businessTimeZone, formatBandwidth, formatDateTime, formatNumber } from '../i18n/formatters'
+import { formatBandwidth, formatDateTime, formatNumber } from '../i18n/formatters'
 import { peakHourlyBandwidth } from './adminHomeMetrics'
+import {
+  currentTenantDashboardAccess,
+  defaultTenantRange,
+  tenantDashboardOwner,
+  tenantDashboardQuery,
+  type TenantDashboardOwner,
+} from './tenantHomeDashboardQuery'
 import type { UserHomeBlock } from '../api/theme'
 import { useThemeRuntime } from '../theme/runtime'
 import '../styles/userHomeReference.css'
 
-// Mirrors control-api dashboard tenantReadPermissions (the server still checks
-// the billing/package codes; the community edition no longer shows those facts).
-const requiredDashboardPermissions = [
-  'sites.read',
-  'certificates.read',
-  'billing.account.read',
-  'package_subscriptions.read',
-  'traffic_packages.read',
-  'announcements.read',
-  'jobs.read',
-] as const
-
-type TenantDashboardOwner = readonly ['tenant', string, string, string, number]
-const staleTenantDashboardRead = new Error('stale tenant dashboard read')
-
-function tenantDashboardOwner(principal: Principal, sessionEpoch: number): TenantDashboardOwner | null {
-  if (
-    principal.scope_kind !== 'tenant' ||
-    !principal.scope_id ||
-    !principal.tenant_id ||
-    !principal.user_id ||
-    !sessionEpoch
-  ) return null
-  return ['tenant', principal.scope_id, principal.tenant_id, principal.user_id, sessionEpoch]
-}
-
-function currentTenantDashboardAccess(ownerKey: string): string | null {
-  const { accessToken, principal, sessionEpoch } = useSessionStore.getState()
-  if (!accessToken || !principal ||
-    !requiredDashboardPermissions.every((permission) => principal.permissions.includes(permission))) return null
-  const owner = tenantDashboardOwner(principal, sessionEpoch)
-  return owner && JSON.stringify(owner) === ownerKey ? accessToken : null
+function dashboardForbidden(t: TFunction<'userHome'>) {
+  return <Result className="identity-page identity-forbidden" status="403" title={t('errors.forbiddenTitle')} subTitle={t('errors.permission_denied')} />
 }
 
 function errorMessage(error: unknown, t: TFunction<'userHome'>): string {
@@ -243,9 +218,7 @@ export function UserHomePage() {
   }
 
   const owner = tenantDashboardOwner(principal, sessionEpoch)
-  if (!owner || !requiredDashboardPermissions.every((permission) => principal.permissions.includes(permission))) {
-    return <Result className="identity-page identity-forbidden" status="403" title={t('errors.forbiddenTitle')} subTitle={t('errors.permission_denied')} />
-  }
+  if (!owner) return dashboardForbidden(t)
 
   const ownerKey = JSON.stringify(owner)
   return <UserHomePageContent key={ownerKey} owner={owner} ownerKey={ownerKey} principal={principal} />
@@ -258,38 +231,15 @@ function UserHomePageContent({ owner, ownerKey, principal }: {
 }) {
   const { t, i18n } = useTranslation('userHome')
   const locale = i18n.resolvedLanguage ?? 'zh-CN'
-  const [range, setRange] = useState<TenantDashboardRange>('today')
-  const [filters] = useState<DashboardFilters>({})
+  const [range, setRange] = useState<TenantDashboardRange>(defaultTenantRange)
   const queryClient = useQueryClient()
   const queryOwner = useRef(owner).current
-  const queryPrefix = useMemo(() => ['dashboard', ...queryOwner] as const, [queryOwner])
-  const lineageActiveRef = useRef(true)
-  const currentSessionCanRead = useCallback(() => (
-    lineageActiveRef.current && Boolean(currentTenantDashboardAccess(ownerKey))
-  ), [ownerKey])
-
-  useEffect(() => {
-    lineageActiveRef.current = true
-    return () => {
-      lineageActiveRef.current = false
-      if (!currentTenantDashboardAccess(ownerKey)) queryClient.removeQueries({ queryKey: queryPrefix })
-    }
-  }, [ownerKey, queryClient, queryPrefix])
+  useEffect(() => () => {
+    if (!currentTenantDashboardAccess(ownerKey)) queryClient.removeQueries({ queryKey: ['dashboard', ...queryOwner] })
+  }, [ownerKey, queryClient, queryOwner])
 
   const dashboardQuery = useQuery({
-    queryKey: [...queryPrefix, range, businessTimeZone, filters],
-    queryFn: async ({ signal }) => {
-      const token = currentTenantDashboardAccess(ownerKey)
-      if (!token) throw staleTenantDashboardRead
-      try {
-        const result = await dashboardApi.tenant(token, range, businessTimeZone, signal, filters)
-        if (!currentSessionCanRead()) throw staleTenantDashboardRead
-        return result
-      } catch (error) {
-        if (!currentSessionCanRead()) throw staleTenantDashboardRead
-        throw error
-      }
-    },
+    ...tenantDashboardQuery(queryOwner, range),
     placeholderData: (previousData) => previousData,
     // A range switch reads at once; the open page re-reads every minute while
     // it is in the foreground (TanStack pauses the interval when hidden).
@@ -303,9 +253,7 @@ function UserHomePageContent({ owner, ownerKey, principal }: {
   // PA-17 layout slot user_home_blocks: which preset blocks show, in order.
   const blocks = useThemeRuntime().layout.user_home_blocks
   const error = dashboardQuery.error
-  if (error instanceof ApiError && error.status === 403) {
-    return <Result className="identity-page identity-forbidden" status="403" title={t('errors.forbiddenTitle')} subTitle={t('errors.permission_denied')} />
-  }
+  if (error instanceof ApiError && error.status === 403) return dashboardForbidden(t)
 
   const data = dashboardQuery.data
   // A new period's first read is running and the cards only hold the previous

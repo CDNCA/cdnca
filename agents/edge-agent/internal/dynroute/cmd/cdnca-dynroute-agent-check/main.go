@@ -468,7 +468,7 @@ func main() {
 	}
 	config := dynroute.Config{StateRoot: filepath.Join(*state, "node"), SharedRoot: filepath.Join(*state, "shared"), ObjectsRoot: objectsRoot, LuaRoot: *luaRoot,
 		OpenResty: *binary, WorkerGID: workerGID(), CacheMaxBytes: 512 << 20, Workers: *workers, Certificates: store, OCSP: fetcher,
-		HealthTimeout: 20 * time.Second, AutoDefense: true,
+		HealthTimeout: 20 * time.Second, AutoDefense: *suite != "node-locations", // CE has no auto defense Lua module.
 		// Telemetry on, as install-node.sh writes it (tele-reliab): node-level
 		// logs and the security aggregate flush directory run/secagg (B9).
 		Telemetry: true}
@@ -499,7 +499,9 @@ func main() {
 	h := &harness{ctx: ctx, config: config, runtime: runtime, input: dynroute.Input{CRSText: crs, Profiles: profiles,
 		ScopeVersions: map[string]string{scope: "0d130000-0000-4000-8000-0000000000a1"}}}
 	if *suite == "node-locations" {
-		_ = checkNodeLocations(h, config, runtime).Stop(ctx)
+		runtime = checkNodeLocations(h, config, runtime)
+		checkPendingAlias(h, ca, store, roots)
+		_ = runtime.Stop(ctx)
 		fmt.Printf("RESULT failures=%d\n", failures)
 		if failures != 0 {
 			os.Exit(1)

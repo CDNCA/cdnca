@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/errgroup"
 )
 
 var tenantReadPermissions = []string{
@@ -47,17 +48,31 @@ func (store *Store) withHomeMetrics(
 	ctx context.Context,
 	actor analytics.Actor,
 	request analytics.QueryRequest,
+	batch *analytics.DashboardQueries,
 	overview AnalyticsOverview,
 ) AnalyticsOverview {
 	reader, ok := store.analytics.(analyticsHomeMetricsReader)
 	if !ok {
 		return overview
 	}
-	if peak, err := reader.PeakBandwidth(ctx, actor, request); err == nil {
+	var peak analytics.PeakBandwidth
+	var count uint64
+	var peakErr, countErr error
+	var group sync.WaitGroup
+	group.Go(func() {
+		if batch != nil {
+			peak, peakErr = batch.HomePeakBandwidth(ctx)
+		} else {
+			peak, peakErr = reader.PeakBandwidth(ctx, actor, request)
+		}
+	})
+	group.Go(func() { count, countErr = reader.BlockedIPCount(ctx, actor, request) })
+	group.Wait()
+	if peakErr == nil {
 		value := strconv.FormatUint(peak.PeakBandwidthBPS, 10)
 		overview.PeakBandwidthBPS = &value
 	}
-	if count, err := reader.BlockedIPCount(ctx, actor, request); err == nil {
+	if countErr == nil {
 		value := strconv.FormatUint(count, 10)
 		overview.BlockedIPCount = &value
 	}
@@ -119,6 +134,75 @@ func (store *Store) Admin(ctx context.Context, actor Actor, query Query) (AdminR
 		return AdminResponse{}, err
 	}
 
+	var response AdminResponse
+	if query.Home {
+		today, err := calendarQuery("today", query.Timezone, query.SiteID, query.NodeID, query.AsOf)
+		if err != nil {
+			return AdminResponse{}, err
+		}
+		// ClickHouse reads can overlap the facts, but the URL scheme lookup
+		// must wait for exclusive use of the same PostgreSQL transaction.
+		factsDone := make(chan struct{})
+		grace := time.Now().Add(350 * time.Millisecond)
+		store = store.withSnapshotAnalytics(ctx, tx, nil, factsDone, grace)
+		group, readCtx := errgroup.WithContext(ctx)
+		var metrics Section[AnalyticsOverview]
+		var details *HomeDetails
+		// Keep extras running while the main read is still busy. A slow
+		// optional query may delay a fast summary only up to the grace period.
+		detailCtx, cancelDetails := context.WithCancel(readCtx)
+		var timer *time.Timer
+		group.Go(func() error {
+			defer close(factsDone)
+			var err error
+			response, err = readAdminFacts(readCtx, tx, actor, query)
+			return err
+		})
+		group.Go(func() error {
+			var err error
+			metrics, err = store.readHomeAnalytics(readCtx, actor, today)
+			timer = time.AfterFunc(time.Until(grace), cancelDetails)
+			return err
+		})
+		group.Go(func() error {
+			details = store.readHomeDetails(detailCtx, actor, today)
+			return nil
+		})
+		err = group.Wait()
+		timer.Stop()
+		cancelDetails()
+		if err != nil {
+			return AdminResponse{}, err
+		}
+		if metrics.Value != nil {
+			finalization, err := store.finalization.Read(ctx, tx, AudienceAdmin, actor.TenantID)
+			if err != nil {
+				metrics, err = analyticsReadFailure(ctx, err)
+				if err != nil {
+					return AdminResponse{}, err
+				}
+			} else {
+				metrics.Value.SettlingMinutes = finalization.settlingMinutes(today)
+			}
+		}
+		response.AnalyticsRange, response.Analytics, response.HomeDetails = today.Range, metrics, details
+	} else {
+		response, err = readAdminFacts(ctx, tx, actor, query)
+		if err != nil {
+			return AdminResponse{}, err
+		}
+		response.Analytics, err = store.readAnalytics(ctx, tx, actor, AudienceAdmin, query)
+		if err != nil {
+			return AdminResponse{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return AdminResponse{}, storageError(ctx, "commit admin dashboard snapshot", err)
+	}
+	return response, nil
+}
+
+func readAdminFacts(ctx context.Context, tx pgx.Tx, actor Actor, query Query) (AdminResponse, error) {
 	response := AdminResponse{DashboardVersion: Version, Meta: MetaFor(query)}
 	accounts, err := readAdminAccounts(ctx, tx)
 	if err != nil {
@@ -180,13 +264,6 @@ func (store *Store) Admin(ctx context.Context, actor Actor, query Query) (AdminR
 		return AdminResponse{}, storageError(ctx, "read admin network facts", err)
 	}
 	response.Network = Available(network)
-	response.Analytics, err = store.readAnalytics(ctx, tx, actor, AudienceAdmin, query)
-	if err != nil {
-		return AdminResponse{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return AdminResponse{}, storageError(ctx, "commit admin dashboard snapshot", err)
-	}
 	return response, nil
 }
 
@@ -295,24 +372,90 @@ func (store *Store) Tenant(ctx context.Context, actor Actor, query Query) (Tenan
 }
 
 func (store *Store) authorize(ctx context.Context, tx pgx.Tx, actor Actor, permissions []string) error {
-	for _, permission := range permissions {
-		sealed, err := store.authorizer.AuthorizeSession(ctx, tx, actor.RawSession, actor.ScopeID, permission)
-		if err != nil {
-			if errors.Is(err, iamlock.ErrPermissionDenied) {
-				return ErrPermissionDenied
-			}
-			return storageError(ctx, "authorize dashboard session", err)
-		}
-		tenantID, hasTenant := sealed.TenantID()
-		if !sealed.Valid() || sealed.UserID() != actor.UserID ||
-			sealed.AuthenticationScopeID() != actor.ScopeID || sealed.TargetScopeID() != actor.ScopeID ||
-			sealed.CredentialID() != actor.SessionID || sealed.CredentialKind() != "session" ||
-			(actor.ScopeKind == "tenant" && (!hasTenant || tenantID != actor.TenantID)) ||
-			(actor.ScopeKind == "platform" && hasTenant) {
+	sealed, err := store.authorizer.AuthorizeSessionPermissions(ctx, tx, actor.RawSession, actor.ScopeID, permissions)
+	if err != nil {
+		if errors.Is(err, iamlock.ErrPermissionDenied) {
 			return ErrPermissionDenied
 		}
+		return storageError(ctx, "authorize dashboard session", err)
+	}
+	tenantID, hasTenant := sealed.TenantID()
+	if !sealed.Valid() || sealed.UserID() != actor.UserID ||
+		sealed.AuthenticationScopeID() != actor.ScopeID || sealed.TargetScopeID() != actor.ScopeID ||
+		sealed.CredentialID() != actor.SessionID || sealed.CredentialKind() != "session" ||
+		(actor.ScopeKind == "tenant" && (!hasTenant || tenantID != actor.TenantID)) ||
+		(actor.ScopeKind == "platform" && hasTenant) {
+		return ErrPermissionDenied
 	}
 	return nil
+}
+
+func analyticsInput(actor Actor, audience Audience, query Query) (analytics.Actor, analytics.QueryRequest) {
+	reader := analytics.Actor{ScopeKind: actor.ScopeKind}
+	request := analytics.QueryRequest{
+		From: query.From, To: query.To, SiteID: query.SiteID, NodeID: query.NodeID,
+		Timezone: query.Timezone, SnapshotAt: query.AsOf.UTC().Truncate(time.Millisecond),
+	}
+	if audience == AudienceAdmin {
+		reader.Permissions = []string{"platform.admin"}
+		request.Audience = analytics.AudiencePlatform
+	} else {
+		reader.TenantID = actor.TenantID.String()
+		reader.Permissions = []string{analytics.ReadPermission}
+		request.Audience = analytics.AudienceTenant
+	}
+	return reader, request
+}
+
+func (store *Store) readHomeAnalytics(ctx context.Context, actor Actor, today Query) (Section[AnalyticsOverview], error) {
+	if store.analytics == nil {
+		return Unavailable[AnalyticsOverview](ReasonDependencyUnavailable), nil
+	}
+	reader, request := analyticsInput(actor, AudienceAdmin, today)
+	var batch *analytics.DashboardQueries
+	var err error
+	if service, ok := store.analytics.(*analytics.Service); ok {
+		batch, err = service.DashboardQueries(reader, request)
+		if err != nil {
+			return Section[AnalyticsOverview]{}, ErrUnavailable
+		}
+	}
+	var summary analytics.Summary
+	var trend []analytics.TrendPoint
+	if batch != nil {
+		summary, trend, err = batch.HomeMetrics(ctx)
+	} else {
+		summary, err = store.analytics.Summary(ctx, reader, request)
+		if err == nil {
+			trend, err = store.analytics.Trend(ctx, reader, request)
+		}
+	}
+	if section, handled, failure := parallelAnalyticsErrors(ctx, []error{err}); handled {
+		return section, failure
+	}
+	if !analyticsTotalsConsistent(summary, trend) {
+		return Unavailable[AnalyticsOverview](ReasonAuthoritativeFactMissing), nil
+	}
+	return Available(analyticsOverview(summary, trend)), nil
+}
+
+func analyticsOverview(summary analytics.Summary, trend []analytics.TrendPoint) AnalyticsOverview {
+	overview := AnalyticsOverview{
+		Summary: AnalyticsStats(summary),
+		Trend:   make([]AnalyticsTrendPoint, 0, len(trend)),
+		Top:     []AnalyticsRankSnapshot{},
+	}
+	for _, point := range trend {
+		overview.Trend = append(overview.Trend, analyticsTrendPoint(point))
+	}
+	return overview
+}
+
+func (store Store) withSnapshotAnalytics(ctx context.Context, tx pgx.Tx, scopeID *uuid.UUID, factsDone <-chan struct{}, grace time.Time) *Store {
+	if service, ok := store.analytics.(*analytics.Service); ok && tx != nil {
+		store.analytics = service.ForDashboardSnapshot(ctx, tx, scopeID, factsDone, grace)
+	}
+	return &store
 }
 
 func (store *Store) readAnalytics(
@@ -336,19 +479,12 @@ func (store *Store) readAnalytics(
 		return analyticsReadFailure(ctx, err)
 	}
 	settling := finalization.settlingMinutes(query)
-	analyticsActor := analytics.Actor{ScopeKind: actor.ScopeKind}
-	request := analytics.QueryRequest{
-		From: query.From, To: query.To, SiteID: query.SiteID, NodeID: query.NodeID,
-		Timezone: query.Timezone, SnapshotAt: query.AsOf.UTC().Truncate(time.Millisecond),
+	var scopeID *uuid.UUID
+	if audience == AudienceTenant {
+		scopeID = &actor.ScopeID
 	}
-	if audience == AudienceAdmin {
-		analyticsActor.Permissions = []string{"platform.admin"}
-		request.Audience = analytics.AudiencePlatform
-	} else {
-		analyticsActor.TenantID = actor.TenantID.String()
-		analyticsActor.Permissions = []string{analytics.ReadPermission}
-		request.Audience = analytics.AudienceTenant
-	}
+	store = store.withSnapshotAnalytics(ctx, tx, scopeID, nil, time.Time{})
+	analyticsActor, request := analyticsInput(actor, audience, query)
 	rankDimensions := []analytics.RankDimension{
 		analytics.RankByDomain, analytics.RankByURL, analytics.RankByIP, analytics.RankByRegion, analytics.RankByCarrier,
 	}
@@ -366,14 +502,7 @@ func (store *Store) readAnalytics(
 	if !analyticsTotalsConsistent(summary, trend) {
 		return Unavailable[AnalyticsOverview](ReasonAuthoritativeFactMissing), nil
 	}
-	overview := AnalyticsOverview{
-		Summary: AnalyticsStats(summary),
-		Trend:   make([]AnalyticsTrendPoint, 0, len(trend)),
-		Top:     make([]AnalyticsRankSnapshot, 0, 3),
-	}
-	for _, point := range trend {
-		overview.Trend = append(overview.Trend, analyticsTrendPoint(point))
-	}
+	overview := analyticsOverview(summary, trend)
 	rankSnapshots := make([]AnalyticsRankSnapshot, 0, len(rankDimensions))
 	for _, dimension := range rankDimensions {
 		page, rankErr := store.analytics.Rank(ctx, analyticsActor, request, dimension, 10, "")
@@ -405,7 +534,7 @@ func (store *Store) readAnalytics(
 		}
 	}
 	overview.SettlingMinutes = settling
-	return Available(store.withHomeMetrics(ctx, analyticsActor, request, overview)), nil
+	return Available(store.withHomeMetrics(ctx, analyticsActor, request, nil, overview)), nil
 }
 
 func (store *Store) readAnalyticsParallel(
@@ -421,22 +550,48 @@ func (store *Store) readAnalyticsParallel(
 	var trend []analytics.TrendPoint
 	ranks := make([]analytics.RankPage, len(dimensions))
 	readErrors := make([]error, 2+len(dimensions))
+	var batch *analytics.DashboardQueries
+	if service, ok := store.analytics.(*analytics.Service); ok {
+		var err error
+		batch, err = service.DashboardQueries(actor, request)
+		if err != nil {
+			return Section[AnalyticsOverview]{}, ErrUnavailable
+		}
+	}
 	var group sync.WaitGroup
-	group.Add(len(readErrors))
-	go func() {
-		defer group.Done()
-		summary, readErrors[0] = store.analytics.Summary(ctx, actor, request)
-	}()
-	go func() {
-		defer group.Done()
-		trend, readErrors[1] = store.analytics.Trend(ctx, actor, request)
-	}()
+	var extras AnalyticsOverview
+	var tenantDay *analytics.DashboardQueries
+	if request.Audience == analytics.AudienceTenant && request.To.Sub(request.From) <= 25*time.Hour {
+		tenantDay = batch
+	}
+	if batch != nil {
+		// The authorized batch leaves room for both optional reads within five queries.
+		group.Go(func() { extras = store.withHomeMetrics(ctx, actor, request, tenantDay, AnalyticsOverview{}) })
+		group.Go(func() { summary, trend, readErrors[0] = batch.DashboardMetrics(ctx) })
+		group.Go(func() {
+			pages, err := batch.DashboardHistoryRanks(ctx)
+			readErrors[1] = err
+			for index, dimension := range dimensions {
+				if dimension != analytics.RankByURL {
+					ranks[index] = pages[dimension]
+				}
+			}
+		})
+	} else {
+		group.Go(func() { summary, readErrors[0] = store.analytics.Summary(ctx, actor, request) })
+		group.Go(func() { trend, readErrors[1] = store.analytics.Trend(ctx, actor, request) })
+	}
 	for index, dimension := range dimensions {
-		index, dimension := index, dimension
-		go func() {
-			defer group.Done()
-			ranks[index], readErrors[index+2] = store.analytics.Rank(ctx, actor, request, dimension, 10, "")
-		}()
+		if batch != nil && dimension != analytics.RankByURL {
+			continue
+		}
+		group.Go(func() {
+			if tenantDay != nil {
+				ranks[index], readErrors[index+2] = tenantDay.TenantHomeURLRank(ctx)
+			} else {
+				ranks[index], readErrors[index+2] = store.analytics.Rank(ctx, actor, request, dimension, 10, "")
+			}
+		})
 	}
 	group.Wait()
 	if section, handled, err := parallelAnalyticsErrors(ctx, readErrors[:]); handled {
@@ -445,14 +600,8 @@ func (store *Store) readAnalyticsParallel(
 	if !analyticsTotalsConsistent(summary, trend) {
 		return Unavailable[AnalyticsOverview](ReasonAuthoritativeFactMissing), nil
 	}
-	overview := AnalyticsOverview{
-		Summary: AnalyticsStats(summary),
-		Trend:   make([]AnalyticsTrendPoint, 0, len(trend)),
-		Top:     make([]AnalyticsRankSnapshot, 0, len(dimensions)),
-	}
-	for _, point := range trend {
-		overview.Trend = append(overview.Trend, analyticsTrendPoint(point))
-	}
+	overview := analyticsOverview(summary, trend)
+	overview.PeakBandwidthBPS, overview.BlockedIPCount = extras.PeakBandwidthBPS, extras.BlockedIPCount
 	rankSnapshots := make([]AnalyticsRankSnapshot, 0, len(dimensions))
 	for index, dimension := range dimensions {
 		page := ranks[index]
@@ -481,7 +630,10 @@ func (store *Store) readAnalyticsParallel(
 		}
 	}
 	overview.SettlingMinutes = settling
-	return Available(store.withHomeMetrics(ctx, actor, request, overview)), nil
+	if batch == nil {
+		overview = store.withHomeMetrics(ctx, actor, request, nil, overview)
+	}
+	return Available(overview), nil
 }
 
 func parallelAnalyticsErrors(
@@ -657,6 +809,9 @@ func rankFitsSummary(items []analytics.RankItem, summary analytics.Summary) bool
 }
 
 func validateFrozenQuery(audience Audience, query Query) error {
+	if query.Home && audience != AudienceAdmin {
+		return ErrInvalidQuery
+	}
 	expected, err := NewFilteredQuery(audience, query.Range, query.Timezone, query.SiteID, query.NodeID, query.AsOf)
 	if err != nil || !expected.From.Equal(query.From) || !expected.To.Equal(query.To) {
 		return ErrInvalidQuery
@@ -1088,18 +1243,21 @@ func readAnalyticsHealth(ctx context.Context, tx pgx.Tx) (AnalyticsHealthStats, 
 func readAdminProfile(ctx context.Context, tx pgx.Tx, scopeID, userID uuid.UUID, asOf time.Time) (AdminProfileStats, error) {
 	var result AdminProfileStats
 	err := tx.QueryRow(ctx, `
-		SELECT audit_event.occurred_at,
-			COALESCE(host(session.source_ip), NULLIF(audit_event.payload->>'source_ip', ''), 'unknown'),
-			COALESCE(NULLIF(audit_event.payload->>'geo_code', ''), 'unknown'),
-			COALESCE(audit_event.payload->>'geo_region', ''),
-			COALESCE(audit_event.payload->>'geo_city', '')
-		FROM audit_events audit_event
+		SELECT login.occurred_at,
+			COALESCE(host(session.source_ip), NULLIF(login.source_ip, ''), NULLIF(login.payload->>'source_ip', ''), 'unknown'),
+			COALESCE(NULLIF(login.payload->>'geo_code', ''), 'unknown'),
+			COALESCE(login.payload->>'geo_region', ''),
+			COALESCE(login.payload->>'geo_city', '')
+		FROM (
+			SELECT occurred_at,source_ip,payload FROM audit_events
+			WHERE scope_id=$1 AND actor_user_id=$2 AND action='auth.login'
+				AND result='success' AND occurred_at <= $3
+			ORDER BY occurred_at DESC,id DESC LIMIT 1
+		) login
 		LEFT JOIN auth_sessions session
-			ON audit_event.action='auth.login' AND session.id::text=audit_event.payload->>'session_id'
-		WHERE audit_event.scope_id=$1 AND audit_event.actor_user_id=$2 AND audit_event.action='auth.login'
-			AND audit_event.result='success' AND audit_event.occurred_at <= $3
-		ORDER BY audit_event.occurred_at DESC, audit_event.id DESC
-		LIMIT 1`, scopeID, userID, asOf).Scan(
+			ON session.scope_id=$1 AND session.user_id=$2
+			AND session.id=CASE WHEN pg_input_is_valid(login.payload->>'session_id','uuid')
+				THEN (login.payload->>'session_id')::uuid END`, scopeID, userID, asOf).Scan(
 		&result.LastLoginAt, &result.LastLoginIP, &result.LastLoginGeo, &result.LastLoginRegion, &result.LastLoginCity,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -218,12 +218,11 @@ FROM
 )
 FORMAT JSONEachRow`
 
-// blockedIPCountSQL counts distinct client IPs blocked in the requested
+// blockedIPSourceSQL counts distinct client IPs blocked in the requested
 // window: global firewall blocks plus CC rules that auto-banned the client
 // (temporary_ban, FX36). It is kept separate from security_events: the latter is an event
 // count and must never be presented as a blocked-IP count.
-const blockedIPCountSQL = `SELECT
-    toUInt64(uniqExact(client_ip)) AS blocked_ip_count
+const blockedIPSourceSQL = `
 FROM security_events FINAL
 WHERE metric_version = 1
     AND ((event_type = 'global_firewall' AND action = 'block') OR (event_type = 'cc' AND action = 'temporary_ban'))
@@ -232,21 +231,15 @@ WHERE metric_version = 1
     AND ingested_at <= fromUnixTimestamp64Milli({snapshot_ms:UInt64}, 'UTC')
     AND ({tenant_scoped:UInt8} = 0 OR tenant_id = toUUID({tenant_id:String}))
     AND ({has_site:UInt8} = 0 OR site_id = toUUID({site_id:String}))
-    AND ({has_node:UInt8} = 0 OR node_id = toUUID({node_id:String}))
+    AND ({has_node:UInt8} = 0 OR node_id = toUUID({node_id:String}))`
+
+const blockedIPCountSQL = `SELECT
+    toUInt64(uniqExact(client_ip)) AS blocked_ip_count` + blockedIPSourceSQL + `
 FORMAT JSONEachRow`
 
 const blockedIPTrendSQL = `SELECT
     toUnixTimestamp(toStartOfHour(occurred_at, 'UTC')) AS bucket_unix,
-    toUInt64(uniqExact(client_ip)) AS blocked_ip_count
-FROM security_events FINAL
-WHERE metric_version = 1
-    AND ((event_type = 'global_firewall' AND action = 'block') OR (event_type = 'cc' AND action = 'temporary_ban'))
-    AND occurred_at >= fromUnixTimestamp64Milli({from_ms:UInt64}, 'UTC')
-    AND occurred_at < fromUnixTimestamp64Milli({to_ms:UInt64}, 'UTC')
-    AND ingested_at <= fromUnixTimestamp64Milli({snapshot_ms:UInt64}, 'UTC')
-    AND ({tenant_scoped:UInt8} = 0 OR tenant_id = toUUID({tenant_id:String}))
-    AND ({has_site:UInt8} = 0 OR site_id = toUUID({site_id:String}))
-    AND ({has_node:UInt8} = 0 OR node_id = toUUID({node_id:String}))
+    toUInt64(uniqExact(client_ip)) AS blocked_ip_count` + blockedIPSourceSQL + `
 GROUP BY bucket_unix
 ORDER BY bucket_unix
 FORMAT JSONEachRow`
@@ -255,19 +248,18 @@ FORMAT JSONEachRow`
 // over; the hourly trend average flattens short bursts (FX36).
 const peakBandwidthBucketSeconds = 300
 
-// peakBandwidthSQL returns the response bytes of the busiest 5-minute bucket,
+// peakBandwidthSourceSQL returns the response bytes of the busiest 5-minute bucket,
 // using the same latest-version deduplication as summarySQL.
-const peakBandwidthSQL = `SELECT
+const peakBandwidthSourceSQL = `SELECT
     toUInt64(coalesce(max(bucket_bytes), 0)) AS peak_bucket_bytes
 FROM
 (
     SELECT toStartOfFiveMinutes(tupleElement(latest, 1)) AS bucket, sum(tupleElement(latest, 4)) AS bucket_bytes
     FROM
     (
-        SELECT argMax(
-            tuple(occurred_at, site_id, node_id, response_bytes),
-            tuple(ingested_at, occurred_at, site_id, node_id, response_bytes)
-        ) AS latest
+        SELECT tupleElement(max(tuple(ingested_at,
+            tuple(occurred_at, site_id, node_id, response_bytes)
+        )), 2) AS latest
         FROM access_hourly_facts_v1
         WHERE metric_version = 1
             AND ingested_at <= fromUnixTimestamp64Milli({snapshot_ms:UInt64}, 'UTC')
@@ -279,8 +271,9 @@ FROM
         AND ({has_site:UInt8} = 0 OR tupleElement(latest, 2) = toUUID({site_id:String}))
         AND ({has_node:UInt8} = 0 OR tupleElement(latest, 3) = toUUID({node_id:String}))
     GROUP BY bucket
-)
-FORMAT JSONEachRow`
+)`
+
+const peakBandwidthSQL = peakBandwidthSourceSQL + "\nFORMAT JSONEachRow"
 
 // fix-waflogdetail: the WAF overview counts exactly the hits the security
 // log lists (analyticslog.SecurityLogActions): block, challenge, log
@@ -382,12 +375,17 @@ FORMAT JSONEachRow`
 
 const trendSQL = `SELECT
     toUnixTimestamp(hour) AS bucket_unix,
-    toUInt16(1) AS metric_version,
+    sum(response_bytes_value) * 8.0 / 3600.0 AS average_bandwidth_bps,
+` + trendMetricsSQL + `
+GROUP BY hour
+ORDER BY hour
+FORMAT JSONEachRow`
+
+const trendMetricsSQL = `    toUInt16(1) AS metric_version,
     toUInt64(sum(request_count_value)) AS request_count,
     toUInt64(sum(request_bytes_value)) AS request_bytes,
     toUInt64(sum(response_bytes_value)) AS response_bytes,
     toUInt64(sum(request_bytes_value) + sum(response_bytes_value)) AS total_bytes,
-    sum(response_bytes_value) * 8.0 / 3600.0 AS average_bandwidth_bps,
     toUInt64(sum(status_2xx_value)) AS status_2xx,
     toUInt64(sum(status_3xx_value)) AS status_3xx,
     toUInt64(sum(status_4xx_value)) AS status_4xx,
@@ -415,10 +413,9 @@ FROM
         tupleElement(latest, 8) AS client_ip_value
     FROM
     (
-        SELECT argMax(
-            tuple(occurred_at, site_id, node_id, status_code, request_bytes, response_bytes, cache_status, client_ip),
-            tuple(ingested_at, occurred_at, site_id, node_id, status_code, request_bytes, response_bytes, cache_status, client_ip)
-        ) AS latest
+        SELECT tupleElement(max(tuple(ingested_at,
+            tuple(occurred_at, site_id, node_id, status_code, request_bytes, response_bytes, cache_status, client_ip)
+        )), 2) AS latest
         FROM access_hourly_facts_v1
         WHERE metric_version = 1
             AND ingested_at <= fromUnixTimestamp64Milli({snapshot_ms:UInt64}, 'UTC')
@@ -436,10 +433,9 @@ FROM
         toUInt64(tupleElement(latest, 4)), toUInt64(1), toUInt64(0), toUInt64(0), toIPv6('::')
     FROM
     (
-        SELECT argMax(
-            tuple(occurred_at, site_id, node_id, requests),
-            tuple(ingested_at, occurred_at, site_id, node_id, requests)
-        ) AS latest
+        SELECT tupleElement(max(tuple(ingested_at,
+            tuple(occurred_at, site_id, node_id, requests)
+        )), 2) AS latest
         FROM security_hourly_facts_v1
         WHERE metric_version = 1
             AND ingested_at <= fromUnixTimestamp64Milli({snapshot_ms:UInt64}, 'UTC')
@@ -450,10 +446,7 @@ FROM
         AND tupleElement(latest, 1) < fromUnixTimestamp64Milli({to_ms:UInt64}, 'UTC')
         AND ({has_site:UInt8} = 0 OR tupleElement(latest, 2) = toUUID({site_id:String}))
         AND ({has_node:UInt8} = 0 OR tupleElement(latest, 3) = toUUID({node_id:String}))
-)
-GROUP BY hour
-ORDER BY hour
-FORMAT JSONEachRow`
+)`
 
 const topBySiteSQL = `SELECT
     toString(site_id) AS key,
@@ -668,7 +661,11 @@ func (client *Client) Summary(ctx context.Context, scope Scope, filter Filter) (
 	if len(rows) != 1 {
 		return Summary{}, ErrInvalidResponse
 	}
-	summary, ok := rows[0].summary()
+	return validatedSummary(rows[0], filter)
+}
+
+func validatedSummary(row summaryResponseRow, filter Filter) (Summary, error) {
+	summary, ok := row.summary()
 	if !ok {
 		return Summary{}, ErrInvalidResponse
 	}
@@ -687,7 +684,11 @@ func (client *Client) PeakBandwidth(ctx context.Context, scope Scope, filter Fil
 	if err != nil {
 		return PeakBandwidth{}, err
 	}
-	rows, err := queryRows[peakBandwidthResponseRow](client, ctx, peakBandwidthSQL, parameters, 1)
+	return client.readPeakBandwidth(ctx, peakBandwidthSQL, parameters)
+}
+
+func (client *Client) readPeakBandwidth(ctx context.Context, sql string, parameters url.Values) (PeakBandwidth, error) {
+	rows, err := queryRows[peakBandwidthResponseRow](client, ctx, sql, parameters, 1)
 	if err != nil {
 		return PeakBandwidth{}, err
 	}
@@ -726,6 +727,10 @@ func (client *Client) BlockedIPTrend(ctx context.Context, scope Scope, filter Fi
 	if err != nil {
 		return nil, err
 	}
+	return blockedIPTrendPoints(rows, filter)
+}
+
+func blockedIPTrendPoints(rows []blockedIPTrendResponseRow, filter Filter) ([]BlockedIPTrendPoint, error) {
 	from, to := filter.From.UTC(), filter.To.UTC()
 	points := make([]BlockedIPTrendPoint, len(rows))
 	for index, row := range rows {
@@ -825,6 +830,10 @@ func (client *Client) Trend(ctx context.Context, scope Scope, filter Filter) ([]
 	if err != nil {
 		return nil, err
 	}
+	return trendPoints(rows, filter)
+}
+
+func trendPoints(rows []trendResponseRow, filter Filter) ([]TrendPoint, error) {
 	from, to := filter.From.UTC(), filter.To.UTC()
 	points := make([]TrendPoint, len(rows))
 	for index, row := range rows {

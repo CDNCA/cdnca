@@ -13,6 +13,7 @@ import (
 
 	"github.com/cdnca/cdnca/agents/edge-agent/internal/siteindex"
 	"github.com/cdnca/cdnca/libs/edgeconfig/edgesite"
+	"github.com/cdnca/cdnca/libs/edgeconfig/edgeskeleton"
 )
 
 // Recover brings the runtime back after an agent restart: a running
@@ -67,7 +68,49 @@ func (runtime *Runtime) Recover(ctx context.Context) error {
 	if err := runtime.activator.WaitGeneration(waitCtx, index.Generation); err != nil {
 		return fmt.Errorf("site index generation %d after restart: %w", index.Generation, err)
 	}
+	if err := runtime.upgradeACMEHTTP01(ctx, index.Generation); err != nil {
+		return err
+	}
 	return runtime.startCache(ctx, fresh)
+}
+
+// Recover holds mu. Reuse the running index, never re-enter Apply or
+// re-activate a pending publication just to upgrade the node's routes.
+func (runtime *Runtime) upgradeACMEHTTP01(ctx context.Context, generation uint64) error {
+	if runtime.config.ACMEOverlayRoot == "" || generation == 0 || generation != runtime.state.Generation {
+		return nil
+	}
+	previous, err := os.ReadFile(runtime.confPath())
+	if err != nil || skeletonDigest(previous) != runtime.state.Skeleton {
+		return nil
+	}
+	next := edgeskeleton.UpgradeACMEHTTP01(previous, runtime.config.ACMEOverlayRoot)
+	if next == nil {
+		return nil
+	}
+	reload := func(ctx context.Context, conf []byte) error {
+		check, cancel := context.WithTimeout(ctx, runtime.config.HealthTimeout)
+		defer cancel()
+		if _, _, _, err := runtime.install(check, conf); err != nil {
+			return err
+		}
+		return runtime.activator.WaitGeneration(check, generation)
+	}
+	if err = reload(ctx, next); err == nil {
+		runtime.state.Skeleton = skeletonDigest(next)
+		if err = runtime.saveState(); err == nil {
+			return nil
+		}
+		runtime.state.Skeleton = skeletonDigest(previous)
+	}
+	// A precheck failure leaves the old workers and file untouched.
+	if installed, readErr := os.ReadFile(runtime.confPath()); readErr != nil || skeletonDigest(installed) != runtime.state.Skeleton {
+		if rollbackErr := reload(context.WithoutCancel(ctx), previous); rollbackErr != nil {
+			return fmt.Errorf("upgrade HTTP-01 routes: %w; restore previous skeleton: %w", err, rollbackErr)
+		}
+	}
+	log.Printf("dynamic routing: keeping previous HTTP-01 routes after upgrade failure: %v", err)
+	return nil
 }
 
 // discardStale moves nginx.conf to nginx.conf.stale (kept for diagnosis,

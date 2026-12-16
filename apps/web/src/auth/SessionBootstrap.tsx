@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type PropsWithChildren } from 'react'
+import { useCallback, useEffect, type PropsWithChildren } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Spin } from 'antd'
 import { useTranslation } from 'react-i18next'
@@ -27,18 +27,33 @@ export function SessionBootstrap({ children }: PropsWithChildren) {
   const { t } = useTranslation('common')
   const isPublicAuthentication = isPublicAuthenticationPath(location.pathname)
 
-  // the restored session opens the admin overview (directly or
-  // through "/"); start its dashboard read as soon as the refresh answers, not
-  // after the console shell and page chunk have loaded and React committed them.
   const queryClient = useQueryClient()
-  const restoredPath = useRef(location.pathname)
-  const restore = useCallback(async () => {
-    const principal = await refreshSession()
-    if (['/', '/admin-home'].includes(restoredPath.current) && homeForPrincipal(principal) === '/admin-home') {
-      void import('../pages/adminHomeDashboardQuery').then(({ prefetchAdminDashboard }) => prefetchAdminDashboard(queryClient))
-    }
-    return principal
-  }, [queryClient])
+  const path = location.pathname
+  const restore = useCallback(() => {
+    const refresh = refreshSession()
+    // Both home pages need the same public chart code. Data still waits for authorization.
+    if (path === '/' || path === '/admin-home') void import('../pages/adminHomeDashboardQuery').catch(() => undefined)
+    if (path === '/' || path === '/home') void import('../pages/tenantHomeDashboardQuery').catch(() => undefined)
+    if (path === '/' || path === '/home' || path === '/admin-home') void import('../components/echartsRuntime').catch(() => undefined)
+    return refresh
+  }, [path])
+
+  // Restoration, sign-in and menu navigation use the same authorized read.
+  useEffect(() => {
+    if (status !== 'authenticated') return
+    const { principal } = useSessionStore.getState()
+    if (!principal) return
+    const home = homeForPrincipal(principal)
+    if (path !== '/' && path !== home) return
+    let active = true
+    const query = home === '/admin-home'
+      ? import('../pages/adminHomeDashboardQuery').then((module) => module.prefetchAdminDashboard)
+      : import('../pages/tenantHomeDashboardQuery').then((module) => module.prefetchTenantDashboard)
+    void query.then((prefetch) => {
+      if (active && useSessionStore.getState().principal === principal) prefetch(queryClient)
+    }).catch(() => undefined)
+    return () => { active = false }
+  }, [path, queryClient, status])
 
   const bootstrap = useQuery({
     queryKey: ['auth', 'bootstrap'],

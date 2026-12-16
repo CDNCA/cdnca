@@ -98,6 +98,59 @@ describe('dashboard API', () => {
     expect(tenantInit).toEqual(expect.objectContaining({ credentials: 'include', headers: { Authorization: 'Bearer tenant-token' }, signal: tenantAbort.signal }))
   })
 
+  it('accepts a rank-free today snapshot only on an explicit admin home read', async () => {
+    const home = { ...adminResponse, analytics_range: 'today',
+      analytics: { available: true, value: { summary: analytics, trend: analyticsOverview.trend, top: [] } } }
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(json(home))
+      .mockResolvedValueOnce(json(home))
+      .mockResolvedValueOnce(json({ ...home, analytics_range: 'seven_days' }))
+      .mockResolvedValueOnce(json({ ...home, analytics: adminResponse.analytics }))
+      .mockResolvedValueOnce(json({ ...adminResponse, analytics: home.analytics }))
+    const read = () => dashboardApi.admin('token', 'seven_days', 'Asia/Shanghai', undefined, { view: 'home' })
+    expect(await read()).toEqual(home)
+    expect(String(fetchSpy.mock.calls[0][0])).toBe('/v1/admin/dashboard?range=seven_days&timezone=Asia%2FShanghai&view=home')
+    await expect(dashboardApi.admin('token', 'seven_days', 'Asia/Shanghai')).rejects.toMatchObject({ code: 'invalid_response' })
+    for (let i = 0; i < 3; i++) await expect(read()).rejects.toMatchObject({ code: 'invalid_response' })
+    expect(fetchSpy).toHaveBeenCalledTimes(5)
+  })
+
+  it('accepts only bounded home details tied to the current administrator snapshot', async () => {
+    const rank = analyticsOverview.top[0]
+    const details = { ranks: [rank], blocked_ip_count: '0', peak_bandwidth_bps: '9007199254740993', blocked_ip_trend: [] }
+    const home = { ...adminResponse, analytics_range: 'today', home_details: details,
+      analytics: { available: true, value: { summary: analytics, trend: analyticsOverview.trend, top: [] } } }
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json(home))
+    const read = () => dashboardApi.admin('token', 'seven_days', 'Asia/Shanghai', undefined, { view: 'home' })
+    expect(await read()).toEqual(home)
+    for (const malformed of [
+      { ranks: [rank, rank] }, { ranks: [analyticsOverview.top[2]] }, { ranks: [{ ...rank, snapshot_at: meta.from }] },
+      { ranks: [], blocked_ip_count: '-1' }, { ranks: [], peak_bandwidth_bps: 1 },
+      { ranks: [], blocked_ip_trend: [{ hour: meta.from, blocked_ip_count: '1' }, { hour: meta.from, blocked_ip_count: '2' }] },
+      { ranks: [], blocked_ip_trend: Array(26).fill({ hour: meta.from, blocked_ip_count: '0' }) },
+      { ranks: [], tenant_id: 'unexpected' },
+    ]) {
+      fetchSpy.mockResolvedValueOnce(json({ ...home, home_details: malformed }))
+      await expect(read()).rejects.toMatchObject({ code: 'invalid_response' })
+    }
+    fetchSpy.mockResolvedValueOnce(json({ ...adminResponse, home_details: details }))
+    await expect(read()).rejects.toMatchObject({ code: 'invalid_response' })
+  })
+
+  it('retries without the home projection only when an older controller rejects the new parameter', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(json({ error: { code: 'dashboard_invalid_request' } }, 400))
+      .mockResolvedValueOnce(json(adminResponse))
+      .mockResolvedValueOnce(json({ error: { code: 'dashboard_permission_denied' } }, 403))
+      .mockResolvedValueOnce(json({ error: { code: 'dashboard_query_timeout' } }, 504))
+    const read = () => dashboardApi.admin('token', 'seven_days', 'Asia/Shanghai', undefined, { view: 'home' })
+    expect(await read()).toEqual(adminResponse)
+    expect(String(fetchSpy.mock.calls[1][0])).not.toContain('view=')
+    await expect(read()).rejects.toMatchObject({ status: 403 })
+    await expect(read()).rejects.toMatchObject({ status: 504 })
+    expect(fetchSpy).toHaveBeenCalledTimes(4)
+  })
+
   it('adds only canonical site and node drill-down filters', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(tenantResponse))
     await dashboardApi.tenant('token', 'today', 'Asia/Shanghai', undefined, {

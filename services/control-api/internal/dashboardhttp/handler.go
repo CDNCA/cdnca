@@ -182,17 +182,24 @@ func parseQuery(request *http.Request, audience dashboard.Audience, now time.Tim
 		return dashboard.Query{}, dashboard.ErrScopeForbidden
 	}
 	for key, values := range query {
-		if key != "range" && key != "timezone" && key != "site_id" && key != "node_id" ||
-			len(values) != 1 || values[0] == "" {
+		if len(values) != 1 || values[0] == "" {
+			return dashboard.Query{}, dashboard.ErrInvalidQuery
+		}
+		switch key {
+		case "range", "timezone", "site_id", "node_id":
+		case "view":
+			if audience != dashboard.AudienceAdmin || values[0] != "home" {
+				return dashboard.Query{}, dashboard.ErrInvalidQuery
+			}
+		default:
 			return dashboard.Query{}, dashboard.ErrInvalidQuery
 		}
 	}
-	if len(query) < 2 || len(query) > 4 || len(query["range"]) != 1 || len(query["timezone"]) != 1 {
-		return dashboard.Query{}, dashboard.ErrInvalidQuery
-	}
-	return dashboard.NewFilteredQuery(
+	parsed, err := dashboard.NewFilteredQuery(
 		audience, query.Get("range"), query.Get("timezone"), query.Get("site_id"), query.Get("node_id"), now,
 	)
+	parsed.Home = query.Get("view") == "home"
+	return parsed, err
 }
 
 func bearerSession(header http.Header) (string, bool) {

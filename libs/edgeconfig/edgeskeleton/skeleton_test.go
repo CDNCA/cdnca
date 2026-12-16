@@ -771,6 +771,7 @@ func TestRenderNodeLocations(t *testing.T) {
 	config = render(t, input)
 	probeServer := server(t, config, 80)
 	if !strings.Contains(probeServer, "listen 0.0.0.0:80 default_server;") || strings.Contains(probeServer, "server_rewrite_by_lua") ||
+		!strings.Contains(probeServer, edgeconfig.RenderACMEHTTP01Location(input.ACMEOverlayRoot)) ||
 		!strings.Contains(probeServer, `content_by_lua_block { return require("dynroute.cdnca_dynroute").probe() }`) ||
 		!strings.Contains(probeServer, "set $cdnca_probe_client $binary_remote_addr;") ||
 		!strings.Contains(probeServer, `require("cdnca_site").reject_unknown()`) {
@@ -791,6 +792,35 @@ func TestRenderNodeLocations(t *testing.T) {
 		if _, err := Render(input); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("%+v accepted: %v", bad, err)
 		}
+	}
+}
+
+func TestUpgradeACMEHTTP01PreservesPublishedListeners(t *testing.T) {
+	for _, mode := range []string{"shared", "probe", "benchmark", "l4", "disabled"} {
+		t.Run(mode, func(t *testing.T) {
+			input := testInput()
+			if mode != "shared" {
+				input.Ports = input.Ports[:1]
+			}
+			input.MarketProbe, input.MarketBenchmark = mode != "disabled", mode == "benchmark"
+			input.ProbePortTaken, input.Schedule302 = mode == "l4", true
+			var oldMap, newMap bytes.Buffer
+			writeNodeLocationMap(&oldMap, input)
+			input.ACMEOverlayRoot = "/srv/acme"
+			writeNodeLocationMap(&newMap, input)
+			want := render(t, input)
+			legacy := strings.Replace(want, newMap.String(), oldMap.String(), 1)
+			legacy = strings.Replace(legacy, edgeconfig.RenderACMEHTTP01Location(input.ACMEOverlayRoot), "", 1)
+			got := UpgradeACMEHTTP01([]byte(legacy), input.ACMEOverlayRoot)
+			if string(got) != want || UpgradeACMEHTTP01(got, input.ACMEOverlayRoot) != nil {
+				t.Fatal("upgrade did not converge to the new rendering in one step")
+			}
+			for _, root := range []string{"", "relative", "/different"} {
+				if UpgradeACMEHTTP01([]byte(legacy), root) != nil {
+					t.Fatalf("unexpected upgrade for root %q", root)
+				}
+			}
+		})
 	}
 }
 

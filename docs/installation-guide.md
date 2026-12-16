@@ -29,19 +29,22 @@
 
 ## 1. 管理端安装
 
+下面以社区版 `1.0.66` 为例。GitHub 发行标签为 `v1.0.66-ce`，Docker 标签为 `1.0.66-ce`，官网下载目录使用 `1.0.66`。[最新发行版](https://github.com/CDNCA/cdnca/releases/latest)提供安装脚本、签名整包、发布公钥和 `SHA256SUMS`。
+
 ### 1.1 准备程序包
 
 安装器需要签名的主控整包（`cdnca-control-native.tar`）、配对的发布公钥清单，以及同一版本的节点包。两种方式二选一：
 
 - 发布站：`--release-server <发布目录>`，官方发布目录是 `https://www.cdnca.com/downloads/ce`。安装器从其下的 `control-native/latest/`、`edge-agent/latest/` 下载并按 `SHA256SUMS` 和发布公钥校验；只写域名（如 `https://<自建发布站>`）时按发布包的目录布局读 `/downloads/control-native/latest/`、`/downloads/edge-agent/latest/`。
-- 本地文件：先把整包和公钥清单上传到目标机，再用 `--native-package-file <整包绝对路径> --native-trust-file <公钥清单绝对路径>`。
+- 本地文件：将 `cdnca-control-native.tar` 和独立核对过的 `control-native-artifacts.json` 上传至目标机，由 root 持有。使用 `--native-package-file <整包绝对路径> --native-trust-file <公钥清单绝对路径>` 指定这两个文件。节点包和运行依赖仍需通过 HTTPS 下载。
 
 ### 1.2 执行安装
 
-在目标服务器上以 root 执行（`./install-control.sh --help` 查看全部参数）：
+在目标服务器上以 root 执行（下载后可用 `bash install-control.sh --help` 查看全部参数）：
 
 ```bash
-./install-control.sh --release-server "https://<发布站>" --master-host "<管理端域名>" --master-port 443
+curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downloads/ce/install-control.sh &&
+  bash install-control.sh --release-server https://www.cdnca.com/downloads/ce --lang zh
 ```
 
 脚本会交互询问首个管理员用户名、密码和证书联系邮箱。非交互执行时，用 `--admin-username`、`--certificate-email`，以及 root 独占文件 `--admin-password-file`。密码不会写入服务环境、日志或安装输出。
@@ -73,35 +76,50 @@ Gateway 的注册端口和 mTLS 通道端口：不传 `--gateway-ports <注册>,
 
 ### 1.5 用 Docker 安装（可选）
 
-与上面的脚本安装并列：容器里运行同一个 `install-control.sh` 和同一套 systemd 单元，验签、升级、备份恢复与原生安装相同。镜像包在发布目录 `control-native/docker/<版本>/`，设置项、compose 写法与运行要求见 [deploy/docker/README.md](../deploy/docker/README.md)。
+与上面的脚本安装并列：容器里运行同一个 `install-control.sh` 和同一套 systemd 单元，验签、升级、备份恢复与原生安装相同。镜像包在发布目录 `control-native/docker/<版本>/`，设置项、compose 写法与运行要求见 [deploy/docker/README.md](../deploy/docker/README.md)。在空目录执行，将示例域名和邮箱换成实际值。
 
 ```bash
-V=<版本号>
-curl -fsSLO https://www.cdnca.com/downloads/ce/control-native/docker/$V/SHA256SUMS
-curl -fsSLO https://www.cdnca.com/downloads/ce/control-native/docker/$V/cdnca-control-$V-ce-linux-amd64.tar
-sha256sum -c SHA256SUMS && docker load -i cdnca-control-$V-ce-linux-amd64.tar
-mkdir -m 700 secrets
-read -rsp '管理员密码: ' S; echo; printf '%s\n' "$S" > secrets/admin_password; unset S
-docker run -d --name cdnca-control --restart unless-stopped --privileged --cgroupns=private --network host \
-  --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 \
-  -v cdnca-control:/var/lib/cdnca-docker -v "$PWD/secrets:/etc/cdnca-docker/secrets:ro" \
-  -e CDNCA_MASTER_HOST=<管理端域名> -e CDNCA_CERTIFICATE_EMAIL=<证书联系邮箱> -e CDNCA_ADMIN_USERNAME=admin \
-  cdnca/control:$V-ce
-docker exec cdnca-control journalctl -fu cdnca-docker-firstboot      # 安装进度
+(
+  set -eu
+  umask 077
+  V=1.0.66
+  curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downloads/ce/control-native/docker/$V/SHA256SUMS
+  curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downloads/ce/control-native/docker/$V/cdnca-control-$V-ce-linux-amd64.tar
+  sha256sum -c SHA256SUMS
+  docker load -i cdnca-control-$V-ce-linux-amd64.tar
+  mkdir -m 700 secrets
+  read -rsp '管理员密码: ' password
+  echo
+  printf '%s\n' "${password:?密码不能为空}" > secrets/admin_password
+  unset password
+  docker run -d --name cdnca-control --restart unless-stopped --privileged --cgroupns=private --network host \
+    --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 \
+    -v cdnca-control:/var/lib/cdnca-docker -v "$PWD/secrets:/etc/cdnca-docker/secrets:ro" \
+    -e CDNCA_MASTER_HOST=console.example.com -e CDNCA_CERTIFICATE_EMAIL=ops@example.com -e CDNCA_ADMIN_USERNAME=admin \
+    cdnca/control:$V-ce
+  docker exec cdnca-control journalctl -fu cdnca-docker-firstboot      # 安装进度
+)
 ```
 
 安装器的其他参数（如 `--gateway-ports`、`--public-cert-file`）放进 `CDNCA_INSTALL_ARGS`。程序与数据都在卷 `cdnca-control` 里，删除容器后用同一个卷重新启动即恢复；升级照常在控制台「维护升级」执行。
 
 ### 1.6 升级主控
 
-在主控上以 root 执行，先下载新版本的安装器和主控整包，再原地升级：
+在主控上以 root 执行以下命令。脚本在独立目录下载最新安装器和主控整包，校验成功后原地升级。
 
 ```bash
-curl -fsSLO https://www.cdnca.com/downloads/ce/install-control.sh
-curl -fsSLO https://www.cdnca.com/downloads/ce/control-native/latest/cdnca-control-native.tar
-curl -fsSLO https://www.cdnca.com/downloads/ce/control-native/latest/SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS
-bash install-control.sh upgrade --package "$PWD/cdnca-control-native.tar"
+(
+  set -eu
+  work=$(mktemp -d)
+  cd "$work"
+  printf '下载目录 %s\n' "$work"
+  release=https://www.cdnca.com/downloads/ce
+  curl --proto '=https' --proto-redir '=https' -fsSLO "$release/install-control.sh"
+  curl --proto '=https' --proto-redir '=https' -fsSLO "$release/control-native/latest/cdnca-control-native.tar"
+  curl --proto '=https' --proto-redir '=https' -fsSLO "$release/control-native/latest/SHA256SUMS"
+  sha256sum -c SHA256SUMS
+  bash install-control.sh upgrade --package "$PWD/cdnca-control-native.tar" --release-server "$release"
+)
 ```
 
 升级器依次执行：
@@ -111,11 +129,11 @@ bash install-control.sh upgrade --package "$PWD/cdnca-control-native.tar"
 3. 停服务、切换到新的发布目录、执行数据库迁移
 4. 启动 control-api、agent-gateway、Web 并自检（健康检查与控制台首页）
 
-任一步失败自动回滚：恢复数据库备份、切回原发布目录并重启。版本号相同的新构建（例如 1.0.49 的新一次发布）也按提交号与构建时间升级；已是同一提交时直接提示无需升级。
+任一步失败自动回滚：恢复数据库备份、切回原发布目录并重启。版本号相同的新构建也按提交号与构建时间升级；已是同一提交时直接提示无需升级。
 
 每一步都会打印在终端；完整记录用 `journalctl -u cdnca-control-local-upgrade` 查看。升级在 systemd 临时单元里运行，SSH 断开不会打断；中途被打断时用同一个整包再执行一次，从中断处继续。升级后用 `bash install-control.sh check` 核对安装状态。节点不需要重装，主控重启后自动重连。
 
-社区版 1.0.55 的主控增量包以 1.0.54 为基线。当前安装器使用上面的签名整包升级命令，不会自动选择增量包；其他已安装版本也使用整包。社区版与商业版的迁移编号独立，跨版本类型迁移需要对应版本验证过的迁移流程。
+`upgrade --package` 只接受签名整包 `cdnca-control-native.tar`。社区版 1.0.66 的主控和节点增量包都以社区版 1.0.56 为基线，不能作为整包传入。其他版本请使用整包。社区版与商业版的迁移编号独立，请勿混用两种版本的包。
 
 ## 2. 节点端安装
 
@@ -147,20 +165,28 @@ printf '%s\n' '<注册密钥>' | bash <(curl --proto '=https' -fsSL 'https://<�
 
 ### 2.3 用 Docker 安装节点（可选）
 
-镜像包在发布目录 `edge-agent/docker/<版本>/`。把节点安装命令开头 `printf` 输出的注册密钥写进 `secrets/registration_key`，`--control-plane` 的值填 `CDNCA_CONTROL_PLANE`，其余参数（如 `--gateway-address`）原样放进 `CDNCA_INSTALL_ARGS`：
+镜像包在发布目录 `edge-agent/docker/<版本>/`。在空目录中运行以下命令，按提示输入节点注册密钥。把 `https://console.example.com` 换成节点安装命令中 `--control-plane` 的值，把其余网关参数（如 `--gateway-address`）原样赋给变量 `NODE_ARGS`。
 
 ```bash
-V=<版本号>
-curl -fsSLO https://www.cdnca.com/downloads/ce/edge-agent/docker/$V/SHA256SUMS
-curl -fsSLO https://www.cdnca.com/downloads/ce/edge-agent/docker/$V/cdnca-node-$V-ce-linux-amd64.tar
-sha256sum -c SHA256SUMS && docker load -i cdnca-node-$V-ce-linux-amd64.tar
-mkdir -m 700 secrets
-read -rsp '节点注册密钥: ' S; echo; printf '%s\n' "$S" > secrets/registration_key; unset S
-docker run -d --name cdnca-node --restart unless-stopped --privileged --cgroupns=private --network host \
-  --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 \
-  -v cdnca-node:/var/lib/cdnca-docker -v "$PWD/secrets:/etc/cdnca-docker/secrets:ro" \
-  -e CDNCA_CONTROL_PLANE=https://<管理端> -e CDNCA_INSTALL_ARGS="<节点安装命令里的其余参数>" \
-  cdnca/node:$V-ce
+(
+  set -eu
+  umask 077
+  V=1.0.66
+  curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downloads/ce/edge-agent/docker/$V/SHA256SUMS
+  curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downloads/ce/edge-agent/docker/$V/cdnca-node-$V-ce-linux-amd64.tar
+  sha256sum -c SHA256SUMS
+  docker load -i cdnca-node-$V-ce-linux-amd64.tar
+  mkdir -m 700 secrets
+  read -rsp '节点注册密钥: ' registration_key
+  echo
+  printf '%s\n' "${registration_key:?注册密钥不能为空}" > secrets/registration_key
+  unset registration_key
+  docker run -d --name cdnca-node --restart unless-stopped --privileged --cgroupns=private --network host \
+    --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 \
+    -v cdnca-node:/var/lib/cdnca-docker -v "$PWD/secrets:/etc/cdnca-docker/secrets:ro" \
+    -e CDNCA_CONTROL_PLANE=https://console.example.com -e CDNCA_INSTALL_ARGS="${NODE_ARGS:-}" \
+    cdnca/node:$V-ce
+)
 ```
 
 节点装完出现在"待初始化"，在控制台点「初始化」后首启服务自动续装完成，不需要再执行命令；与主控同时启动、首次注册被拒时自动重试。
@@ -227,4 +253,4 @@ docker run -d --name cdnca-node --restart unless-stopped --privileged --cgroupns
 - [开发者入口](./developer/README.md)
 - [协议契约](./protocol-contracts.md)
 
-社区节点发布序号按完整 Git 历史的提交数量生成，后代提交严格递增。正式构建拒绝浅克隆；构建前先运行 `git fetch --unshallow origin` 补齐历史。节点继续拒绝低序号或同序号不同内容的包，不清空已接受的序号来升级。
+社区节点发布序号按完整 Git 历史的提交数量生成，后代提交严格递增。仅当 `git rev-parse --is-shallow-repository` 输出 `true` 时，运行 `git fetch --unshallow origin` 补齐历史。节点继续拒绝低序号或同序号不同内容的包，不清空已接受的序号来升级。

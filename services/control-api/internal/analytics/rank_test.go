@@ -114,9 +114,14 @@ func TestRankAppliesWindowAndAuthorityAfterLatestReplacement(t *testing.T) {
 		}
 		t.Run(string(dimension), func(t *testing.T) {
 			t.Parallel()
-			winner := strings.Index(query, "argMax(")
-			row := strings.Index(query, "tuple(occurred_at, site_id, node_id, "+path+", client_ip, host, country_code, carrier")
-			tieBreak := strings.Index(query, "tuple(ingested_at, occurred_at, site_id, node_id, "+path+", client_ip, host, country_code, carrier")
+			fields := "occurred_at, site_id, node_id, " + path + ", client_ip, host, country_code, carrier"
+			winner := strings.Index(query, "tupleElement(max(tuple(ingested_at,")
+			row := strings.Index(query, "tuple("+fields)
+			tieBreak := strings.Index(query, ")), 2) AS latest")
+			if dimension == RankByJA4 {
+				winner = strings.Index(query, "argMax(")
+				tieBreak = strings.Index(query, "tuple(ingested_at, "+fields+", ifNull(ja4, '')")
+			}
 			latest := strings.Index(query, "GROUP BY tenant_id, event_id")
 			window := strings.Index(query, "tupleElement(latest, 1) >= fromUnixTimestamp64Milli")
 			authority := strings.Index(query, "tupleElement(latest, 2) = toUUID")
