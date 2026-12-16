@@ -84,6 +84,16 @@ describe('节点管理 DNS配置 tab', () => {
     expect(screen.queryByRole('button', { name: /断开 DNS 服务商/ })).not.toBeInTheDocument()
   })
 
+  it('opens a saved Cloudflare default with null identifiers without asking for its secret again', async () => {
+    authenticate()
+    const fetchMock = mockAPI({ config: { ...emptyConfig, provider_type: 'cloudflare', secret_saved: true, identifiers: null } })
+    renderWithProviders(<NodeDnsPage />, ['/node/dns'])
+    expect(await screen.findByLabelText('API Token')).toHaveValue('')
+    expect(screen.getByRole('button', { name: /断开 DNS 服务商/ })).toBeEnabled()
+    expect(calls(fetchMock, '/v1/dns/platform-config', 'GET')).toHaveLength(1)
+    expect(calls(fetchMock, '/v1/dns/platform-config', 'PUT')).toHaveLength(0)
+  })
+
   it('disconnects the saved provider after confirming its name and returns the form to unconfigured', async () => {
     authenticate()
     const state: { config: Record<string, unknown> } = { config: savedConfig }

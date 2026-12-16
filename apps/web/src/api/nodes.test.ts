@@ -140,6 +140,40 @@ describe('nodesApi.get', () => {
     }
   })
 
+  it('accepts the telemetry health report of the latest heartbeat', async () => {
+    const withTelemetry = { ...inventory, presence: { ...inventory.presence,
+      telemetry_error_code: 'TELEMETRY_SOURCE_UNAVAILABLE',
+      telemetry_first_seen_at: '2026-12-16T10:56:45.030318Z',
+      telemetry_last_seen_at: '2026-12-16T11:35:30.085149Z', telemetry_count: 156 } }
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(withTelemetry))
+
+    await expect(nodesApi.get('node-detail-token', nodeID)).resolves.toEqual(withTelemetry)
+  })
+
+  it.each([
+    ['10:00:00Z', '10:00:00.100Z', true],
+    ['18:00:00+08:00', '10:00:00Z', true],
+    ['10:00:00.12Z', '10:00:00.120000Z', true],
+    ['10:00:00.123457Z', '10:00:00.123456Z', false],
+    ['10:00:00Z', '11:00:00+02:00', false],
+  ] as const)('checks telemetry instants %s to %s', async (first, last, valid) => {
+    const item = { ...inventory, presence: { ...inventory.presence, telemetry_error_code: 'SOURCE_TIMEOUT',
+      telemetry_first_seen_at: `2026-12-16T${first}`, telemetry_last_seen_at: `2026-12-16T${last}`, telemetry_count: 1 } }
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(item))
+    const request = nodesApi.get('node-detail-token', nodeID)
+    if (valid) await expect(request).resolves.toEqual(item)
+    else await expect(request).rejects.toMatchObject({ code: 'invalid_response' })
+  })
+
+  it.each([{ telemetry_count: 0 }, { telemetry_count: 1.5 }, { telemetry_count: undefined },
+    { telemetry_first_seen_at: undefined }, { telemetry_last_seen_at: null }, { telemetry_error_code: 'invalid' },
+  ])('rejects malformed telemetry %j', async (overrides) => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ ...inventory, presence: { ...inventory.presence,
+      telemetry_error_code: 'SOURCE_TIMEOUT', telemetry_first_seen_at: '2026-12-16T10:00:00Z',
+      telemetry_last_seen_at: '2026-12-16T11:00:00Z', telemetry_count: 1, ...overrides } }))
+    await expect(nodesApi.get('node-detail-token', nodeID)).rejects.toMatchObject({ code: 'invalid_response' })
+  })
+
   it('rejects an invalid node identifier before making a request', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch')
 
