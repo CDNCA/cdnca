@@ -1327,6 +1327,9 @@ func (w *Worker) waitAuthoritativeTXT(ctx context.Context, identity ChallengeIde
 
 func phaseFailure(code ErrorCode, cause error) error {
 	if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
+		if code == CodeChallengePublishFailed && errors.Is(cause, context.DeadlineExceeded) && !errors.Is(cause, context.Canceled) {
+			return &Error{Code: CodeTimeout, Temporary: true, cause: cause}
+		}
 		return contextFailure(cause)
 	}
 	switch ErrorCodeOf(cause) {

@@ -50,6 +50,10 @@ type NodeDeliveryError struct {
 	Pending []uuid.UUID
 }
 
+func (*NodeDeliveryError) ChallengeFailureDetail() (string, string, string) {
+	return "unconfirmed", "", ""
+}
+
 func (e *NodeDeliveryError) Error() string {
 	message := "ACME HTTP-01 token was not confirmed by every target node"
 	if len(e.Failed) != 0 {

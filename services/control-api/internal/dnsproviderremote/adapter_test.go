@@ -1714,3 +1714,52 @@ func TestOfficialSignatureVectors(t *testing.T) {
 		t.Fatalf("DNS.COM signature = %q", got)
 	}
 }
+
+func TestCloudflareTXTFailureDetails(t *testing.T) {
+	for _, tt := range []struct {
+		kind         string
+		status, code int
+		want         ErrorCode
+	}{
+		{"credentials", 403, 9109, CodeCredentialsRejected},
+		{"limited", 429, 1015, CodeRateLimited},
+		{"unavailable", 503, 0, CodeUnavailable},
+		{"zone", 200, 0, CodeInvalidResponse},
+	} {
+		t.Run(tt.kind, func(t *testing.T) {
+			calls := 0
+			adapter, source := newProviderTestAdapter(t, ProviderConfig{
+				ProviderType: providerCloudflare, ZoneName: testZone,
+				Credentials: map[string]string{"api_token": "private-test-token"},
+			}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.Method == http.MethodGet {
+					zones := []any{map[string]any{"id": "zone-cf", "name": testZone}}
+					if tt.kind == "zone" {
+						zones = zones[:0]
+					}
+					writeTestJSON(t, w, map[string]any{"success": true, "result": zones})
+					return
+				}
+				w.Header().Set("Retry-After", "37")
+				w.WriteHeader(tt.status)
+				writeTestJSON(t, w, map[string]any{"success": false, "errors": []any{map[string]any{"code": tt.code, "message": "private-test-token " + testValue}}})
+			}), time.Second)
+			_, err := adapter.PresentTXT(t.Context(), testChallenge())
+			var remote *Error
+			if !errors.As(err, &remote) || remote.Code != tt.want || tt.kind == "limited" && remote.RetryAfter != 37*time.Second || !source.credentialsCleared() {
+				t.Fatalf("classification or credentials: %v", err)
+			}
+			if tt.kind == "zone" && calls != 1 || tt.kind != "zone" && calls != 2 {
+				t.Fatalf("calls = %d", calls)
+			}
+			got := acmeworker.PublicReason(acmeworker.TerminalFailure(acmeworker.CodeChallengePublishFailed, err))
+			if want := "dns01|" + tt.kind + "|example.test|_acme-challenge.example.test"; got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+			if got := acmeworker.PublicReason(acmeworker.TerminalFailure(acmeworker.CodeChallengeCleanupFailed, err)); got != "" {
+				t.Fatal(got)
+			}
+		})
+	}
+}

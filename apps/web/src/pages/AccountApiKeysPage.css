@@ -525,6 +525,8 @@
 .account-api-keys-page .account-api-key-scope-revoked-note {
   color: var(--cdnca-color-warning);
   font-size: 12px;
+}
+
 /* AA-UI01：白名单草稿冲突就地提示，左右对照当前已保存与你的修改。 */
 .account-api-key-allowlist-conflict {
   margin-top: 4px;

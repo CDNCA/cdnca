@@ -51,6 +51,14 @@ const zhCN = {
   certificate_issuance_failed: '证书签发失败',
   acme_order_failed: '证书签发机构未完成订单',
   certificate_order_failed: '证书订单处理失败',
+  deliveryUnconfirmed: '部分节点尚未确认 HTTP-01 验证文件，请检查节点在线状态和配置发布结果',
+  txt_credentials: 'DNS 服务商拒绝了请求，请核对账号凭据和解析区写入权限',
+  txt_zone: '无法确认解析区，请核对托管账号和授权范围',
+  txt_limited: 'DNS 服务商限制了请求频率，请稍后再试',
+  txt_quota: 'DNS 记录数已达上限，请检查服务商配额',
+  txt_timeout: 'DNS 请求超时，TXT 写入结果待核对，请勿重复添加',
+  txt_unavailable: 'DNS 服务暂不可用，请核对 TXT 记录是否已写入',
+  txtRecord: '解析区 {{zone}} · TXT 记录 {{record}}',
   unknown: '证书申请失败',
   retrying: '重试中：{{reason}}',
   expandReason: '展开原因',
@@ -106,6 +114,14 @@ const enUS: Messages = {
   certificate_issuance_failed: 'Certificate issuance failed',
   acme_order_failed: 'The certificate authority did not complete the order',
   certificate_order_failed: 'The certificate order failed',
+  deliveryUnconfirmed: 'Some nodes have not confirmed the HTTP-01 file. Check node health and configuration delivery.',
+  txt_credentials: 'The DNS provider rejected the request. Check the credentials and zone write permissions.',
+  txt_zone: 'The zone could not be verified. Check the hosting account and its access to this zone.',
+  txt_limited: 'The DNS provider rate limited the request. Try again later.',
+  txt_quota: 'The DNS record limit was reached. Check the provider quota.',
+  txt_timeout: 'The DNS request timed out. Check the TXT record before adding it again.',
+  txt_unavailable: 'DNS service is unavailable. Check whether the TXT record was created.',
+  txtRecord: 'Zone {{zone}} · TXT record {{record}}',
   unknown: 'Certificate request failed',
   retrying: 'Retrying: {{reason}}',
   expandReason: 'Show full reason',
@@ -124,8 +140,8 @@ for (const [locale, messages] of Object.entries({ 'zh-CN': zhCN, 'en-US': enUS, 
   i18n.addResourceBundle(locale, 'certificateFailureCodes', messages, true, true)
 }
 
-const messageKeys = new Set(['unknown', 'retrying', 'expandReason', 'collapseReason'])
-const knownCodes = new Set(Object.keys(zhCN).filter((code) => !messageKeys.has(code)))
+const messageKeys = new Set(['unknown', 'retrying', 'expandReason', 'collapseReason', 'deliveryUnconfirmed', 'txtRecord'])
+const knownCodes = new Set(Object.keys(zhCN).filter((code) => !messageKeys.has(code) && !code.startsWith('txt_')))
 
 // certificateFailureMessage renders a known code; unknown codes (never the raw
 // code, which may carry CA text) fall back to the generic message.
@@ -133,25 +149,32 @@ export function certificateFailureMessage(code: string, t: TFunction<'certificat
   return knownCodes.has(code) ? t(code as keyof typeof zhCN) : t('unknown')
 }
 
-// certificateOrderFailureText is the final failure, or for an order that is
-// still in progress the reason of its last retry (retry_error_code).
+// Keep the category and detail on the same attempt, even after a retry succeeds.
 export function certificateOrderFailureText(
-  order: { status: string, failure_code?: string, retry_error_code?: string },
+  order: { status: string, challenge_type: string, domains: readonly string[], failure_code?: string, failure_reason?: string,
+    retry_error_code?: string, retry_error_reason?: string },
   t: TFunction<'certificateFailureCodes'>,
-): string | undefined {
-  if (order.failure_code) return certificateFailureMessage(order.failure_code, t)
-  if (order.retry_error_code && ['pending', 'validating', 'issuing'].includes(order.status)) {
-    return t('retrying', { reason: certificateFailureMessage(order.retry_error_code, t) })
+): { category?: string, reason?: string } {
+  const retry = !order.failure_code && ['pending', 'validating', 'issuing'].includes(order.status)
+  const code = retry ? order.retry_error_code : order.failure_code
+  if (!code) return {}
+  let category = certificateFailureMessage(code, t)
+  let reason = (retry ? order.retry_error_reason : order.failure_reason) || undefined
+  if (code === 'acme_challenge_publish_failed' || (code === 'acme_timeout' && reason?.startsWith('dns01|'))) {
+    const detail = reason
+    reason = undefined
+    if (order.challenge_type === 'http-01' && detail === 'http01|unconfirmed') {
+      category = t('deliveryUnconfirmed')
+    } else if (order.challenge_type === 'dns-01' && detail) {
+      const match = /^dns01\|(credentials|zone|limited|quota|timeout|unavailable)\|([a-z0-9.-]+)\|_acme-challenge\.([a-z0-9.-]+)$/.exec(detail)
+      if (match && (code !== 'acme_timeout' || match[1] === 'timeout')) {
+        const [, kind, zone, name] = match
+        if ((name === zone || name.endsWith(`.${zone}`)) && order.domains.some((domain) => domain === name || domain === `*.${name}`)) {
+          category = t(`txt_${kind}` as keyof Messages)
+          reason = t('txtRecord', { zone, record: `_acme-challenge.${name}` })
+        }
+      }
+    }
   }
-  return undefined
-}
-
-// certificateOrderFailureReason is the CA's own explanation (redacted by the
-// server, at most 512 characters) of the failure or retry the text above shows.
-export function certificateOrderFailureReason(
-  order: { status: string, failure_code?: string, failure_reason?: string, retry_error_code?: string, retry_error_reason?: string },
-): string | undefined {
-  if (order.failure_code) return order.failure_reason || undefined
-  if (order.retry_error_code && ['pending', 'validating', 'issuing'].includes(order.status)) return order.retry_error_reason || undefined
-  return undefined
+  return { category: retry ? t('retrying', { reason: category }) : category, reason }
 }

@@ -139,6 +139,44 @@ describe('CertificateOrdersPage', () => {
     expect(screen.queryByText(/acme_/)).not.toBeInTheDocument()
   })
 
+  it('distinguishes TXT write errors from unconfirmed HTTP-01 delivery without displaying raw diagnostics', async () => {
+    authenticate()
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ items: [
+      { ...renewalOrder, challenge_type: 'dns-01', failure_code: 'acme_challenge_publish_failed',
+        failure_reason: 'dns01|credentials|example.net|_acme-challenge.renew.example.net' },
+      { ...activeOrder, status: 'validating', not_after: undefined, issued_asset_id: undefined, issued_version_id: undefined,
+        issued_at: undefined, retry_error_code: 'acme_challenge_publish_failed', retry_error_reason: 'http01|unconfirmed' },
+    ] }))
+    renderWithProviders(<CertificateOrdersPage />, ['/site/cert/orders'])
+    expect(await screen.findByText(/DNS 服务商拒绝了请求/)).toBeInTheDocument()
+    expect(screen.getByText(/解析区 example.net.*_acme-challenge.renew.example.net/)).toBeInTheDocument()
+    expect(screen.getByText(/重试中：部分节点尚未确认 HTTP-01 验证文件/)).toBeInTheDocument()
+    expect(screen.queryByText(/dns01\||http01\||DNS TXT 或节点验证文件/)).not.toBeInTheDocument()
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['dns01|credentials|other.net|_acme-challenge.renew.example.net', 'dns01|unknown|example.net|private-value', 'http01|unconfirmed|private-value', 'private-value'])(
+    'does not print unverified publication details %s', async (failure_reason) => {
+      authenticate()
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ items: [
+        { ...renewalOrder, failure_code: 'acme_challenge_publish_failed', failure_reason },
+      ] }))
+      renderWithProviders(<CertificateOrdersPage />, ['/site/cert/orders'])
+      expect(await screen.findByText(/写入验证记录失败/)).toBeInTheDocument()
+      expect(screen.queryByText(/private-value|dns01\||http01\|/)).not.toBeInTheDocument()
+    },
+  )
+
+  it('keeps a timed-out TXT write distinct from propagation and an ordinary timeout', async () => {
+    authenticate()
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ items: [
+      { ...renewalOrder, failure_code: 'acme_timeout', failure_reason: 'dns01|timeout|example.net|_acme-challenge.renew.example.net' },
+    ] }))
+    renderWithProviders(<CertificateOrdersPage />, ['/site/cert/orders'])
+    expect(await screen.findByText(/TXT 写入结果待核对/)).toBeInTheDocument()
+    expect(screen.queryByText(/dns01\|/)).not.toBeInTheDocument()
+  })
+
   // 独立申请记录页同样显示 CA 原因。
   it('shows the CA reason after the failure category', async () => {
     authenticate()

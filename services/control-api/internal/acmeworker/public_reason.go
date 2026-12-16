@@ -22,16 +22,34 @@ var (
 	reasonSpacePattern = regexp.MustCompile(`\s+`)
 )
 
-// PublicReason is the CA's own explanation of why err failed, fit to show the
-// certificate owner next to the failure category: the
-// ACME problem detail of the failed authorization or request, with URLs,
-// e-mail addresses and token-like strings replaced, control characters
-// removed and at most PublicReasonLimit runes. Empty for any cause that is
-// not an ACME problem (those may quote local addresses or values).
+// PublicReason exposes only a bounded challenge diagnostic or a redacted
+// ACME problem. Never render provider messages, TXT values or node IDs.
 func PublicReason(err error) string {
 	var workerErr *Error
 	if errors.As(err, &workerErr) {
 		err = workerErr.cause
+		if workerErr.Code == CodeChallengePublishFailed || workerErr.Code == CodeTimeout {
+			var detail interface {
+				ChallengeFailureDetail() (string, string, string)
+			}
+			if !errors.As(err, &detail) {
+				return ""
+			}
+			kind, zone, owner := detail.ChallengeFailureDetail()
+			if workerErr.Code == CodeTimeout && kind != "timeout" {
+				return ""
+			}
+			switch kind {
+			case "unconfirmed":
+				return "http01|unconfirmed"
+			case "credentials", "limited", "quota", "timeout", "zone", "unavailable":
+				name, ok := strings.CutPrefix(owner, "_acme-challenge.")
+				if ok && len(owner) <= 253 && validDNSName(zone) && validDNSName(name) && (name == zone || strings.HasSuffix(name, "."+zone)) {
+					return "dns01|" + kind + "|" + zone + "|" + owner
+				}
+			}
+			return ""
+		}
 	}
 	if err == nil {
 		return ""

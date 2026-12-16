@@ -157,6 +157,18 @@ func (a *Adapter) Ready() error {
 	return nil
 }
 
+// Only the name and zone already checked by resolve may leave the adapter.
+// Keep the original error available for recovery, retry and proxy handling.
+type dnsPublishFailure struct {
+	error
+	kind, zone, owner string
+}
+
+func (e *dnsPublishFailure) Unwrap() error { return e.error }
+func (e *dnsPublishFailure) ChallengeFailureDetail() (string, string, string) {
+	return e.kind, e.zone, strings.TrimSuffix(e.owner, ".")
+}
+
 func (a *Adapter) PresentTXT(
 	ctx context.Context,
 	challenge acmeworker.ChallengeIdentity,
@@ -188,7 +200,28 @@ func (a *Adapter) PresentTXT(
 	}
 	created, err := provider.present(ctx, config, owner, relative, challenge.ExactValue)
 	if err != nil {
-		return acmeworker.RemoteTXTHandle{}, lease.finish(ctx, a, config, owner, err)
+		outcome := lease.finish(ctx, a, config, owner, err)
+		if outcome != err { // A failed credential fence takes precedence.
+			return acmeworker.RemoteTXTHandle{}, outcome
+		}
+		var kind string
+		switch ErrorCodeOf(err) {
+		case CodeCredentialsRejected:
+			kind = "credentials"
+		case CodeZoneNotHosted:
+			kind = "zone"
+		case CodeRateLimited:
+			kind = "limited"
+		case CodeRecordLimitExceeded:
+			kind = "quota"
+		case CodeTimeout:
+			kind = "timeout"
+		case CodeUnavailable:
+			kind = "unavailable"
+		default:
+			return acmeworker.RemoteTXTHandle{}, err
+		}
+		return acmeworker.RemoteTXTHandle{}, &dnsPublishFailure{err, kind, config.ZoneName, owner}
 	}
 	handle, err := encodeHandle(challenge, config, created, a.keyring)
 	if outcome := lease.finish(ctx, a, config, owner, err); outcome != nil {

@@ -49,6 +49,9 @@ func (p *cloudflareProvider) present(
 ) (recordHandle, error) {
 	zoneID, err := p.zoneID(ctx, config)
 	if err != nil {
+		if ErrorCodeOf(err) == CodeInvalidResponse || ErrorCodeOf(err) == CodeRecordMismatch {
+			err = &dnsPublishFailure{err, "zone", config.ZoneName, owner}
+		}
 		return recordHandle{}, err
 	}
 	payload, err := json.Marshal(struct {

@@ -1,6 +1,7 @@
 package acmeworker
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -9,7 +10,13 @@ import (
 	"golang.org/x/crypto/acme"
 )
 
-// 申请记录显示 CA 返回的具体原因，但去掉 URL、邮箱、令牌，限 512 字符。
+type txtTimeout struct{ error }
+
+func (e txtTimeout) Unwrap() error { return e.error }
+func (txtTimeout) ChallengeFailureDetail() (string, string, string) {
+	return "timeout", "example.net", "_acme-challenge.renew.example.net"
+}
+
 func TestPublicReason(t *testing.T) {
 	authorization := &acme.AuthorizationError{URI: "https://ca.test/acme/authz/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789", Identifier: "www.example.test",
 		Errors: []error{&acme.Error{StatusCode: 403, ProblemType: "urn:ietf:params:acme:error:unauthorized",
@@ -33,6 +40,8 @@ func TestPublicReason(t *testing.T) {
 			"Error creating new order; bad_.example.test: Domain name contains an invalid character"},
 		{"non acme cause", failure(CodeChallengeUnavailable, errors.New("dial tcp 10.0.0.1:443: secret=abc")), ""},
 		{"no cause", failure(CodeOrderRejected, nil), ""},
+		{"txt timeout", phaseFailure(CodeChallengePublishFailed, txtTimeout{context.DeadlineExceeded}), "dns01|timeout|example.net|_acme-challenge.renew.example.net"},
+		{"cleanup timeout", phaseFailure(CodeChallengeCleanupFailed, txtTimeout{context.DeadlineExceeded}), ""},
 		{"plain", errors.New("boom"), ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
