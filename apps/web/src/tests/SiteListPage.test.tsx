@@ -1588,6 +1588,41 @@ describe('SiteListPage', () => {
     expect(screen.getByRole('checkbox', { name: site.domain })).not.toBeChecked()
   })
 
+  it('refreshes list versions before batch delete so a site changed after page load does not conflict', async () => {
+    authenticate('admin')
+    let listCalls = 0
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input)
+      if (url.startsWith('/v1/sites?')) {
+        listCalls += 1
+        // The site was changed (cert binding / HTTPS toggle) after the
+        // list first loaded: the server now reports a newer version.
+        return Promise.resolve(response([{ ...site, version: listCalls === 1 ? 7 : 9 }]))
+      }
+      if (url === '/v1/sites/batch-action' && init?.method === 'POST') {
+        return Promise.resolve(jsonResponse({ items: [{ id: site.id, status: 'deleted' }] }))
+      }
+      return Promise.reject(new Error(`unexpected request ${url}`))
+    })
+    const user = userEvent.setup({ delay: null })
+    renderWithProviders(<SiteListPage />, ['/site/list'])
+    await screen.findByText(site.domain)
+
+    await user.click(screen.getByRole('checkbox', { name: site.domain }))
+    await user.click(screen.getByRole('button', { name: /更多操作/ }))
+    await user.click(await screen.findByText('删除'))
+    const confirm = await findDialog('批量删除')
+    await user.click(within(confirm).getByRole('button', { name: '确认删除' }))
+
+    const result = await findDialog('批量操作结果')
+    expect(within(result).getByText('已删除')).toBeInTheDocument()
+    const write = fetchSpy.mock.calls.find(([url]) => String(url) === '/v1/sites/batch-action')
+    expect(JSON.parse(String(write?.[1]?.body))).toEqual({
+      action: 'delete',
+      items: [{ id: site.id, expected_version: 9 }],
+    })
+  })
+
   it('renders ordered successes and stable item failure codes', async () => {
     authenticate('admin')
     const second: SiteListItem = {

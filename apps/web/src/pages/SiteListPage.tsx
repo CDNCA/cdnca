@@ -2393,9 +2393,25 @@ function SiteListPageSession({
     })
   }, [batchLocked, canManageSites, currentBatchSessionAccess])
 
-  const openBatchAction = useCallback((action: BatchSiteAction, items = selectedItems) => {
-    openBatchTargets(action, items.map(({ id, domain, version }) => ({ id, domain, version })))
-  }, [openBatchTargets, selectedItems])
+  const openBatchAction = useCallback(async (action: BatchSiteAction, items = selectedItems) => {
+    if (!canManageSites || batchLocked || items.length === 0 ||
+      !currentBatchSessionAccess(action)) return
+    // The list does not auto-refresh (refetchOnWindowFocus is off), so a
+    // site changed after page load (certificate binding, HTTPS toggle,
+    // another session) leaves the row version stale and the batch action
+    // fails per item with version_conflict. Refresh the list first and
+    // build the targets from the latest versions; the confirm dialog
+    // still shows exactly which sites will be acted on. If the refresh
+    // fails, fall back to the row versions and let the server judge.
+    // Manual UUID+version targets (SiteBatchInputModal) keep the
+    // versions the operator typed and do not go through here.
+    const fresh = await query.refetch().catch(() => null)
+    const freshById = new Map((fresh?.data?.items ?? []).map((item) => [item.id, item]))
+    openBatchTargets(action, items.map((item) => {
+      const latest = freshById.get(item.id)
+      return { id: item.id, domain: item.domain, version: latest?.version ?? item.version }
+    }))
+  }, [batchLocked, canManageSites, currentBatchSessionAccess, openBatchTargets, query, selectedItems])
 
   // A row's 重新生成 is one site's action, worded for that site.
   // 10-27 用户：失败弹窗里点「重新生成」已是确认，直接提交，不再弹确认框和结果框。
