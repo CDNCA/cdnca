@@ -25,6 +25,33 @@ func TestNormalizeProviderRetryAfterBoundsDurableHint(t *testing.T) {
 	}
 }
 
+func TestBackoffHonorsProviderRetryAfterBeyondLocalExponentialCap(t *testing.T) {
+	reconciler := &Reconciler{
+		initialBackoff: time.Millisecond,
+		maximumBackoff: 8 * time.Millisecond,
+		jitterFraction: 0,
+		random:         func() float64 { return 0.5 },
+	}
+	for _, test := range []struct {
+		name       string
+		retryAfter time.Duration
+		want       time.Duration
+	}{
+		{name: "within local cap", retryAfter: 4 * time.Millisecond, want: 4 * time.Millisecond},
+		{name: "provider hint exceeds local cap", retryAfter: 37 * time.Second, want: 37 * time.Second},
+		{name: "provider hint is bounded", retryAfter: 2 * time.Hour, want: time.Hour},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := reconciler.backoff(1, test.retryAfter); got != test.want {
+				t.Fatalf("backoff(1, %s) = %s, want %s", test.retryAfter, got, test.want)
+			}
+		})
+	}
+	if got := reconciler.backoff(20, 0); got != reconciler.maximumBackoff {
+		t.Fatalf("backoff without provider hint = %s, want local cap %s", got, reconciler.maximumBackoff)
+	}
+}
+
 func TestDurableRetryAfterExhaustionPreservesPropagatingRecovery(t *testing.T) {
 	now := time.Date(2026, 8, 6, 10, 0, 0, 0, time.UTC)
 	checker, request := newHealthyReconcileFixture(t, now)

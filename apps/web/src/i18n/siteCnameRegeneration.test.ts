@@ -31,4 +31,13 @@ describe('siteCnameRegenerationMessages', () => {
       }
     }
   })
+
+  it('states the five retry limit and asks users to verify uncertain writes', () => {
+    const zh = siteCnameRegenerationMessages['zh-CN'].failures
+    const en = siteCnameRegenerationMessages['en-US'].failures
+    expect(zh.dns_provider_retries_exhausted).toContain('重试 5 次')
+    expect(en.dns_provider_retries_exhausted).toContain('five retries')
+    expect(zh.dns_provider_outcome_unconfirmed).toContain('解析记录')
+    expect(en.dns_provider_outcome_unconfirmed).toContain('records')
+  })
 })

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/cdnca/cdnca/services/control-api/internal/dnsacme"
 	"github.com/cdnca/cdnca/services/control-api/internal/dnscheck"
@@ -81,6 +82,9 @@ func (snapshot *OwnerSnapshot) OwnerRecords(ctx context.Context, tenantID, siteI
 		if failure, ok := definitiveSnapshotFailure(err); ok {
 			return nil, failure
 		}
+		if retry, ok := transientSnapshotFailure(err); ok {
+			return nil, retry
+		}
 		return nil, ErrUnavailable
 	}
 	return providerRecords(records), nil
@@ -110,6 +114,34 @@ func definitiveSnapshotFailure(err error) (OwnerSnapshotFailure, bool) {
 		return OwnerSnapshotFailure{Code: string(remote.Code)}, true
 	}
 	return OwnerSnapshotFailure{}, false
+}
+
+func transientSnapshotFailure(err error) (OwnerSnapshotRetry, bool) {
+	var remote *dnsproviderremote.Error
+	if !errors.As(err, &remote) || !remote.Temporary && remote.RetryAfter <= 0 {
+		return OwnerSnapshotRetry{}, false
+	}
+	return OwnerSnapshotRetry{
+		Code: string(remote.Code), RetryAfter: min(time.Hour, max(remote.RetryAfter, 0)),
+	}, true
+}
+
+// OwnerSnapshotRetry keeps a provider's bounded backoff hint while the caller
+// treats the read failure as unavailable.
+type OwnerSnapshotRetry struct {
+	Code       string
+	RetryAfter time.Duration
+}
+
+func (retry OwnerSnapshotRetry) Error() string {
+	if retry.Code == "" {
+		return "dns provider snapshot retry"
+	}
+	return "dns provider snapshot retry: " + retry.Code
+}
+func (retry OwnerSnapshotRetry) Unwrap() error { return ErrUnavailable }
+func (retry OwnerSnapshotRetry) ProviderRetryAfter() time.Duration {
+	return retry.RetryAfter
 }
 
 // OwnerSnapshotFailure is a provider answer that a retry cannot change (the

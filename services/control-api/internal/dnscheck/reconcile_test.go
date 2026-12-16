@@ -357,7 +357,7 @@ func TestProviderOperationUsesCanonicalRecordIDForUpdateAndDelete(t *testing.T) 
 			result := reconciler.executeProviderOperation(t.Context(), OperationResult{
 				ClientRequestID: "dns-request", Status: OperationRunning, ReportSequence: 1,
 				Operation: ProviderOperation{Action: action, RecordID: "record-valid"},
-			}, request, request.Provider.Revision)
+			}, request, request.Provider.Revision, false)
 			if result.Status != OperationSucceeded || result.ProviderRecordID != "record-valid" {
 				t.Fatalf("executeProviderOperation(%s) = %#v", action, result)
 			}

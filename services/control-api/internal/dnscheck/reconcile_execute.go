@@ -108,6 +108,7 @@ func (r *Reconciler) executeApplyDurable(
 					return result, err
 				}
 			}
+			recoveryProbe := isUnknownProviderOutcome(result.Operations[index].ErrorCode)
 			result.Operations[index].Status = OperationPlanned
 			result.Operations[index].ErrorClass = ProviderErrorNone
 			result.Operations[index].ErrorCode = ""
@@ -117,7 +118,7 @@ func (r *Reconciler) executeApplyDurable(
 			if err := checkpointResult(ctx, checkpoint, result); err != nil {
 				return result, err
 			}
-			operation := r.executeProviderOperation(ctx, result.Operations[index], prepared.request, revision)
+			operation := r.executeProviderOperation(ctx, result.Operations[index], prepared.request, revision, recoveryProbe)
 			result.Operations[index] = operation
 			result.ProviderRevision = maximumRevision(result.ProviderRevision, operation.ProviderRevision)
 			result.UpdatedAt = r.now().UTC()
@@ -366,6 +367,7 @@ func (r *Reconciler) executeCommitDurable(
 				return result, err
 			}
 		}
+		recoveryProbe := isUnknownProviderOutcome(item.ErrorCode)
 		item.Status = OperationPlanned
 		item.ErrorClass = ProviderErrorNone
 		item.ErrorCode = ""
@@ -377,7 +379,7 @@ func (r *Reconciler) executeCommitDurable(
 		if err := checkpointResult(ctx, checkpoint, result); err != nil {
 			return result, err
 		}
-		item = r.executeProviderOperation(ctx, item, checkRequest, revision)
+		item = r.executeProviderOperation(ctx, item, checkRequest, revision, recoveryProbe)
 		result.DeferredDeletes[index] = item
 		result.ProviderRevision = maximumRevision(result.ProviderRevision, item.ProviderRevision)
 		result.UpdatedAt = r.now().UTC()
@@ -444,7 +446,13 @@ func (r *Reconciler) readProviderRevision(ctx context.Context, request CheckRequ
 	return 0, lastClass, lastCode, false
 }
 
-func (r *Reconciler) executeProviderOperation(ctx context.Context, result OperationResult, request CheckRequest, expectedRevision int64) OperationResult {
+func (r *Reconciler) executeProviderOperation(
+	ctx context.Context,
+	result OperationResult,
+	request CheckRequest,
+	expectedRevision int64,
+	recoveryProbe bool,
+) OperationResult {
 	mutation := ProviderMutation{
 		ClientRequestID: result.ClientRequestID, TenantID: request.TenantID, SiteID: request.SiteID,
 		ZoneID: request.Provider.ZoneID, ExpectedRevision: expectedRevision, Operation: result.Operation,
@@ -457,7 +465,20 @@ func (r *Reconciler) executeProviderOperation(ctx context.Context, result Operat
 		result.ReportSequence++
 		return result
 	}
-	for attempt := 1; attempt <= r.providerAttempts; attempt++ {
+	remaining := MaximumProviderCallsPerOperation - attemptBase
+	attemptLimit := min(r.providerAttempts, remaining)
+	if attemptLimit < 1 {
+		result.Status = OperationPermanentFailed
+		result.ErrorClass = ProviderErrorPermanent
+		result.ErrorCode = ProviderRetriesExhaustedCode
+		if recoveryProbe {
+			result.ErrorCode = ProviderOutcomeUnconfirmedCode
+		}
+		result.RetryAfter = 0
+		result.ReportSequence++
+		return result
+	}
+	for attempt := 1; attempt <= attemptLimit; attempt++ {
 		result.Attempts = attemptBase + attempt
 		attemptContext, cancel := context.WithTimeout(ctx, r.providerTimeout)
 		providerResult, err := r.provider.Mutate(attemptContext, mutation)
@@ -500,12 +521,31 @@ func (r *Reconciler) executeProviderOperation(ctx context.Context, result Operat
 		result.RetryAfter = normalizeProviderRetryAfter(retryAfter)
 		result.Status = operationFailureStatus(class)
 		result.ReportSequence++
-		if code == "provider_recovery_pending" || code == "provider_recovery_persistence_failed" {
+		if isUnknownProviderOutcome(code) {
+			if result.Attempts >= MaximumProviderCallsPerOperation {
+				result.Status = OperationPermanentFailed
+				result.ErrorClass = ProviderErrorPermanent
+				result.ErrorCode = ProviderOutcomeUnconfirmedCode
+				result.RetryAfter = 0
+				result.ReportSequence++
+				return result
+			}
 			result.Status = OperationRunning
 			return result
 		}
-		if !retryableProviderClass(class) || attempt == r.providerAttempts {
-			if attempt == r.providerAttempts && retryableProviderClass(class) && result.RetryAfter > 0 {
+		if !retryableProviderClass(class) {
+			return result
+		}
+		if result.Attempts >= MaximumProviderCallsPerOperation {
+			result.Status = OperationPermanentFailed
+			result.ErrorClass = ProviderErrorPermanent
+			result.ErrorCode = ProviderRetriesExhaustedCode
+			result.RetryAfter = 0
+			result.ReportSequence++
+			return result
+		}
+		if attempt == attemptLimit {
+			if result.RetryAfter > 0 {
 				result.Status = OperationRunning
 			}
 			return result
@@ -528,6 +568,10 @@ func (r *Reconciler) executeProviderOperation(ctx context.Context, result Operat
 	return result
 }
 
+func isUnknownProviderOutcome(code string) bool {
+	return code == "provider_recovery_pending" || code == "provider_recovery_persistence_failed"
+}
+
 func (r *Reconciler) backoff(attempt int, retryAfter time.Duration) time.Duration {
 	exponent := attempt - 1
 	if exponent > 30 {
@@ -542,11 +586,12 @@ func (r *Reconciler) backoff(attempt int, retryAfter time.Duration) time.Duratio
 		random = 0.5
 	}
 	delay := time.Duration(base * (1 + (2*random-1)*r.jitterFraction))
-	if retryAfter > delay {
-		delay = retryAfter
-	}
 	if delay > r.maximumBackoff {
 		delay = r.maximumBackoff
+	}
+	retryAfter = normalizeProviderRetryAfter(retryAfter)
+	if retryAfter > delay {
+		delay = retryAfter
 	}
 	if delay < 0 {
 		return 0
