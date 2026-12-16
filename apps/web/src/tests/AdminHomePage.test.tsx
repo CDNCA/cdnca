@@ -8,7 +8,7 @@ import i18n, { changeLocale } from '../i18n'
 import { DashboardAnalyticsView } from '../components/DashboardOverview'
 import { RouteErrorBoundary } from '../components/RouteErrorBoundary'
 import { AdminHomePage } from '../pages/AdminHomePage'
-import { peakHourlyBandwidth } from '../pages/adminHomeMetrics'
+import { operationDayLabel, peakHourlyBandwidth } from '../pages/adminHomeMetrics'
 import type { AdminDashboard, DashboardAnalyticsOverview } from '../api/dashboard'
 import { authResponse, principal } from '../test/fixtures'
 import { renderWithProviders } from '../test/render'
@@ -299,11 +299,23 @@ describe('AdminHomePage', () => {
     expect(activeHoverTab.style.getPropertyValue('background')).toBe('rgb(45 140 240 / 12%)')
   })
 
-  it('wires operation chart container resizing and cleanup for sidebar transitions', () => {
+  it('paints operation bars at their final height and keeps sidebar resizing and cleanup', () => {
     const panel = adminHomeSource.slice(adminHomeSource.indexOf('function DashboardOperationPanel('), adminHomeSource.indexOf('function DashboardBlock('))
-    expect(panel).toContain('observer = new ResizeObserver(() => chart?.resize())')
-    expect(panel).toContain('observer.observe(containerRef.current)')
+    expect(panel).toContain('animation: false')
+    expect(panel).toContain('observer = observeDashboardChartSize(containerRef.current, chart)')
     expect(panel).toContain('observer?.disconnect()')
+  })
+
+  it('only transitions the complete overview plots when motion is allowed', () => {
+    const style = document.createElement('style')
+    style.textContent = styles
+    document.head.append(style)
+    const media = [...style.sheet!.cssRules].filter((rule): rule is CSSMediaRule =>
+      rule instanceof CSSMediaRule && rule.media.mediaText === '(prefers-reduced-motion: no-preference)')
+    style.remove()
+    const plots = media.flatMap(rule => [...rule.cssRules]).find((rule): rule is CSSStyleRule =>
+      rule instanceof CSSStyleRule && rule.selectorText.includes('.analytics-trend-chart') && rule.selectorText.includes('.dashboard-operation-chart__plot'))
+    expect(plots?.style.animation).toContain('dashboard-plot-in')
   })
 
   it('keeps axes, tooltip configuration, and an empty graphic when chart series have no points', () => {
@@ -359,7 +371,7 @@ describe('AdminHomePage', () => {
     const [url, init] = dashboardFetchCalls(fetchSpy)[0]
     const parsed = new URL(String(url), 'https://web.test')
     expect(parsed.pathname).toBe('/v1/admin/dashboard')
-    expect(Object.fromEntries(parsed.searchParams)).toEqual({ range: 'seven_days', timezone: 'Asia/Shanghai' })
+    expect(Object.fromEntries(parsed.searchParams)).toEqual({ range: 'seven_days', timezone: 'Asia/Shanghai', view: 'home' })
     expect(init).toEqual(expect.objectContaining({
       credentials: 'include', headers: { Authorization: `Bearer ${accessToken}` }, signal: expect.any(AbortSignal),
     }))
@@ -500,6 +512,117 @@ describe('AdminHomePage', () => {
       .map((url) => ({ from: url.searchParams.get('from'), to: url.searchParams.get('to') }))
   }
 
+  it('shows summary and trend while optional home metrics are still pending, then fills the real metrics', async () => {
+    authenticateAdmin()
+    const fixture = analyticsFixtures()
+    const metrics = deferred<void>()
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input), 'https://web.test')
+      if (url.pathname === '/v1/admin/dashboard') return json(adminDashboard())
+      if (url.pathname.endsWith('/analytics/summary')) return json({ data: fixture.summary, meta: fixture.meta })
+      if (url.pathname.endsWith('/analytics/hourly-trend')) return json({ data: fixture.trend, meta: fixture.meta })
+      const dimension = url.pathname.match(/\/analytics\/top\/(domain|url|ip|region)$/)?.[1]
+      if (dimension) return fixture.rank(dimension)
+      await metrics.promise
+      if (url.pathname.endsWith('/analytics/blocked-ip-count')) return json({ blocked_ip_count: 7, meta: fixture.meta })
+      if (url.pathname.endsWith('/analytics/blocked-ip-trend')) return json({ data: [], meta: fixture.meta })
+      return analyticsFallbackResponse()
+    })
+    renderWithProviders(<AdminHomePage />, ['/admin-home'])
+
+    await waitFor(() => expect(analyticsFetchCalls(fetchSpy)).toHaveLength(9))
+    await waitFor(() => expect(screen.getByText('请求数', { selector: 'dt' }).parentElement).toHaveTextContent('42次'))
+    expect(screen.getByRole('tab', { name: '带宽' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: '拉黑IP数' })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByText('拉黑IP数', { selector: 'dt' }).parentElement).not.toHaveTextContent('7个')
+
+    await act(async () => metrics.resolve())
+    await waitFor(() => expect(screen.getByText('拉黑IP数', { selector: 'dt' }).parentElement).toHaveTextContent('7个'))
+    expect(screen.getByRole('tab', { name: '拉黑IP数' })).toHaveAttribute('aria-disabled', 'false')
+    expect(analyticsFetchCalls(fetchSpy)).toHaveLength(9)
+  })
+
+  it('renders the server today snapshot immediately and shares a real seven-day read on demand', async () => {
+    authenticateAdmin()
+    const summary = { metric_version: 1, request_count: '999', request_bytes: '0', response_bytes: '0', total_bytes: '0',
+      average_bandwidth_bps: 0, status_2xx: '999', status_3xx: '0', status_4xx: '0', status_5xx: '0', security_events: '0' }
+    const fetchSpy = mockFullAnalyticsFetch((range) => ({
+      ...adminDashboard(range, { available: true, value: { summary, trend: [{ ...summary, hour: '2026-07-31T00:00:00Z' }], top: [] } }),
+      analytics_range: 'today',
+    }))
+    renderWithProviders(<AdminHomePage />, ['/admin-home'])
+    const count = () => screen.getByText('请求数', { selector: 'dt' }).parentElement
+    await waitFor(() => expect(count()).toHaveTextContent('999次'))
+    await waitFor(() => expect(analyticsFetchCalls(fetchSpy)).toHaveLength(7))
+    expect(analyticsWindows(fetchSpy, '/analytics/summary')).toEqual([])
+    expect(analyticsWindows(fetchSpy, '/analytics/hourly-trend')).toEqual([])
+    expect(analyticsWindows(fetchSpy, '/analytics/blocked-ip-count')).toEqual([
+      { from: '2026-07-30T16:00:00.000Z', to: '2026-07-31T16:00:00.000Z' },
+    ])
+    const user = userEvent.setup()
+    for (const name of ['网络概览时间范围', '监控趋势时间范围']) {
+      await user.click(within(screen.getByRole('radiogroup', { name })).getByText('近7日'))
+    }
+    await waitFor(() => expect(count()).toHaveTextContent('42次'))
+    expect(analyticsWindows(fetchSpy, '/analytics/summary')).toEqual([
+      { from: '2026-07-24T16:00:00.000Z', to: '2026-07-31T16:00:00.000Z' },
+    ])
+    expect(analyticsWindows(fetchSpy, '/analytics/hourly-trend')).toHaveLength(1)
+  })
+
+  it.each(['complete', 'ip', 'region', 'blocked-ip-count'] as const)('only fetches missing home data (%s)', async (missing) => {
+    authenticateAdmin()
+    const summary = { metric_version: 1, request_count: '999', request_bytes: '0', response_bytes: '0', total_bytes: '0',
+      average_bandwidth_bps: 0, status_2xx: '999', status_3xx: '0', status_4xx: '0', status_5xx: '0', security_events: '0' }
+    const ranks = ['domain', 'url', 'ip', 'region'].filter((dimension) => dimension !== missing).map((dimension) => ({
+      dimension, snapshot_at: '2026-07-31T08:00:00Z',
+      items: [{ key: `batch-${dimension}.test`, request_count: '5', response_bytes: '123' }],
+    }))
+    const fetchSpy = mockFullAnalyticsFetch((range) => ({
+      ...adminDashboard(range, { available: true, value: { summary, trend: [{ ...summary, hour: '2026-07-31T00:00:00Z' }], top: [] } }),
+      analytics_range: 'today',
+      home_details: { ranks, blocked_ip_count: missing === 'blocked-ip-count' ? undefined : '7',
+        peak_bandwidth_bps: '4096', blocked_ip_trend: [{ hour: '2026-07-31T00:00:00Z', blocked_ip_count: '3' }] },
+    }))
+    renderWithProviders(<AdminHomePage />, ['/admin-home'])
+    expect(await screen.findByText('batch-domain.test')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('tab', { name: '拉黑IP数' })).toHaveAttribute('aria-disabled', 'false'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'IP' })).toHaveAttribute('aria-disabled', 'false'))
+    expect(screen.getByText('请求数', { selector: 'dt' }).parentElement).toHaveTextContent('999次')
+    expect(analyticsFetchCalls(fetchSpy).map(([input]) => new URL(String(input), 'https://web.test').pathname.split('/').at(-1)))
+      .toEqual(missing === 'complete' ? [] : [missing])
+  })
+
+  it.each([['domain', '域名'], ['region', '国家']])('keeps other ranks and chart instances when %s fails and recovers', async (missing, label) => {
+    authenticateAdmin()
+    const fixture = analyticsFixtures()
+    const pending = deferred<Response>()
+    let attempts = 0
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input), 'https://web.test')
+      if (url.pathname === '/v1/admin/dashboard') return json(adminDashboard())
+      if (url.pathname.endsWith('/analytics/summary')) return json({ data: fixture.summary, meta: fixture.meta })
+      if (url.pathname.endsWith('/analytics/hourly-trend')) return json({ data: fixture.trend, meta: fixture.meta })
+      const dimension = url.pathname.match(/\/analytics\/top\/(domain|url|ip|region)$/)?.[1]
+      if (dimension === missing && ++attempts === 1) return pending.promise
+      return dimension ? fixture.rank(dimension) : analyticsFallbackResponse()
+    })
+    renderWithProviders(<AdminHomePage />, ['/admin-home'])
+    const ip = await screen.findByRole('tab', { name: 'IP' })
+    expect(ip).toHaveAttribute('aria-disabled', 'false')
+    await userEvent.setup().click(ip)
+    expect(screen.getByRole('tab', { name: label })).toHaveAttribute('aria-disabled', 'true')
+    const inits = echartsMock.init.mock.calls.length
+    pending.resolve(analyticsFallbackResponse())
+    const error = await screen.findByText(`${label} 排行暂不可用`)
+    expect(attempts).toBe(1)
+    await userEvent.setup().click(within(error.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(screen.getByRole('tab', { name: label })).toHaveAttribute('aria-disabled', 'false'))
+    expect(ip).toHaveAttribute('aria-selected', 'true')
+    expect(analyticsFetchCalls(fetchSpy)).toHaveLength(10)
+    expect(echartsMock.init.mock.calls).toHaveLength(inits)
+  })
+
   it('requests the default network and monitor analytics once when both ranges are equal', async () => {
     authenticateAdmin()
     const fetchSpy = mockFullAnalyticsFetch()
@@ -568,6 +691,30 @@ describe('AdminHomePage', () => {
     expect(analyticsWindows(fetchSpy, '/analytics/summary')).toHaveLength(1)
   })
 
+  it('shares rankings for the same minute but refreshes the next window and a new session', async () => {
+    authenticateAdmin()
+    let generated = '2026-07-31T08:17:01.000Z'
+    const dashboard = adminDashboard()
+    const fetchSpy = mockFullAnalyticsFetch(() => ({ ...dashboard, meta: { ...dashboard.meta, generated_at: generated } }))
+    const { queryClient } = renderDashboard()
+    const windows = () => analyticsWindows(fetchSpy, '/analytics/top/domain').map((window) => window.to)
+    const refresh = async (stamp: string) => {
+      generated = stamp
+      await act(async () => { await queryClient.refetchQueries({ predicate: (q) => q.queryKey.includes('seven_days') }) })
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0))
+    }
+    await waitFor(() => expect(analyticsFetchCalls(fetchSpy)).toHaveLength(9))
+    await refresh('2026-07-31T08:17:42.512Z')
+    await refresh('2026-07-31T08:18:04.000Z')
+    await waitFor(() => expect(windows().at(-1)).toBe('2026-07-31T08:18:00.000Z'))
+    expect(windows()).toEqual(['2026-07-31T08:17:00.000Z', '2026-07-31T08:18:00.000Z'])
+    act(() => { authenticateAdmin({ user_id: '44444444-4444-4444-8444-444444444444' }) })
+    await waitFor(() => expect(windows()).toHaveLength(3))
+    for (const dimension of ['domain', 'url', 'ip', 'region']) {
+      expect(analyticsWindows(fetchSpy, `/analytics/top/${dimension}`)).toHaveLength(3)
+    }
+  })
+
   it('reads TOP10 from a fixed minute-aligned last-30-minutes window independent of the monitor range', async () => {
     authenticateAdmin()
     const dashboard = adminDashboard()
@@ -611,6 +758,114 @@ describe('AdminHomePage', () => {
     expect(within(top).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['URL', '请求数', '响应流量'])
   })
 
+  it('renders core rankings while optional IP ranking is still pending', async () => {
+    authenticateAdmin()
+    const fixture = analyticsFixtures()
+    const delayedIP = deferred<Response>()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input), 'https://web.test')
+      if (url.pathname === '/v1/admin/dashboard') return json(adminDashboard())
+      if (url.pathname.endsWith('/analytics/summary')) return json({ data: fixture.summary, meta: fixture.meta })
+      if (url.pathname.endsWith('/analytics/hourly-trend')) return json({ data: fixture.trend, meta: fixture.meta })
+      const dimension = url.pathname.match(/\/analytics\/top\/(domain|url|ip|region)$/)?.[1]
+      if (dimension === 'ip') return delayedIP.promise
+      if (dimension === 'domain') return json({
+        data: [{ key: 'fast.example', request_count: 9, response_bytes: 111 }],
+        dimension, page: { snapshot_at: fixture.meta.to, source: 'history' }, meta: fixture.meta,
+      })
+      if (dimension) return json({ data: [], dimension, page: { snapshot_at: fixture.meta.to, source: 'history' }, meta: fixture.meta })
+      if (url.pathname.includes('/analytics/')) return analyticsFallbackResponse()
+      throw new Error(`Unexpected request: ${url.pathname}`)
+    })
+    renderWithProviders(<AdminHomePage />, ['/admin-home'])
+
+    expect(await screen.findByText('fast.example')).toBeInTheDocument()
+    delayedIP.resolve(json({
+      data: [{ key: '203.0.113.7', request_count: 7, response_bytes: 70 }],
+      dimension: 'ip', page: { snapshot_at: fixture.meta.to, source: 'history' }, meta: fixture.meta,
+    }))
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'IP' })).toHaveAttribute('aria-disabled', 'false'))
+    await userEvent.setup().click(await screen.findByRole('tab', { name: 'IP' }))
+    expect(await screen.findByText('203.0.113.7')).toBeInTheDocument()
+  })
+
+  it('aborts the in-flight analytics reads after the overview loses its last observer', async () => {
+    authenticateAdmin()
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input), 'https://web.test')
+      if (url.pathname === '/v1/admin/dashboard') return json(adminDashboard())
+      if (!url.pathname.includes('/analytics/')) throw new Error(`Unexpected request: ${url.pathname}`)
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal
+        if (signal instanceof AbortSignal) signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    })
+    const view = renderWithProviders(<AdminHomePage />, ['/admin-home'])
+
+    expect(await screen.findByText('3,456')).toBeInTheDocument()
+    await waitFor(() => expect(analyticsFetchCalls(fetchSpy)).toHaveLength(9))
+    const analyticsSignals = analyticsFetchCalls(fetchSpy).map(([, init]) => (init as RequestInit | undefined)?.signal)
+    expect(analyticsSignals).toHaveLength(9)
+    expect(analyticsSignals.every((signal) => signal instanceof AbortSignal)).toBe(true)
+
+    view.unmount()
+
+    expect(analyticsSignals.every((signal) => (signal as AbortSignal).aborted)).toBe(true)
+  })
+
+  it('keeps core rankings visible and retries failed optional rankings only on request', async () => {
+    authenticateAdmin()
+    const fixture = analyticsFixtures()
+    let urlAttempts = 0
+    let ipAttempts = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input), 'https://web.test')
+      if (url.pathname === '/v1/admin/dashboard') return json(adminDashboard())
+      if (url.pathname.endsWith('/analytics/summary')) return json({ data: fixture.summary, meta: fixture.meta })
+      if (url.pathname.endsWith('/analytics/hourly-trend')) return json({ data: fixture.trend, meta: fixture.meta })
+      const dimension = url.pathname.match(/\/analytics\/top\/(domain|url|ip|region)$/)?.[1]
+      if (dimension === 'url') {
+        urlAttempts += 1
+        if (urlAttempts === 1) return analyticsFallbackResponse()
+        return json({ data: [{ key: 'https://fast.example/path', request_count: 4, response_bytes: 40 }],
+          dimension, page: { snapshot_at: fixture.meta.to, source: 'history' }, meta: fixture.meta })
+      }
+      if (dimension === 'ip') {
+        ipAttempts += 1
+        if (ipAttempts === 1) return analyticsFallbackResponse()
+        return json({ data: [{ key: '203.0.113.9', request_count: 3, response_bytes: 30 }],
+          dimension, page: { snapshot_at: fixture.meta.to, source: 'history' }, meta: fixture.meta })
+      }
+      if (dimension === 'domain') return json({
+        data: [{ key: 'fast.example', request_count: 9, response_bytes: 111 }],
+        dimension, page: { snapshot_at: fixture.meta.to, source: 'history' }, meta: fixture.meta,
+      })
+      if (dimension === 'region') return json({ data: [], dimension, page: { snapshot_at: fixture.meta.to, source: 'history' }, meta: fixture.meta })
+      if (url.pathname.includes('/analytics/')) return analyticsFallbackResponse()
+      throw new Error(`Unexpected request: ${url.pathname}`)
+    })
+    renderWithProviders(<AdminHomePage />, ['/admin-home'])
+
+    expect(await screen.findByText('fast.example')).toBeInTheDocument()
+    const urlError = await screen.findByText('URL 排行暂不可用')
+    const ipError = await screen.findByText('IP 排行暂不可用')
+    expect(urlAttempts).toBe(1)
+    expect(ipAttempts).toBe(1)
+
+    await userEvent.setup().click(within(urlError.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(urlAttempts).toBe(2))
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'URL' })).toHaveAttribute('aria-disabled', 'false'))
+    await userEvent.setup().click(await screen.findByRole('tab', { name: 'URL' }))
+    expect(await screen.findByText('https://fast.example/path')).toBeInTheDocument()
+
+    expect(screen.getByText('IP 排行暂不可用')).toBeInTheDocument()
+    await userEvent.setup().click(within(ipError.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(ipAttempts).toBe(2))
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'IP' })).toHaveAttribute('aria-disabled', 'false'))
+    await userEvent.setup().click(await screen.findByRole('tab', { name: 'IP' }))
+    expect(await screen.findByText('203.0.113.9')).toBeInTheDocument()
+  })
+
   it('derives the Agent and analytics indicators from real health facts', async () => {
     authenticateAdmin()
     const dashboard = adminDashboard('seven_days', { available: false, reason: 'dependency_unavailable' }) as unknown as AdminDashboard
@@ -639,6 +894,14 @@ describe('AdminHomePage', () => {
     const statusCard = screen.getByRole('heading', { name: '系统状态' }).closest('section') as HTMLElement
     expect(within(statusCard).getByText('分析服务').parentElement).toHaveTextContent('暂不可用')
     expect(within(statusCard).getByText('Agent状态').parentElement).not.toHaveTextContent('暂不可用')
+  })
+
+  it('labels operation dates by business day for UTC instants and day buckets', () => {
+    expect(operationDayLabel('2026-12-30T16:00:00Z')).toBe('12-31')
+    expect(operationDayLabel('2026-12-31T16:00:00Z')).toBe('01-01')
+    expect(operationDayLabel('2027-01-01T00:00:00+08:00')).toBe('01-01')
+    expect(operationDayLabel('2027-01-01T00:00:00Z')).toBe('01-01')
+    expect(operationDayLabel('invalid')).toBe('')
   })
 
   it('keeps core trend and TOP10 data when optional analytics dependencies fail', async () => {
@@ -1173,6 +1436,23 @@ describe('AdminHomePage', () => {
     await waitFor(() => expect(dashboardFetchCalls(fetchSpy)).toHaveLength(2))
   })
 
+  it('keeps the last dashboard on a failed lock check without claiming recovery', async () => {
+    authenticateAdmin()
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const path = new URL(String(input), 'https://web.test').pathname
+      if (path === '/v1/admin/dashboard') return json(installedDashboard(1, '2026-07-31T07:00:00Z'))
+      if (path === '/v1/admin/entitlement/refresh') return json({ error: { code: 'installation_locked' } }, 423)
+      if (path === '/v1/installation-lock/check') return json({ error: { code: 'installation_check_failed', request_id: 'check-1' } }, 503)
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    renderWithProviders(<AdminHomePage />, ['/admin-home'])
+    await userEvent.setup().click(await screen.findByRole('button', { name: '刷新授权' }))
+    expect(await screen.findByText('无法确认最新授权状态，请稍后重试 · 请求号 check-1')).toBeVisible()
+    expect(screen.getByText('3,456')).toBeVisible()
+    expect(screen.queryByText('授权已恢复')).toBeNull()
+    expect(dashboardFetchCalls(fetchSpy)).toHaveLength(1)
+  })
+
   it('uses a flat token-free owner key and preserves range and cache identity across token refresh', async () => {
     const admin = authenticateAdmin()
     const sessionEpoch = useSessionStore.getState().sessionEpoch
@@ -1196,7 +1476,7 @@ describe('AdminHomePage', () => {
     const ownerPrefix = [
       'dashboard', 'admin', 'platform', admin.scope_id, null, admin.user_id, sessionEpoch,
     ]
-    const currentKey = [...ownerPrefix, 'thirty_days', 'Asia/Shanghai']
+    const currentKey = [...ownerPrefix, 'home', 'thirty_days', 'Asia/Shanghai']
     await waitFor(() => {
       expect(queryClient.getQueryCache().find({ queryKey: currentKey, exact: true })?.state.status).toBe('success')
     })
@@ -1351,6 +1631,15 @@ describe('AdminHomePage', () => {
       expect(queryClient.getQueryCache().getAll().some((query) => query.queryKey.includes(oldEpoch))).toBe(false)
     },
   )
+
+  it('shows a localized timeout and retry for a gateway 504 without a JSON error code', async () => {
+    authenticateAdmin()
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('Gateway Timeout', { status: 504 }))
+    renderWithProviders(<AdminHomePage />, ['/admin-home'])
+    expect(await screen.findByText('运营数据查询超时，请稍后重试')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重试' })).toBeEnabled()
+    expect(fetch).toHaveBeenCalledOnce()
+  })
 
   it('shows loading and localized failures without exposing server messages', async () => {
     authenticateAdmin()

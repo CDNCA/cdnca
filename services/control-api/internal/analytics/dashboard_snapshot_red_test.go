@@ -98,8 +98,12 @@ func TestDashboardSummaryAndTrendUseSnapshotFencedFacts(t *testing.T) {
 			if count := strings.Count(query, "GROUP BY tenant_id, event_id"); count != 2 {
 				t.Errorf("event-version groups = %d, want 2", count)
 			}
-			if count := strings.Count(query, "argMax("); count < 2 {
-				t.Errorf("latest-version projections = %d, want at least 2", count)
+			projection := "argMax("
+			if name == "trend" {
+				projection = "tupleElement(max(tuple(ingested_at,"
+			}
+			if count := strings.Count(query, projection); count != 2 {
+				t.Errorf("latest-version projections = %d, want 2", count)
 			}
 			for _, fence := range []string{
 				"{tenant_scoped:UInt8}", "{tenant_id:String}", "{has_site:UInt8}",

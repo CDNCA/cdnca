@@ -17,6 +17,7 @@ import { businessTimeZone, formatNumber } from '../i18n/formatters'
 import { formatAnalyticsBandwidth, formatAnalyticsBytes } from '../i18n/analyticsUnits'
 import '../i18n/dashboardOverview'
 import { DataState } from './DataState'
+import { observeDashboardChartSize } from './observeDashboardChartSize'
 import { useChartTheme } from './useChartTheme'
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -102,8 +103,7 @@ function BandwidthTrend({ analytics, locale, metric = 'bandwidth' }: { analytics
     void import('./echartsRuntime').then((echarts) => {
       if (disposed || containerRef.current === null) return
       chart = echarts.init(containerRef.current)
-      observer = new ResizeObserver(() => chart?.resize())
-      observer.observe(containerRef.current)
+      observer = observeDashboardChartSize(containerRef.current, chart)
       const value = (point: DashboardAnalyticsOverview['trend'][number]): number | null => {
         if (metric === 'requests') return Number(point.request_count)
         if (metric === 'traffic') return Number(point.total_bytes)
@@ -123,6 +123,8 @@ function BandwidthTrend({ analytics, locale, metric = 'bandwidth' }: { analytics
         timeZone: businessTimeZone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
       })
       chart.setOption({
+        // ECharts scales each ring for 200 ms independently of the line duration.
+        animation: false,
         grid: { top: '50px', left: '20px', bottom: '10px', containLabel: true },
         tooltip: {
           trigger: 'axis',
@@ -130,7 +132,7 @@ function BandwidthTrend({ analytics, locale, metric = 'bandwidth' }: { analytics
           borderColor: theme.border,
           textStyle: { color: theme.text },
           axisPointer: { lineStyle: { color: theme.border } },
-          valueFormatter: (raw: unknown) => formatValue(Number(raw)),
+          valueFormatter: formatValue,
         },
         xAxis: {
           type: 'category',
@@ -171,7 +173,7 @@ function BandwidthTrend({ analytics, locale, metric = 'bandwidth' }: { analytics
           style: { text: t('charts.empty'), fontSize: 14, fill: theme.muted },
         } : null,
       })
-    }).catch(() => setFailed(true))
+    }).catch(() => { if (!disposed) setFailed(true) })
     const resize = () => chart?.resize()
     window.addEventListener('resize', resize)
     return () => {
@@ -255,7 +257,8 @@ export function DashboardAnalyticsView({ analytics, locale, variant = 'default',
       render: (value: string) => BigInt(value) < 1024n ? formatAnalyticsBytes(Number(value), locale) : formatDashboardBytes(value, locale) },
   ]
   const selected = rankSource.find((snapshot) => snapshot.dimension === selectedDimension) ?? rankSource[0]
-  const extendedRanksAvailable = Boolean(variant === 'admin' && analytics.top_extended)
+  const urlRankAvailable = variant === 'admin' && rankSource.some((snapshot) => snapshot.dimension === 'url')
+  const ipRankAvailable = variant === 'admin' && rankSource.some((snapshot) => snapshot.dimension === 'ip')
   const emptyAnalytics = isAuthoritativeEmptyAnalytics(analytics)
   const blockedTrendAvailable = variant === 'admin' &&
     (analytics.blocked_ip_count !== undefined || emptyAnalytics) &&
@@ -264,10 +267,10 @@ export function DashboardAnalyticsView({ analytics, locale, variant = 'default',
         (analytics.trend.some((point) => point.blocked_ip_count !== undefined) || emptyAnalytics)))
   const rankTabs = variant === 'admin'
       ? [
-        { key: 'domain', label: t('top.domain'), enabled: true },
-        { key: 'url', label: extendedRanksAvailable ? t('top.url') : t('top.urlUnavailable'), enabled: extendedRanksAvailable },
-        { key: 'ip', label: extendedRanksAvailable ? t('top.ip') : t('top.ipUnavailable'), enabled: extendedRanksAvailable },
-        { key: 'region', label: t('top.country'), enabled: true },
+        { key: 'domain', label: t('top.domain'), enabled: rankSource.some((rank) => rank.dimension === 'domain') },
+        { key: 'url', label: urlRankAvailable ? t('top.url') : t('top.urlUnavailable'), enabled: urlRankAvailable },
+        { key: 'ip', label: ipRankAvailable ? t('top.ip') : t('top.ipUnavailable'), enabled: ipRankAvailable },
+        { key: 'region', label: t('top.country'), enabled: rankSource.some((rank) => rank.dimension === 'region') },
       ] as const
     : null
   // Keep the selected tab fully inside the scroll viewport (click, keyboard or a narrower card).

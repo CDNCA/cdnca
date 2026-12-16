@@ -14,6 +14,7 @@ import { LoginCaptchaField } from './login/LoginCaptchaField'
 import { loginCaptchaNeeded } from '../api/loginCaptcha'
 import { registrationAvailable } from '../api/registrationAvailability'
 import { publicBranding } from '../api/publicBranding'
+import { rememberAbandonedRequest } from '../api/requestCancellation'
 import { browserExternalCaptchaAdapter } from './login/externalCaptcha'
 import { loginDestination, safeLoginReturnTo } from '../auth/loginNavigation'
 import { homeForPrincipal, hydrateLoginSession, loginSession, useSessionStore } from '../auth/session'
@@ -25,24 +26,10 @@ import { useBrandName, useThemeRuntime } from '../theme/runtime'
 import { useAuthStyle } from '../theme/authStyle'
 import { FeedbackWhen } from '@cdnca/ui'
 
-// The page abandons its requests (unmount, a new session,
-// changed credentials) with a reason of its own. The app handles every
-// rejection; a fetch wrapper outside it (a browser extension chaining .then()
-// on window.fetch) may leave its copy unhandled, and the browser would report
-// "Uncaught (in promise) AbortError: signal is aborted without reason" with
-// the stack at the abort. Only these reasons are kept out of that report.
-const abandonedReasons = new WeakSet<object>()
-let ignoringAbandoned = false
 function abandon(controller: AbortController | undefined) {
   if (!controller) return
   const reason = new DOMException('Login page request abandoned', 'AbortError')
-  abandonedReasons.add(reason)
-  if (!ignoringAbandoned && typeof window !== 'undefined') {
-    ignoringAbandoned = true
-    window.addEventListener('unhandledrejection', (event) => {
-      if (typeof event.reason === 'object' && event.reason !== null && abandonedReasons.has(event.reason)) event.preventDefault()
-    })
-  }
+  rememberAbandonedRequest(reason)
   controller.abort(reason)
 }
 

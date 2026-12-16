@@ -5,8 +5,9 @@
 // page picks up the in-flight query.
 import type { QueryClient } from '@tanstack/react-query'
 
-import type { Principal } from '../api/auth'
+import { ApiError, type Principal } from '../api/auth'
 import { dashboardApi, type AdminDashboardRange } from '../api/dashboard'
+import { rememberAbandonedRequest } from '../api/requestCancellation'
 import { useSessionStore } from '../auth/session'
 import { businessTimeZone } from '../i18n/formatters'
 
@@ -14,6 +15,8 @@ export type AdminDashboardOwner = readonly ['platform', string, null, string, nu
 
 export const staleAdminDashboardRead = new Error('stale admin dashboard read')
 export const defaultAdminDashboardRange: AdminDashboardRange = 'seven_days'
+const dashboardStaleTime = 30_000
+const dashboardDay = new Intl.DateTimeFormat('en-CA', { timeZone: businessTimeZone })
 
 export function adminDashboardOwner(principal: Principal, sessionEpoch: number): AdminDashboardOwner | null {
   if (
@@ -38,20 +41,31 @@ export const adminDashboardQueryPrefix = (owner: AdminDashboardOwner) => ['dashb
 export function adminDashboardQuery(owner: AdminDashboardOwner, range: AdminDashboardRange, canRead: () => boolean) {
   const ownerKey = JSON.stringify(owner)
   return {
-    queryKey: [...adminDashboardQueryPrefix(owner), range, businessTimeZone] as const,
+    queryKey: [...adminDashboardQueryPrefix(owner), 'home', range, businessTimeZone] as const,
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
       const token = currentAdminDashboardAccess(ownerKey)
       if (!token) throw staleAdminDashboardRead
+      // The chart components handle load failures when they render.
+      void import('../components/echartsRuntime').catch(() => undefined)
       try {
-        const result = await dashboardApi.admin(token, range, businessTimeZone, signal)
+        const result = await dashboardApi.admin(token, range, businessTimeZone, signal, { view: 'home' })
         if (!canRead()) throw staleAdminDashboardRead
         return result
       } catch (error) {
+        if (signal.aborted && error === signal.reason && error instanceof DOMException && error.name === 'AbortError') {
+          rememberAbandonedRequest(error)
+        }
         if (!canRead()) throw staleAdminDashboardRead
         throw error
       }
     },
-    staleTime: 30_000,
+    staleTime: ({ state }: { state: { dataUpdatedAt: number } }) => {
+      const now = Date.now()
+      return now >= state.dataUpdatedAt && dashboardDay.format(now) === dashboardDay.format(state.dataUpdatedAt) ? dashboardStaleTime : 0
+    },
+    // A prefetch may already have timed out while the page chunk was loading.
+    retryOnMount: ({ state }: { state: { error: unknown; errorUpdatedAt: number } }) =>
+      !(state.error instanceof ApiError && state.error.status === 504 && Date.now() - state.errorUpdatedAt < dashboardStaleTime),
   }
 }
 
@@ -62,5 +76,6 @@ export function prefetchAdminDashboard(queryClient: QueryClient) {
   const owner = adminDashboardOwner(principal, sessionEpoch)
   if (!owner) return
   const ownerKey = JSON.stringify(owner)
-  void queryClient.prefetchQuery(adminDashboardQuery(owner, defaultAdminDashboardRange, () => Boolean(currentAdminDashboardAccess(ownerKey))))
+  const options = adminDashboardQuery(owner, defaultAdminDashboardRange, () => Boolean(currentAdminDashboardAccess(ownerKey)))
+  if (!queryClient.getQueryState(options.queryKey)) void queryClient.prefetchQuery(options)
 }

@@ -265,7 +265,7 @@
 
 .admin-overview .dashboard-reference-network .dashboard-metric dd a:focus-visible {
   border-radius: 2px;
-  outline: 2px solid var(--cdnca-color-primary, #1677ff);
+  outline: 2px solid var(--cdnca-color-primary, #2d8cf0);
   outline-offset: 3px;
 }
 
@@ -313,13 +313,23 @@
   border-radius: 4px;
 }
 
+.admin-overview .dashboard-optional-rank-status .data-state {
+  min-height: 32px;
+  justify-content: flex-start;
+}
+
 .admin-overview .dashboard-reference-layout .dashboard-section-state {
   min-height: 350px;
   border: 0;
   border-radius: 0;
 }
 
-.admin-overview .dashboard-trend-tablist,
+.admin-overview .dashboard-trend-tablist {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
 .admin-overview .dashboard-rank-tablist {
   display: flex;
   min-width: 0;
@@ -327,7 +337,6 @@
   scrollbar-width: none;
 }
 
-.admin-overview .dashboard-trend-tablist::-webkit-scrollbar,
 .admin-overview .dashboard-rank-tablist::-webkit-scrollbar { display: none; }
 
 .admin-overview .dashboard-trend-tablist button,
@@ -406,6 +415,10 @@
   flex: 1;
   padding: 0 0 16px;
   overflow: hidden auto;
+}
+
+.admin-overview .dashboard-reference-top .ant-table-thead > tr > th:nth-child(2) {
+  padding-inline: 4px;
 }
 
 .admin-overview .dashboard-reference-top .ant-table-tbody > tr > td {
@@ -843,6 +856,18 @@
 }
 
 @media (max-width: 480px) {
+  .admin-overview .dashboard-trend-tablist {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .admin-overview .dashboard-trend-tablist > button {
+    min-height: 44px;
+    margin: 0;
+    padding: 4px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .admin-overview .dashboard-operation-chart__canvas {
     height: 200px;
     min-height: 200px;

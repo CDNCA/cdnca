@@ -29,7 +29,7 @@ const zhCN = {
     greeting: { lateNight: '凌晨好，夜深了，请注意休息', morning: '早上好，一天之计在于晨', afternoon: '下午好，工作顺利吗？不要忘记休息', evening: '晚上好，放松一下，为自己倒杯茶吧' },
   },
   status: { controlPlane: '主控状态', analytics: '分析服务', agent: 'Agent状态', available: '正常', unavailable: '暂不可用', lastChecked: 'Agent状态上次检查时间 {{date}}。', checkNow: '立即检查', agentStale: '{{count}} 个节点离线或超过 {{seconds}} 秒未上报心跳，请到节点列表查看', agentUnreadable: '节点状态读取失败，请稍后重试' },
-  states: { analyticsLoading: '分析数据加载中' },
+  states: { analyticsLoading: '分析数据加载中', chartFailed: '图表加载失败，请刷新重试' },
 } as const
 
 const enUS = {
@@ -58,7 +58,7 @@ const enUS = {
     greeting: { lateNight: 'Good evening. Take some time to unwind.', morning: 'Good morning. A new day has begun.', afternoon: 'Good afternoon. Have a productive day.', evening: 'Good evening. Take some time to unwind.' },
   },
   status: { controlPlane: 'Control plane', analytics: 'Analytics service', agent: 'Agent status', available: 'Healthy', unavailable: 'Unavailable', lastChecked: 'Last checked: {{date}}', checkNow: 'Check now', agentStale: '{{count}} node(s) offline or without a heartbeat for over {{seconds}} seconds; see the node list', agentUnreadable: 'Node status could not be read, please retry later' },
-  states: { analyticsLoading: 'Loading analytics data' },
+  states: { analyticsLoading: 'Loading analytics data', chartFailed: 'Chart failed to load. Refresh to retry.' },
 } as const
 
 function pseudoText(value: string): string {

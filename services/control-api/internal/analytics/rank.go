@@ -79,25 +79,13 @@ func rankHostPortSQL(host, port string) string {
 const rankHostPortColumns = `,
         any(tupleElement(latest, 6)) AS host, any(tupleElement(latest, 10)) AS port`
 
-func historyRankSQL(key string) string {
-	extra := ""
-	if key == historyRankDimensions[RankByDomain] {
-		extra = rankHostPortColumns
-	}
-	return `SELECT *
-FROM
-(
-    SELECT ` + key + ` AS key, count() AS request_count,
-        toUInt64(sum(tupleElement(latest, 9))) AS response_bytes` + extra + `
-    FROM
+const historyRankSourceSQL = `    FROM
     (
         SELECT
-            argMax(
+            tupleElement(max(tuple(ingested_at,
                 tuple(occurred_at, site_id, node_id, '', client_ip, host, country_code, carrier, response_bytes, listen_port,
-                      province, client_browser, client_os),
-                tuple(ingested_at, occurred_at, site_id, node_id, '', client_ip, host, country_code, carrier, response_bytes, listen_port,
                       province, client_browser, client_os)
-            ) AS latest
+            )), 2) AS latest
         FROM access_hourly_facts_v1
         WHERE metric_version = 1
             AND ingested_at <= fromUnixTimestamp64Milli({snapshot_ms:UInt64}, 'UTC')
@@ -110,7 +98,19 @@ FROM
         AND ({has_domain:UInt8} = 0 OR has(splitByChar(' ', {domain:String}), lower(tupleElement(latest, 6))))
         AND ({has_node:UInt8} = 0 OR tupleElement(latest, 3) = toUUID({node_id:String}))
         AND ({has_listen_port:UInt8} = 0 OR tupleElement(latest, 10) = {listen_port:UInt16})
-    GROUP BY key
+`
+
+func historyRankSQL(key string) string {
+	extra := ""
+	if key == historyRankDimensions[RankByDomain] {
+		extra = rankHostPortColumns
+	}
+	return `SELECT *
+FROM
+(
+    SELECT ` + key + ` AS key, count() AS request_count,
+        toUInt64(sum(tupleElement(latest, 9))) AS response_bytes` + extra + `
+` + historyRankSourceSQL + `    GROUP BY key
 )
 WHERE {has_cursor:UInt8} = 0
     OR response_bytes < {cursor_response_bytes:UInt64}
@@ -166,9 +166,9 @@ type rankCursor struct {
 	Key           string `json:"k"`
 }
 
-// rankByURLSQL groups by host, port and path (the same path on two domains
+// rankByURLSourceSQL groups by host, port and path (the same path on two domains
 // or ports is two rows), the full address the page shows.
-var rankByURLSQL = `SELECT *
+var rankByURLSourceSQL = `SELECT *
 FROM
 (
     SELECT concat(` + rankHostPortSQL("tupleElement(latest, 6)", "tupleElement(latest, 10)") + `, tupleElement(latest, 4)) AS key,
@@ -177,10 +177,9 @@ FROM
     FROM
     (
         SELECT
-            argMax(
-                tuple(occurred_at, site_id, node_id, path, client_ip, host, country_code, carrier, response_bytes, listen_port),
-                tuple(ingested_at, occurred_at, site_id, node_id, path, client_ip, host, country_code, carrier, response_bytes, listen_port)
-            ) AS latest
+            tupleElement(max(tuple(ingested_at,
+                tuple(occurred_at, site_id, node_id, path, client_ip, host, country_code, carrier, response_bytes, listen_port)
+            )), 2) AS latest
         FROM access_events
         WHERE metric_version = 1
             AND ingested_at <= fromUnixTimestamp64Milli({snapshot_ms:UInt64}, 'UTC')
@@ -194,13 +193,17 @@ FROM
         AND ({has_node:UInt8} = 0 OR tupleElement(latest, 3) = toUUID({node_id:String}))
         AND ({has_listen_port:UInt8} = 0 OR tupleElement(latest, 10) = {listen_port:UInt16})
     GROUP BY key
-)
+)`
+
+const rankByURLOrderSQL = `
+ORDER BY response_bytes DESC, request_count DESC, key ASC
+LIMIT {row_limit:UInt16}`
+
+var rankByURLSQL = rankByURLSourceSQL + `
 WHERE {has_cursor:UInt8} = 0
     OR response_bytes < {cursor_response_bytes:UInt64}
     OR (response_bytes = {cursor_response_bytes:UInt64} AND request_count < {cursor_request_count:UInt64})
-    OR (response_bytes = {cursor_response_bytes:UInt64} AND request_count = {cursor_request_count:UInt64} AND key > {cursor_key:String})
-ORDER BY response_bytes DESC, request_count DESC, key ASC
-LIMIT {row_limit:UInt16}
+    OR (response_bytes = {cursor_response_bytes:UInt64} AND request_count = {cursor_request_count:UInt64} AND key > {cursor_key:String})` + rankByURLOrderSQL + `
 FORMAT JSONEachRow`
 
 const rankByJA4SQL = `SELECT key, request_count, response_bytes

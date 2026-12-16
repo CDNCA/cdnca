@@ -4417,6 +4417,17 @@ body.i-theme-dark {
   min-height: 252px;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .analytics-trend-chart,
+  .dashboard-operation-chart__plot {
+    animation: dashboard-plot-in 80ms ease-out;
+  }
+}
+
+@keyframes dashboard-plot-in {
+  from { opacity: 0.92; }
+}
+
 .analytics-chart-state {
   display: grid;
   place-items: center;

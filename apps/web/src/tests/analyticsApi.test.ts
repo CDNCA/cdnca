@@ -319,4 +319,18 @@ describe('analytics API', () => {
       message: 'Network request failed', status: 0, code: 'network_error',
     })
   })
+
+  it('passes a caller signal to fetch and preserves its AbortError', async () => {
+    const controller = new AbortController()
+    const abortError = new DOMException('cancelled by query', 'AbortError')
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      expect(init?.signal).toBe(controller.signal)
+      controller.abort(abortError)
+      throw abortError
+    })
+
+    const request = Reflect.apply(analyticsApi.summary, undefined, ['token', 'tenant', filters, controller.signal])
+    await expect(request).rejects.toBe(abortError)
+    expect(fetchSpy).toHaveBeenCalledOnce()
+  })
 })

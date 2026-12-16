@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -137,13 +136,5 @@ func noticeExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 
 func noticesPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	if os.Getenv("TEST_DATABASE_URL") == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
-	if pool := databasetest.ClonedMigratedPool(t, nil); pool != nil {
-		return pool
-	}
-	fixture, cleanup := newDashboardFixture(t)
-	t.Cleanup(cleanup)
-	return fixture.pool
+	return databasetest.MigratedPool(t, nil)
 }

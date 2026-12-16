@@ -8,10 +8,11 @@ import { useTranslation } from 'react-i18next'
 import { Link, useNavigate } from 'react-router-dom'
 
 import { ApiError, type Principal } from '../api/auth'
-import { analyticsApi, type AnalyticsBlockedIPCountResponse, type AnalyticsBlockedIPTrendResponse, type AnalyticsFilter, type AnalyticsPeakBandwidthResponse, type AnalyticsRankResponse, type AnalyticsSummaryResponse, type AnalyticsTrendResponse } from '../api/analytics'
+import { analyticsApi, type AnalyticsFilter, type AnalyticsRankResponse, type AnalyticsSummaryResponse } from '../api/analytics'
 import { DataState } from '../components/DataState'
 import { installationLockQueryKey, useInstallationLockCheck } from '../components/useInstallationLockCheck'
 import { DashboardAnalyticsView } from '../components/DashboardOverview'
+import { observeDashboardChartSize } from '../components/observeDashboardChartSize'
 import { useChartTheme } from '../components/useChartTheme'
 import { ResourceID } from '../components/ResourceID'
 import ControlOriginAuthNotice from '../components/ControlOriginAuthNotice'
@@ -22,6 +23,7 @@ import {
   formatDashboardLoginSource,
   type AdminDashboard,
   type AdminDashboardRange,
+  type AdminHomeDetails,
   type AdminProfileStats,
   type DashboardAnalyticsOverview,
   type DashboardSection,
@@ -36,7 +38,7 @@ import '../i18n/adminHomeParity'
 import { businessTimeZone, formatNumber, formatQuota } from '../i18n/formatters'
 import { formatAnalyticsBandwidth, formatAnalyticsBytes } from '../i18n/analyticsUnits'
 import '../styles/adminHomeReference.css'
-import { peakHourlyBandwidth } from './adminHomeMetrics'
+import { operationDayLabel, peakHourlyBandwidth } from './adminHomeMetrics'
 import {
   adminDashboardOwner,
   adminDashboardQuery,
@@ -96,6 +98,7 @@ function entitlementCheckEffective(before: DashboardEntitlement | undefined, aft
 
 function errorMessage(error: unknown, t: TFunction<'adminHome'>): string {
   if (!(error instanceof ApiError)) return t('errors.request_failed')
+  if (error.status === 504 && error.code === 'request_failed') return t('errors.dashboard_query_timeout')
   switch (error.code) {
     case 'network_error':
     case 'request_failed':
@@ -186,57 +189,62 @@ function analyticsRank<D extends AdminAnalyticsRankDimension>(dimension: D, resp
   }
 }
 
-function analyticsOverview(
-  summary: AnalyticsSummaryResponse,
-  trend: AnalyticsTrendResponse,
-  optional: {
-    blockedIPCount?: AnalyticsBlockedIPCountResponse
-    blockedIPTrend?: AnalyticsBlockedIPTrendResponse
-    peakBandwidth?: AnalyticsPeakBandwidthResponse
-  },
-): DashboardAnalyticsOverview {
-  const blockedByHour = optional.blockedIPTrend === undefined
-    ? undefined
-    : new Map(optional.blockedIPTrend.data.map((point) => [point.hour, point.blocked_ip_count]))
+type HomeMetrics = Omit<AdminHomeDetails, 'ranks'>
+
+function analyticsOverview(overview: DashboardAnalyticsOverview, metrics: HomeMetrics): DashboardAnalyticsOverview {
+  const blockedByHour = new Map(metrics.blocked_ip_trend?.map((point) => [Date.parse(point.hour), point.blocked_ip_count]))
   return {
-    ...(optional.blockedIPCount === undefined ? {} : { blocked_ip_count: String(optional.blockedIPCount.blocked_ip_count) }),
-    blocked_ip_trend_available: optional.blockedIPCount !== undefined && optional.blockedIPTrend !== undefined,
-    ...(optional.peakBandwidth === undefined ? {} : { peak_bandwidth_bps: String(optional.peakBandwidth.data.peak_bandwidth_bps) }),
-    summary: analyticsSummary(summary.data),
-    trend: trend.data.map((point) => {
-      const blockedIPCount = blockedByHour?.get(point.hour)
-      return {
-        ...analyticsSummary(point),
-        hour: point.hour,
-        ...(blockedIPCount === undefined ? {} : { blocked_ip_count: String(blockedIPCount) }),
-      }
+    ...overview,
+    blocked_ip_count: metrics.blocked_ip_count,
+    blocked_ip_trend_available: metrics.blocked_ip_count !== undefined && metrics.blocked_ip_trend !== undefined,
+    peak_bandwidth_bps: metrics.peak_bandwidth_bps,
+    trend: overview.trend.map((point) => {
+      const count = blockedByHour.get(Date.parse(point.hour))
+      return count === undefined ? point : { ...point, blocked_ip_count: count }
     }),
-    // Rankings come from the fixed TOP10 window (readAdminTopAnalytics), not this range.
-    top: [],
   }
+}
+
+function panelAnalytics(baseline: DashboardSection<DashboardAnalyticsOverview> | undefined, home: boolean,
+  core: DashboardAnalyticsOverview | undefined, error: unknown, metrics?: HomeMetrics): DashboardSection<DashboardAnalyticsOverview> {
+  if (baseline && (!home || !baseline.available)) return baseline
+  const overview = baseline?.available ? baseline.value : core
+  return overview ? { available: true, value: analyticsOverview(overview, metrics ?? {}) }
+    : { available: false, reason: analyticsUnavailableReason(error) }
 }
 
 function settledValue<T>(result: PromiseSettledResult<T>): T | undefined {
   return result.status === 'fulfilled' ? result.value : undefined
 }
 
-async function readAdminAnalyticsRange(accessToken: string, endAt: string, range: AdminAnalyticsRange) {
+async function readAdminAnalyticsRange(accessToken: string, endAt: string, range: AdminAnalyticsRange, signal: AbortSignal) {
   const filters = analyticsFilter(endAt, range)
-  const core = Promise.all([
-    analyticsApi.summary(accessToken, 'admin', filters),
-    analyticsApi.trend(accessToken, 'admin', filters),
+  const [summary, trend] = await Promise.all([
+    analyticsApi.summary(accessToken, 'admin', filters, signal),
+    analyticsApi.trend(accessToken, 'admin', filters, signal),
   ])
-  const optional = Promise.allSettled([
-    analyticsApi.blockedIPCount(accessToken, 'admin', filters),
-    analyticsApi.blockedIPTrend(accessToken, 'admin', filters),
-    analyticsApi.peakBandwidth(accessToken, 'admin', filters),
+  return {
+    summary: analyticsSummary(summary.data),
+    trend: trend.data.map((point) => ({ ...analyticsSummary(point), hour: point.hour })),
+    // Rankings come from the fixed TOP10 window, not this range.
+    top: [],
+  }
+}
+
+async function readAdminAnalyticsMetrics(accessToken: string, endAt: string, range: AdminAnalyticsRange, signal: AbortSignal, supplied?: HomeMetrics) {
+  const filters = analyticsFilter(endAt, range)
+  const optionalResults = await Promise.allSettled([
+    supplied?.blocked_ip_count ?? analyticsApi.blockedIPCount(accessToken, 'admin', filters, signal).then((v) => String(v.blocked_ip_count)),
+    supplied?.blocked_ip_trend ?? analyticsApi.blockedIPTrend(accessToken, 'admin', filters, signal)
+      .then((v) => v.data.map(({ hour, blocked_ip_count }) => ({ hour, blocked_ip_count: String(blocked_ip_count) }))),
+    supplied?.peak_bandwidth_bps ?? analyticsApi.peakBandwidth(accessToken, 'admin', filters, signal).then((v) => String(v.data.peak_bandwidth_bps)),
   ])
-  const [[summary, trend], optionalResults] = await Promise.all([core, optional])
-  return analyticsOverview(summary, trend, {
-    blockedIPCount: settledValue(optionalResults[0]),
-    blockedIPTrend: settledValue(optionalResults[1]),
-    peakBandwidth: settledValue(optionalResults[2]),
-  })
+  if (signal.aborted) throw signal.reason
+  return {
+    blocked_ip_count: settledValue(optionalResults[0]),
+    blocked_ip_trend: settledValue(optionalResults[1]),
+    peak_bandwidth_bps: settledValue(optionalResults[2]),
+  }
 }
 
 const topAnalyticsWindowMinutes = 30
@@ -254,29 +262,14 @@ function topAnalyticsFilter(generatedAt: string): AnalyticsFilter {
   return { from: new Date(to - topAnalyticsWindowMinutes * 60_000).toISOString(), to: new Date(to).toISOString() }
 }
 
-async function readAdminTopAnalytics(accessToken: string, generatedAt: string): Promise<DashboardAnalyticsOverview> {
-  const filters = topAnalyticsFilter(generatedAt)
-  const core = Promise.all([
-    analyticsApi.rank(accessToken, 'admin', 'domain', filters, 10),
-    analyticsApi.rank(accessToken, 'admin', 'region', filters, 10),
-  ])
-  const optional = Promise.allSettled([
-    analyticsApi.rank(accessToken, 'admin', 'url', filters, 10),
-    analyticsApi.rank(accessToken, 'admin', 'ip', filters, 10),
-  ])
-  const [[domain, region], [url, ip]] = await Promise.all([core, optional])
-  const urlRank = settledValue(url)
-  const ipRank = settledValue(ip)
-  return {
-    summary: emptyAnalyticsSummary,
-    trend: [],
-    top: [analyticsRank('domain', domain), analyticsRank('region', region)],
-    ...(urlRank === undefined || ipRank === undefined ? {} : {
-      top_extended: [
-        analyticsRank('domain', domain), analyticsRank('url', urlRank), analyticsRank('ip', ipRank), analyticsRank('region', region),
-      ],
-    }),
-  }
+async function readAdminTopRank<D extends Exclude<AdminAnalyticsRankDimension, 'carrier'>>(
+  accessToken: string,
+  filters: AnalyticsFilter,
+  dimension: D,
+  signal: AbortSignal,
+) {
+  const response = await analyticsApi.rank(accessToken, 'admin', dimension, filters, 10, undefined, signal)
+  return analyticsRank(dimension, response)
 }
 
 function analyticsUnavailableReason(error: unknown): DashboardUnavailableReason {
@@ -353,19 +346,19 @@ function DashboardOperationPanel({ title, points, kind, tooltipFormatter, summar
     void import('../components/echartsRuntime').then((echarts) => {
       if (disposed || containerRef.current === null) return
       chart = echarts.init(containerRef.current)
-      observer = new ResizeObserver(() => chart?.resize())
-      observer.observe(containerRef.current)
+      observer = observeDashboardChartSize(containerRef.current, chart)
       const chartPoints = points ?? []
       const values = chartPoints.map((point) => kind === 'count'
         ? (point as OperationCountPoint).count
         : Number((point as OperationAmountPoint).sum_minor) / 100)
       chart.setOption({
+        animation: false,
         backgroundColor: 'transparent',
         // Each operation label is anchored to the card's upper-left inset;
         // ECharts' default title placement is centered in the canvas.
         title: { text: title, left: 16, top: 12, padding: 0, textStyle: { color: theme.text, fontSize: 12, fontWeight: 'normal', lineHeight: 10 } },
         grid: { top: '50px', left: '20px', bottom: '10px', containLabel: true },
-        xAxis: { type: 'category', data: chartPoints.map((point) => point.time.slice(5, 10)), axisLine: { lineStyle: { color: theme.border } }, axisTick: { lineStyle: { color: theme.border } }, axisLabel: { color: theme.muted } },
+        xAxis: { type: 'category', data: chartPoints.map((point) => operationDayLabel(point.time)), axisLine: { lineStyle: { color: theme.border } }, axisTick: { lineStyle: { color: theme.border } }, axisLabel: { color: theme.muted } },
         yAxis: { type: 'value', splitLine: { lineStyle: { color: theme.border } }, axisLine: { lineStyle: { color: theme.border } }, axisLabel: { color: theme.muted } },
         series: [{ type: 'bar', data: values, itemStyle: {
           color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
@@ -390,7 +383,7 @@ function DashboardOperationPanel({ title, points, kind, tooltipFormatter, summar
           style: { text: t('values.noData'), fontSize: 14, fill: theme.muted },
         } : null,
       })
-    }).catch(() => setFailed(true))
+    }).catch(() => { if (!disposed) setFailed(true) })
     const resize = () => chart?.resize()
     window.addEventListener('resize', resize)
     return () => {
@@ -406,7 +399,7 @@ function DashboardOperationPanel({ title, points, kind, tooltipFormatter, summar
         <div ref={containerRef} className="dashboard-operation-chart__plot" aria-hidden="true" />
         <h3 className="visually-hidden">{title}</h3>
         {unavailableReason ? <SectionUnavailable reason={unavailableReason} />
-          : failed ? <div className="dashboard-operation-empty">{t('values.noData')}</div>
+          : failed ? <div className="dashboard-operation-empty" role="status">{t('states.chartFailed')}</div>
             : !points?.length ? <span className="visually-hidden">{t('values.noData')}</span> : null}
         {summary ? <span className="visually-hidden">{summary}</span> : null}
       </div>
@@ -678,55 +671,77 @@ function AdminHomePageContent({ owner, ownerKey, principal }: { owner: AdminDash
   }, [ownerKey, queryClient, queryPrefix])
 
   // Same key and read as the entry's prefetch (adminHomeDashboardQuery.ts), so the first load joins it.
-  const dashboardQuery = useQuery({
-    ...adminDashboardQuery(queryOwner, range, currentSessionCanRead),
-    placeholderData: keepPreviousData,
-  })
+  const dashboardOptions = adminDashboardQuery(queryOwner, range, currentSessionCanRead)
+  const dashboardQuery = useQuery({ ...dashboardOptions, placeholderData: keepPreviousData })
   const generatedAt = dashboardQuery.data?.meta.generated_at
-  const analyticsEndAt = generatedAt ? businessDayEnd(generatedAt) : undefined
-  // The dashboard's own analytics section covers the seven days ending at the
-  // same business-day midnight only when the operations range is seven days.
-  const baselineCoversSevenDays = dashboardQuery.data?.meta.range === 'seven_days'
-  const usesBaseline = (selectedRange: AdminAnalyticsRange) => selectedRange === 'seven_days' && baselineCoversSevenDays
-  const blockedLogWindow = usesBaseline(networkRange)
-    ? { from: dashboardQuery.data!.meta.from, to: dashboardQuery.data!.meta.to }
-    : analyticsEndAt ? analyticsFilter(analyticsEndAt, networkRange) : undefined
-  const blockedLogParams = new URLSearchParams({ view: 'ccBans' })
-  if (blockedLogWindow) {
-    blockedLogParams.set('from', blockedLogWindow.from)
-    blockedLogParams.set('to', blockedLogWindow.to)
-  }
-  const blockedLogHref = `/monitor/site/block-log?${blockedLogParams.toString()}`
-  const readIndependentAnalytics = useCallback(async (selectedRange: AdminAnalyticsRange) => {
+  const analyticsEndAt = useMemo(() => generatedAt ? businessDayEnd(generatedAt) : undefined, [generatedAt])
+  const topWindow = useMemo(() => generatedAt ? topAnalyticsFilter(generatedAt) : undefined, [generatedAt])
+  // A cached dashboard can be several minutes old when returning to the page.
+  // Wait for its refresh before firing the dependent reads for that window.
+  const snapshotReady = dashboardQuery.isSuccess && !dashboardQuery.isFetching && !dashboardQuery.isPlaceholderData
+  // Only legacy responses use the operations window for analytics.
+  const home = dashboardQuery.data?.analytics_range === 'today'
+  const details = dashboardQuery.data?.home_details
+  const usesBaseline = (selectedRange: AdminAnalyticsRange) => home
+    ? selectedRange === 'today'
+    : selectedRange === 'seven_days' && dashboardQuery.data?.meta.range === 'seven_days'
+  const readIndependentAnalytics = useCallback(async (selectedRange: AdminAnalyticsRange, signal: AbortSignal) => {
     const token = currentAdminDashboardAccess(ownerKey)
     if (!token || !analyticsEndAt) throw staleAdminDashboardRead
-    const result = await readAdminAnalyticsRange(token, analyticsEndAt, selectedRange)
+    const result = await readAdminAnalyticsRange(token, analyticsEndAt, selectedRange, signal)
     if (!currentSessionCanRead()) throw staleAdminDashboardRead
     return result
   }, [analyticsEndAt, currentSessionCanRead, ownerKey])
   // Network and monitor share one cache entry per range so equal ranges are read once.
   const rangeAnalyticsQuery = (selectedRange: AdminAnalyticsRange) => ({
     queryKey: [...queryPrefix, 'analytics', 'range', selectedRange, analyticsEndAt ?? 'pending'],
-    queryFn: () => readIndependentAnalytics(selectedRange),
-    enabled: !usesBaseline(selectedRange) && Boolean(analyticsEndAt),
+    queryFn: ({ signal }: { signal: AbortSignal }) => readIndependentAnalytics(selectedRange, signal),
+    enabled: snapshotReady && !usesBaseline(selectedRange) && Boolean(analyticsEndAt),
     staleTime: 30_000,
     retry: false,
   })
   const networkAnalyticsQuery = useQuery(rangeAnalyticsQuery(networkRange))
   const monitorAnalyticsQuery = useQuery(rangeAnalyticsQuery(monitorRange))
-  const topAnalyticsQuery = useQuery({
-    queryKey: [...queryPrefix, 'analytics', 'top30m', generatedAt ?? 'pending'],
-    queryFn: async () => {
+  // Optional peak/blocked-IP reads must not hold up the successful summary and
+  // trend. Equal ranges still share both query entries; a late result stays in
+  // its own period and session cache entry.
+  const rangeMetricsQuery = (selectedRange: AdminAnalyticsRange) => {
+    const supplied = selectedRange === 'today' ? details : undefined
+    const complete = supplied?.blocked_ip_count !== undefined && supplied.blocked_ip_trend !== undefined && supplied.peak_bandwidth_bps !== undefined
+    return {
+      queryKey: [...queryPrefix, 'analytics', 'metrics', selectedRange, analyticsEndAt ?? 'pending', supplied ? generatedAt : null],
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const token = currentAdminDashboardAccess(ownerKey)
+        if (!token || !analyticsEndAt) throw staleAdminDashboardRead
+        const result = await readAdminAnalyticsMetrics(token, analyticsEndAt, selectedRange, signal, supplied)
+        if (!currentSessionCanRead()) throw staleAdminDashboardRead
+        return result
+      },
+      enabled: !complete && snapshotReady && Boolean(analyticsEndAt) && (!usesBaseline(selectedRange) || (home && dashboardQuery.data?.analytics.available)),
+      staleTime: 30_000,
+      retry: false,
+    }
+  }
+  const networkMetricsQuery = useQuery(rangeMetricsQuery(networkRange))
+  const monitorMetricsQuery = useQuery(rangeMetricsQuery(monitorRange))
+  const suppliedRank = (dimension: string) => details?.ranks.find((rank) => rank.dimension === dimension)
+  const topRankQuery = (dimension: Exclude<AdminAnalyticsRankDimension, 'carrier'>) => ({
+    queryKey: [...queryPrefix, 'analytics', 'top30m', dimension, topWindow?.to ?? 'pending', details ? generatedAt : null],
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
       const token = currentAdminDashboardAccess(ownerKey)
-      if (!token || !generatedAt) throw staleAdminDashboardRead
-      const result = await readAdminTopAnalytics(token, generatedAt)
+      if (!token || !topWindow) throw staleAdminDashboardRead
+      const result = await readAdminTopRank(token, topWindow, dimension, signal)
       if (!currentSessionCanRead()) throw staleAdminDashboardRead
       return result
     },
-    enabled: Boolean(generatedAt),
+    enabled: snapshotReady && Boolean(topWindow) && !suppliedRank(dimension),
     staleTime: 30_000,
     retry: false,
   })
+  const topDomainQuery = useQuery(topRankQuery('domain'))
+  const topRegionQuery = useQuery(topRankQuery('region'))
+  const topURLQuery = useQuery(topRankQuery('url'))
+  const topIPQuery = useQuery(topRankQuery('ip'))
   const [entitlementReread, setEntitlementReread] = useState<EntitlementReread>()
   const [entitlementDetailsOpen, setEntitlementDetailsOpen] = useState(false)
   const checkStartedWith = useRef<DashboardEntitlement | undefined>(undefined)
@@ -738,9 +753,9 @@ function AdminHomePageContent({ owner, ownerKey, principal }: { owner: AdminDash
     try {
       const token = currentAdminDashboardAccess(ownerKey)
       if (!token) throw staleAdminDashboardRead
-      const result = await dashboardApi.admin(token, range, businessTimeZone)
+      const result = await dashboardApi.admin(token, range, businessTimeZone, undefined, { view: 'home' })
       if (!currentSessionCanRead()) return
-      queryClient.setQueryData([...queryPrefix, range, businessTimeZone], result)
+      queryClient.setQueryData(dashboardOptions.queryKey, result)
       if (!result.entitlement.available) {
         setEntitlementReread({ kind: 'failed' })
         return
@@ -781,6 +796,17 @@ function AdminHomePageContent({ owner, ownerKey, principal }: { owner: AdminDash
   const refreshFailure = refreshEntitlementMutation.error
   const refreshOutcome = refreshEntitlementMutation.isError ? entitlementRefreshOutcome(refreshFailure) : undefined
 
+  const useBaselineNetwork = usesBaseline(networkRange)
+  const useBaselineMonitor = usesBaseline(monitorRange)
+  const baseline = dashboardQuery.data?.analytics
+  const networkAnalytics = useMemo(() => panelAnalytics(useBaselineNetwork ? baseline : undefined, home,
+    networkAnalyticsQuery.data, networkAnalyticsQuery.error, networkMetricsQuery.data ?? (useBaselineNetwork ? details : undefined)),
+  [useBaselineNetwork, baseline, home, networkAnalyticsQuery.data, networkAnalyticsQuery.error, networkMetricsQuery.data, details])
+  const monitorAnalytics = useMemo(() => monitorRange === networkRange ? networkAnalytics
+    : panelAnalytics(useBaselineMonitor ? baseline : undefined, home, monitorAnalyticsQuery.data, monitorAnalyticsQuery.error,
+      monitorMetricsQuery.data ?? (useBaselineMonitor ? details : undefined)),
+  [monitorRange, networkRange, networkAnalytics, useBaselineMonitor, baseline, home, monitorAnalyticsQuery.data, monitorAnalyticsQuery.error, monitorMetricsQuery.data, details])
+
   const error = dashboardQuery.error
   if (error instanceof ApiError && error.status === 403) {
     return (
@@ -810,24 +836,20 @@ function AdminHomePageContent({ owner, ownerKey, principal }: { owner: AdminDash
   const operationChartsUnavailableReason = operationCharts && !operationCharts.available
     ? operationCharts.reason
     : undefined
-  const baselineAnalytics: DashboardSection<DashboardAnalyticsOverview> = dashboardQuery.data?.analytics ?? {
-    available: false,
-    reason: 'dependency_unavailable',
+  const rankQueries = { domain: topDomainQuery, url: topURLQuery, ip: topIPQuery, region: topRegionQuery }
+  const dimensions = ['domain', 'url', 'ip', 'region'] as const
+  const ranks = dimensions.flatMap((dimension) => suppliedRank(dimension) ?? rankQueries[dimension].data ?? [])
+  const topAnalytics = { summary: emptyAnalyticsSummary, trend: [], top: [], top_extended: ranks }
+  const blockedLogWindow = !home && usesBaseline(networkRange)
+    ? { from: dashboardQuery.data!.meta.from, to: dashboardQuery.data!.meta.to }
+    : analyticsEndAt ? analyticsFilter(analyticsEndAt, networkRange) : undefined
+  const blockedLogParams = new URLSearchParams({ view: 'ccBans' })
+  if (blockedLogWindow) {
+    blockedLogParams.set('from', blockedLogWindow.from)
+    blockedLogParams.set('to', blockedLogWindow.to)
   }
-  const networkAnalytics: DashboardSection<DashboardAnalyticsOverview> = usesBaseline(networkRange)
-    ? baselineAnalytics
-    : networkAnalyticsQuery.isSuccess
-      ? { available: true, value: networkAnalyticsQuery.data }
-      : { available: false, reason: analyticsUnavailableReason(networkAnalyticsQuery.error) }
-  const monitorAnalytics: DashboardSection<DashboardAnalyticsOverview> = usesBaseline(monitorRange)
-    ? baselineAnalytics
-    : monitorAnalyticsQuery.isSuccess
-      ? { available: true, value: monitorAnalyticsQuery.data }
-      : { available: false, reason: analyticsUnavailableReason(monitorAnalyticsQuery.error) }
-  const topAnalytics: DashboardSection<DashboardAnalyticsOverview> = topAnalyticsQuery.isSuccess
-    ? { available: true, value: topAnalyticsQuery.data }
-    : { available: false, reason: analyticsUnavailableReason(topAnalyticsQuery.error) }
-  const analyticsPending = (query: { isPending: boolean; fetchStatus: string }) => query.isPending && query.fetchStatus !== 'idle'
+  const blockedLogHref = `/monitor/site/block-log?${blockedLogParams.toString()}`
+  const analyticsPending = (query: { isPending: boolean; fetchStatus: string }) => query.isPending && (!snapshotReady || query.fetchStatus !== 'idle')
 
   return (
     <section
@@ -896,10 +918,20 @@ function AdminHomePageContent({ owner, ownerKey, principal }: { owner: AdminDash
                       : <DashboardAnalyticsPlaceholder reason={monitorAnalytics.reason} mode="trend" />}
                 </DashboardBlock>
                 <DashboardBlock title={overviewT('top.adminTitle')} icon={<Activity size={14} aria-hidden="true" />} className="dashboard-reference-top">
-                  {analyticsPending(topAnalyticsQuery) ? <div className="dashboard-section-state" role="status">{t('states.analyticsLoading')}</div>
-                    : topAnalytics.available
-                      ? <DashboardAnalyticsView analytics={topAnalytics.value} locale={locale} variant="admin" mode="rankings" />
-                      : <DashboardAnalyticsPlaceholder reason={topAnalytics.reason} mode="rankings" />}
+                  {ranks.length ? <DashboardAnalyticsView analytics={topAnalytics} locale={locale} variant="admin" mode="rankings" />
+                    : dimensions.some((dimension) => analyticsPending(rankQueries[dimension]))
+                      ? <div className="dashboard-section-state" role="status">{t('states.analyticsLoading')}</div>
+                      : <DashboardAnalyticsPlaceholder reason={analyticsUnavailableReason(topDomainQuery.error ?? topRegionQuery.error)} mode="rankings" />}
+                  {ranks.length > 0 && ranks.length < dimensions.length ? <div className="dashboard-optional-rank-status">
+                    {dimensions.map((dimension) => {
+                      const query = rankQueries[dimension]
+                      if (suppliedRank(dimension) || query.data) return null
+                      const label = overviewT(dimension === 'region' ? 'top.country' : `top.${dimension}`)
+                      if (query.isFetching) return <DataState key={dimension} status="loading" message={overviewT('top.rankLoading', { dimension: label })} />
+                      return query.isError ? <DataState key={dimension} status="error" message={overviewT('top.rankUnavailable', { dimension: label })}
+                        onRetry={() => void query.refetch()} /> : null
+                    })}
+                  </div> : null}
                 </DashboardBlock>
               </div>
             </div>

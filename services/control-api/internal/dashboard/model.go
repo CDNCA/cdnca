@@ -48,6 +48,7 @@ type Query struct {
 	AsOf     time.Time
 	SiteID   string
 	NodeID   string
+	Home     bool
 }
 
 type Actor struct {
@@ -114,7 +115,9 @@ type AdminResponse struct {
 	AnalyticsHealth  Section[AnalyticsHealthStats]   `json:"analytics_health"`
 	AccountSecurity  Section[AccountSecurityStats]   `json:"account_security"`
 	Network          Section[NetworkStats]           `json:"network"`
+	AnalyticsRange   string                          `json:"analytics_range,omitempty"`
 	Analytics        Section[AnalyticsOverview]      `json:"analytics"`
+	HomeDetails      *HomeDetails                    `json:"home_details,omitempty"`
 }
 
 type TenantResponse struct {

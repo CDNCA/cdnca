@@ -29,9 +29,9 @@ export function useInstallationLockCheck() {
     // (401 is renewed by the session client and retried there).
     onError: (error) => {
       if (error instanceof ApiError && error.status === 401) return
-      const code = error instanceof ApiError ? error.code : 'request_failed'
+      const key = error instanceof ApiError && error.code === 'license_unreachable' ? 'lock.unreachable' : 'lock.checkFailed'
       const requestID = error instanceof ApiError ? error.requestId : undefined
-      void message.error(t('lock.checkFailed', { code }) + (requestID ? ` · ${t('lock.requestId', { id: requestID })}` : ''))
+      void message.error(t(key) + (requestID ? ` · ${t('lock.requestId', { id: requestID })}` : ''))
     },
   })
 }

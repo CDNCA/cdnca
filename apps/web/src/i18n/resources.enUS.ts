@@ -1510,9 +1510,9 @@ export const enUS = {
     },
     states: { pageLoading: 'Loading service overview', loading: 'Loading service data' },
     errors: {
-      permission_denied: 'Your account cannot view the user service overview', network_error: 'Unable to connect to the service. Try again later.',
-      request_failed: 'Failed to load service data. Try again later.', invalid_response: 'The service response was invalid. Try again later.',
-      dashboard_storage_unavailable: 'Service data storage is unavailable. Try again later.', dashboard_query_timeout: 'The service data query timed out. Try again later.',
+      permission_denied: 'Ask your administrator to check your account permissions.', network_error: 'Unable to connect to the service.',
+      request_failed: 'Failed to load service data.', invalid_response: 'The service response was invalid.',
+      dashboard_storage_unavailable: 'Service data storage is unavailable.', dashboard_query_timeout: 'The service data query timed out.',
       dashboard_request_cancelled: 'The service data request was cancelled. Select the time range again.',
       unknownCode: 'Failed to load service data ({{code}}). Try again later.', forbiddenTitle: 'You cannot view the service overview',
     },

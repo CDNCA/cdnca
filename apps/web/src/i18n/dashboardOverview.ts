@@ -21,7 +21,7 @@ const zhCN = {
   charts: { bandwidth: '带宽', requests: '请求数', traffic: '流量', blocked: '拉黑IP数', empty: '当前筛选范围暂无趋势数据', unavailable: '趋势图加载失败' },
   top: {
     title: 'TOP10 数据', adminTitle: 'TOP10 数据 (近30分钟)', domain: '域名', region: '地区', carrier: '运营商', url: 'URL', ip: 'IP', urlUnavailable: 'URL', ipUnavailable: 'IP', country: '国家',
-    key: '项目', requests: '请求数', traffic: '响应流量', empty: '暂无排行数据', previous: '上一组排行', next: '下一组排行',
+    key: '项目', requests: '请求数', traffic: '响应流量', empty: '暂无排行数据', rankLoading: '{{dimension}} 排行加载中', rankUnavailable: '{{dimension}} 排行暂不可用', previous: '上一组排行', next: '下一组排行',
   },
   network: { region: '地区', nodes: '节点', online: '在线', unassigned: '未分配' },
   values: { placeholder: '—' },
@@ -46,7 +46,7 @@ const enUS = {
   charts: { bandwidth: 'Bandwidth', requests: 'Requests', traffic: 'Traffic', blocked: 'Blocked IP count', empty: 'No trend data for these filters', unavailable: 'Unable to render the trend chart' },
   top: {
     title: 'TOP10 data', adminTitle: 'TOP10 data (last 30 minutes)', domain: 'Domain', region: 'Region', carrier: 'Carrier', url: 'URL', ip: 'IP', urlUnavailable: 'URL', ipUnavailable: 'IP', country: 'Country',
-    key: 'Item', requests: 'Requests', traffic: 'Response traffic', empty: 'No ranking data', previous: 'Previous rankings', next: 'Next rankings',
+    key: 'Item', requests: 'Requests', traffic: 'Response traffic', empty: 'No ranking data', rankLoading: '{{dimension}} ranking is loading', rankUnavailable: '{{dimension}} ranking is unavailable', previous: 'Previous rankings', next: 'Next rankings',
   },
   network: { region: 'Region', nodes: 'Nodes', online: 'Online', unassigned: 'Unassigned' },
   values: { placeholder: '—' },
