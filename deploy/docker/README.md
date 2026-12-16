@@ -49,18 +49,29 @@
 
 ## 命令
 
+在空目录中运行，将示例域名和邮箱换成实际值。
+
 ```bash
-V=<版本号>
-curl -fsSLO https://www.cdnca.com/downloads/ce/control-native/docker/$V/SHA256SUMS
-curl -fsSLO https://www.cdnca.com/downloads/ce/control-native/docker/$V/cdnca-control-$V-ce-linux-amd64.tar
-sha256sum -c SHA256SUMS && docker load -i cdnca-control-$V-ce-linux-amd64.tar
-mkdir -m 700 secrets && printf '%s\n' '<管理员密码>' > secrets/admin_password
-docker run -d --name cdnca-control --restart unless-stopped --privileged --cgroupns=private --network host \
-  --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 \
-  -v cdnca-control:/var/lib/cdnca-docker -v "$PWD/secrets:/etc/cdnca-docker/secrets:ro" \
-  -e CDNCA_MASTER_HOST=console.example.com -e CDNCA_CERTIFICATE_EMAIL=ops@example.com -e CDNCA_ADMIN_USERNAME=admin \
-  cdnca/control:$V-ce
-docker exec cdnca-control journalctl -fu cdnca-docker-firstboot      # 安装进度
+(
+  set -eu
+  umask 077
+  V=1.0.66
+  curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downloads/ce/control-native/docker/$V/SHA256SUMS
+  curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downloads/ce/control-native/docker/$V/cdnca-control-$V-ce-linux-amd64.tar
+  sha256sum -c SHA256SUMS
+  docker load -i cdnca-control-$V-ce-linux-amd64.tar
+  mkdir -m 700 secrets
+  read -rsp '管理员密码: ' password
+  echo
+  printf '%s\n' "${password:?密码不能为空}" > secrets/admin_password
+  unset password
+  docker run -d --name cdnca-control --restart unless-stopped --privileged --cgroupns=private --network host \
+    --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 \
+    -v cdnca-control:/var/lib/cdnca-docker -v "$PWD/secrets:/etc/cdnca-docker/secrets:ro" \
+    -e CDNCA_MASTER_HOST=console.example.com -e CDNCA_CERTIFICATE_EMAIL=ops@example.com -e CDNCA_ADMIN_USERNAME=admin \
+    cdnca/control:$V-ce
+  docker exec cdnca-control journalctl -fu cdnca-docker-firstboot      # 安装进度
+)
 docker exec cdnca-control bash /var/lib/cdnca-control-install/install-control.sh check
 ```
 

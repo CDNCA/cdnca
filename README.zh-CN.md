@@ -174,14 +174,11 @@ CDNCA 是独立的开源核心（open-core）CDN 平台，控制面与边缘数�
 
 ### 第 1 步：安装主控
 
-在主控服务器上从社区版发布站下载 `install-control.sh` 并执行（同一批文件也在 [GitHub Releases](https://github.com/CDNCA/cdnca/releases/tag/v1.0.53-ce)，附 SHA256 与发布公钥；本地文件安装见 [安装指南](docs/installation-guide.md)）：
+在主控服务器上下载并运行社区版安装脚本。[GitHub 最新发行版](https://github.com/CDNCA/cdnca/releases/latest)提供整包、Docker 镜像、SHA-256 校验值和发布公钥。使用本地文件安装或升级，请参阅[安装指南](docs/installation-guide.md)。
 
 ```bash
-curl -fsSLO https://www.cdnca.com/downloads/ce/install-control.sh
-```
-
-```bash
-bash install-control.sh --release-server https://www.cdnca.com/downloads/ce --lang zh
+curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downloads/ce/install-control.sh &&
+  bash install-control.sh --release-server https://www.cdnca.com/downloads/ce --lang zh
 ```
 
 安装器共 12 步，会依次询问管理端公网域名或 IP、HTTPS 端口（默认 443）、证书联系邮箱、首个管理员用户名和密码（密码不回显）。结束时打印安装摘要（同时保存到 `/root/cdnca-install-summary.txt`，仅 root 可读），列出管理端地址与需要放行的端口：**443 和节点通道（网关）的两个端口**。之后可随时用 `install-control.sh check` 核对安装状态。
