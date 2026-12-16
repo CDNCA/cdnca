@@ -19,6 +19,13 @@ import (
 
 const mutationClaimLease = 2 * time.Minute
 
+// staleUncertainClaimAge is how long an uncertain claim's lease and recovery
+// window must both have been expired before another mutation on the same zone
+// may finalize it as not_applied. The recovery window itself is two minutes;
+// the extra margin keeps a worker that is still recovering the original write
+// (RecoverMutation with the same client_request_id) from racing the reap.
+const staleUncertainClaimAge = 15 * time.Minute
+
 type ReconcileResolver struct {
 	adapter *dnsproviderremote.ReconcileAdapter
 }
@@ -136,6 +143,7 @@ func (source *Source) acquireMutationClaim(ctx context.Context,
 		claim.State = dnsproviderremote.MutationClaimed
 		claim.ProviderRequestID = dnsproviderremote.ProviderMutationRequestID(mutation.ClientRequestID)
 		if !found {
+			reapStaleUncertainMutationClaim(ctx, tx, mutation)
 			err = tx.QueryRow(ctx, `INSERT INTO dns_reconcile_provider_mutation_claims(
 				tenant_id,client_request_id,job_id,phase,operation_ordinal,site_id,stream_id,zone_id,provider_id,
 				claim_id,lease_expires_at,state,expected_site_revision,expected_zone_revision,
@@ -269,6 +277,56 @@ func (source *Source) acquireMutationClaim(ctx context.Context,
 		}
 	}
 	return result, nil
+}
+
+// reapStaleUncertainMutationClaim finalizes a long-expired uncertain claim
+// on the mutation's zone as not_applied so it stops blocking the zone.
+//
+// An uncertain claim is normally resolved by RecoverMutation retrying with
+// the same client_request_id. If that job already reached a terminal state
+// (for example its commit timed out), nobody ever retries it, and the
+// partial unique index on (tenant_id, zone_id) for claimed/uncertain rows
+// makes every later mutation on the zone fail with provider_recovery_pending
+// forever. Once the lease and the recovery window have both been expired
+// for staleUncertainClaimAge, the original write is treated as not applied:
+// the provider state is re-read and reconciled by the new mutation anyway.
+//
+// The reap runs under a savepoint and never fails the acquire: the claim
+// guard trigger revalidates the stale claim's site/zone/provider binding,
+// and if that binding no longer matches (revisions moved on), the update is
+// rejected and the caller keeps the existing provider_recovery_pending
+// behaviour instead of losing the whole transaction.
+func reapStaleUncertainMutationClaim(ctx context.Context, tx pgx.Tx, mutation dnscheck.ProviderMutation) {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return
+	}
+	_, err = savepoint.Exec(ctx, `WITH stale AS (
+			SELECT tenant_id,client_request_id
+			FROM dns_reconcile_provider_mutation_claims
+			WHERE tenant_id=$1 AND zone_id=$2 AND client_request_id<>$3
+			  AND state='uncertain'
+			  AND lease_expires_at<=clock_timestamp()-make_interval(secs => $4::double precision)
+			  AND recovery_not_before<=clock_timestamp()-make_interval(secs => $4::double precision)
+			FOR UPDATE SKIP LOCKED
+			LIMIT 1
+		)
+		UPDATE dns_reconcile_provider_mutation_claims claim
+		SET state='not_applied',provider_record_id=NULL,
+		    final_zone_revision=claim.expected_zone_revision,
+		    finalized_at=clock_timestamp()
+		FROM stale
+		WHERE claim.tenant_id=stale.tenant_id
+		  AND claim.client_request_id=stale.client_request_id`,
+		mutation.TenantID, mutation.ZoneID, mutation.ClientRequestID,
+		int64(staleUncertainClaimAge/time.Second))
+	if err != nil {
+		_ = savepoint.Rollback(ctx)
+		return
+	}
+	if err := savepoint.Commit(ctx); err != nil {
+		_ = savepoint.Rollback(ctx)
+	}
 }
 
 func (source *Source) ValidateMutationClaim(ctx context.Context, mutation dnscheck.ProviderMutation,
