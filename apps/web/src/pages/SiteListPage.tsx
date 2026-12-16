@@ -1788,9 +1788,11 @@ function SiteListPageSession({
   // N22: while a listed site's CNAME is pending, poll every 2 s for at most
   // 60 s so the address appears without a manual refresh; stop once none is.
   const cnamePendingSinceRef = useRef<number | null>(null)
+  const listReadSignal = useRef<AbortSignal | null>(null)
   const query = useQuery({
     queryKey,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
+      listReadSignal.current = signal
       const token = currentSessionAccess('sites.read')
       if (!token) throw staleSiteAttempt
       try {
@@ -2378,14 +2380,20 @@ function SiteListPageSession({
     })
   }, [batchLocked, canManageSites, currentBatchSessionAccess])
 
-  const preparingBatch = useRef(false)
+  const preparingBatch = useRef<symbol | null>(null)
+  useEffect(() => () => {
+    preparingBatch.current = null
+  }, [activeSubnav, batchLocked, canManageSites, canRegenerateCname, dialog, queryIdentity, selectedKeys])
   const refreshList = query.refetch
   const openBatchAction = useCallback(async (action: BatchSiteAction, items = selectedItems) => {
     if (preparingBatch.current || batchLocked || !items.length || !currentBatchSessionAccess(action)) return
-    preparingBatch.current = true
+    const pending = Symbol()
+    preparingBatch.current = pending
     try {
       const fresh = await refreshList({ cancelRefetch: false })
-      if (!fresh.isSuccess || activeQueryIdentityRef.current !== queryIdentity || !currentBatchSessionAccess(action)) return
+      // Cancellation can restore the previous successful result.
+      if (!fresh.isSuccess || listReadSignal.current?.aborted || preparingBatch.current !== pending ||
+        activeQueryIdentityRef.current !== queryIdentity || !currentBatchSessionAccess(action)) return
       // Confirm the same names and versions we will submit, never a partial selection.
       const byID = new Map(fresh.data.items.map((item) => [item.id, item]))
       const targets: SiteBatchAttempt['targets'] = []
@@ -2399,7 +2407,7 @@ function SiteListPageSession({
       }
       openBatchTargets(action, targets)
     } finally {
-      preparingBatch.current = false
+      if (preparingBatch.current === pending) preparingBatch.current = null
     }
   }, [batchLocked, currentBatchSessionAccess, openBatchTargets, queryIdentity, refreshList, role, selectedItems, t])
 

@@ -1627,26 +1627,39 @@ describe('SiteListPage', () => {
     })
   })
 
-  it('discards a late batch refresh after the session changes', async () => {
-    setSiteSession({ accessToken: 'batch-a' })
-    const late = deferred<Response>()
-    let calls = 0
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
-      if (!String(input).startsWith('/v1/sites?')) return Promise.reject(new Error('unexpected request'))
-      if (authorization(init) === 'Bearer batch-b') return Promise.resolve(response([]))
-      return ++calls === 1 ? Promise.resolve(response([site])) : late.promise
-    })
-    const user = userEvent.setup({ delay: null })
-    renderPageWithQueryClient()
-    await user.click(await screen.findByRole('checkbox', { name: site.domain }))
-    await user.click(screen.getByRole('button', { name: /更多操作/ }))
-    await user.click(await screen.findByText('删除'))
-    expect(calls).toBe(2)
-    act(() => { setSiteSession({ accessToken: 'batch-b' }) })
-    await act(async () => late.resolve(response([{ ...site, version: 9 }])))
-    expect(queryDialog('批量删除')).not.toBeInTheDocument()
-    expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
-  })
+  it.each(['cancelled', 'owner changed', 'permission revoked', 'deselected', 'missing', 'locked', 'failed'])(
+    'discards a batch refresh when %s without confirming stale or partial targets',
+    async (reason) => {
+      setSiteSession({ accessToken: 'batch-a' })
+      const second = { ...site, id: 'site-2', domain: 'api.example.com' }
+      const late = deferred<Response>()
+      let reads = 0
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        if (String(input).startsWith('/v1/site-publications?')) return Promise.resolve(response([]))
+        if (!String(input).startsWith('/v1/sites?')) return Promise.reject(new Error('unexpected request'))
+        if (authorization(init) === 'Bearer batch-b') return Promise.resolve(response([]))
+        return ++reads === 1 ? Promise.resolve(response([site, second])) : late.promise
+      })
+      const user = userEvent.setup({ delay: null })
+      const { queryClient } = renderPageWithQueryClient()
+      for (const item of [site, second]) await user.click(await screen.findByRole('checkbox', { name: item.domain }))
+      await user.click(screen.getByRole('button', { name: /更多操作/ }))
+      await user.click(await screen.findByText('删除'))
+      expect(reads).toBe(2)
+      if (reason === 'cancelled') await act(async () => { await queryClient.cancelQueries({ queryKey: ['sites'] }) })
+      if (reason === 'owner changed') act(() => { setSiteSession({ scopeID: tenantBID, userID: tenantBUserID, accessToken: 'batch-b' }) })
+      if (reason === 'permission revoked') act(() => { setSiteSession({ permissions: ['sites.read'], update: 'refresh' }) })
+      if (reason === 'deselected') await user.click(screen.getByRole('checkbox', { name: site.domain }))
+      const latest = { ...site, version: 9, lock: { ...site.lock, locked: reason === 'locked' } }
+      await act(async () => late.resolve(reason === 'failed'
+        ? jsonResponse({ error: { code: 'unavailable' } }, 503)
+        : response(reason === 'missing' ? [second] : [latest, second])))
+      await waitFor(() => expect(queryClient.isFetching({ queryKey: ['sites'] })).toBe(0))
+      if (reason === 'missing' || reason === 'locked') expect(await screen.findByText('网站版本已变化')).toBeInTheDocument()
+      expect(queryDialog('批量删除')).toBeNull()
+      expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+    },
+  )
 
   it('renders ordered successes and stable item failure codes', async () => {
     authenticate('admin')
