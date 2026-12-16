@@ -9,6 +9,7 @@ import (
 	"github.com/cdnca/cdnca/services/control-api/internal/dnsacme"
 	"github.com/cdnca/cdnca/services/control-api/internal/dnscheck"
 	"github.com/cdnca/cdnca/services/control-api/internal/dnsproviderremote"
+	"github.com/cdnca/cdnca/services/control-api/internal/domaintrust"
 	"github.com/google/uuid"
 )
 
@@ -84,27 +85,38 @@ func NewSiteCNAMEWriter(source *Source, remote LineRemote) (*SiteCNAMEWriter, er
 	return &SiteCNAMEWriter{zones: &ValidationPublisher{pool: source.pool, cipher: bound, apex: source.apex}, remote: remote}, nil
 }
 
-// Point makes domain's default-line record a CNAME to target.
-func (w *SiteCNAMEWriter) Point(ctx context.Context, siteID uuid.UUID, domain, target string) (CNAMEChange, error) {
-	name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
+func siteCNAMENames(domain, target string) (CNAMEChange, error) {
+	name, err := domaintrust.Normalize(domain, true)
 	change := CNAMEChange{Domain: name}
 	if strings.HasPrefix(name, "*.") {
 		return change, &CNAMEError{Code: CNAMECodeWildcard}
 	}
-	owner, okOwner := canonicalOwner(name + ".")
-	value, okValue := canonicalOwner(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(target)), ".") + ".")
-	if w == nil || ctx == nil || siteID == uuid.Nil || !okOwner || !okValue || owner == value {
+	value, targetErr := domaintrust.Normalize(target, false)
+	if err != nil || targetErr != nil || value == name {
 		return change, &CNAMEError{Code: CNAMECodeUnavailable}
 	}
-	change.After = strings.TrimSuffix(value, ".")
+	change.After = value
+	return change, nil
+}
+
+// Point makes domain's default-line record a CNAME to target.
+func (w *SiteCNAMEWriter) Point(ctx context.Context, siteID uuid.UUID, domain, target string) (CNAMEChange, error) {
+	change, err := siteCNAMENames(domain, target)
+	if err != nil {
+		return change, err
+	}
+	if w == nil || ctx == nil || siteID == uuid.Nil {
+		return change, &CNAMEError{Code: CNAMECodeUnavailable}
+	}
+	name, owner, value := change.Domain, change.Domain+".", change.After+"."
 	callCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	err := w.zones.withHostedZone(callCtx, siteID, name, func(config dnsproviderremote.ProviderConfig, zoneName string) error {
+	err = w.zones.withHostedZone(callCtx, siteID, name, func(config dnsproviderremote.ProviderConfig, zoneName string) error {
 		current, err := w.remote.ListZoneRecords(callCtx, config, owner)
 		if err != nil {
 			return err
 		}
-		operation, before, err := siteCNAMEPlan(current, owner, value)
+		operation, before, err := siteCNAMEPlan(current, owner, value, false)
 		if err != nil {
 			return err
 		}
@@ -127,7 +139,7 @@ func (w *SiteCNAMEWriter) Point(ctx context.Context, siteID uuid.UUID, domain, t
 		if err != nil {
 			return err
 		}
-		if !siteCNAMEConverged(after, value) {
+		if !siteCNAMEConverged(after, value, false) {
 			return &CNAMEError{Code: CNAMECodeUnconfirmed}
 		}
 		return nil
@@ -146,7 +158,7 @@ func withinZone(name, zone string) bool {
 
 // siteCNAMEPlan: no record → create; one default-line CNAME → update in place
 // (nil when it already points at value); anything else → conflict.
-func siteCNAMEPlan(current []dnsproviderremote.ZoneRecord, owner, value string) (*dnscheck.ProviderOperation, string, error) {
+func siteCNAMEPlan(current []dnsproviderremote.ZoneRecord, owner, value string, dnsOnly bool) (*dnscheck.ProviderOperation, string, error) {
 	switch {
 	case len(current) == 0:
 		return &dnscheck.ProviderOperation{Sequence: 1, Action: dnscheck.ProviderCreate, Name: owner,
@@ -157,7 +169,10 @@ func siteCNAMEPlan(current []dnsproviderremote.ZoneRecord, owner, value string) 
 	}
 	record := current[0]
 	before := strings.TrimSuffix(strings.ToLower(record.Value), ".")
-	if before == strings.TrimSuffix(value, ".") {
+	if dnsOnly && record.Proxied == nil {
+		return nil, before, &CNAMEError{Code: CNAMECodeUnconfirmed}
+	}
+	if before == strings.TrimSuffix(value, ".") && (!dnsOnly || !*record.Proxied) {
 		return nil, before, nil
 	}
 	ttl := record.TTL
@@ -169,7 +184,7 @@ func siteCNAMEPlan(current []dnsproviderremote.ZoneRecord, owner, value string) 
 		PreviousTTL: record.TTL, PreviousLine: record.Line, Reason: "attack_escalation_cname"}, before, nil
 }
 
-func siteCNAMEConverged(records []dnsproviderremote.ZoneRecord, value string) bool {
-	return len(records) == 1 && records[0].Type == dnscheck.RecordCNAME && defaultUnifiedLine(records[0].Line) &&
-		strings.TrimSuffix(strings.ToLower(records[0].Value), ".") == strings.TrimSuffix(value, ".")
+func siteCNAMEConverged(records []dnsproviderremote.ZoneRecord, value string, dnsOnly bool) bool {
+	op, _, err := siteCNAMEPlan(records, "", value, dnsOnly)
+	return err == nil && op == nil
 }

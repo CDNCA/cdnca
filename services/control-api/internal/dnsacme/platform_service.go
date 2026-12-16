@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cdnca/cdnca/services/control-api/internal/dnscustomhttp"
+	"github.com/cdnca/cdnca/services/control-api/internal/domaintrust"
 	"github.com/cdnca/cdnca/services/control-api/internal/fielderr"
 	"github.com/google/uuid"
 )
@@ -202,13 +203,14 @@ func (s *Service) verifyPlatformCredentials(ctx context.Context, providerType st
 }
 
 func (s *Service) ListPlatformZones(ctx context.Context, actor Actor, query PlatformZoneQuery) (PlatformZonePage, error) {
-	query.Search = strings.ToLower(strings.TrimSpace(query.Search))
 	if !platformActor(actor) {
 		return PlatformZonePage{}, ErrPlatformOnly
 	}
+	query.Search = strings.TrimSpace(query.Search)
 	if query.Page < 1 || query.Limit < 1 || query.Limit > 100 || utf8.RuneCountInString(query.Search) > 253 {
 		return PlatformZonePage{}, ErrInvalidInput
 	}
+	query.Search = domaintrust.SearchTerm(query.Search)
 	return s.store.ListPlatformZones(ctx, query)
 }
 

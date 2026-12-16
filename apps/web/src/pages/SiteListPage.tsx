@@ -11,6 +11,7 @@ import { usersApi, type ManagedUser } from '../api/users'
 import { siteGroupsApi } from '../api/siteGroups'
 import { dnsApi, ownDNSProviders } from '../api/dns'
 import {
+  canonicalSiteDomain,
   canonicalSiteDomains,
   sitesApi,
   operationalSiteStatus,
@@ -309,25 +310,9 @@ function writeKey(action: string, id?: string): string {
   return ['site', action, id, suffix].filter(Boolean).join('-')
 }
 
-function normalizeSiteDomain(raw: string, wildcard: boolean): string | null {
-  let domain = raw.trim().toLowerCase()
-  if (domain.endsWith('.')) domain = domain.slice(0, -1)
-  const hasWildcard = domain.startsWith('*.')
-  if (hasWildcard && !wildcard) return null
-  const base = hasWildcard ? domain.slice(2) : domain
-  if (
-    domain.length > 253 ||
-    base.length === 0 ||
-    /[/:@\s\\[\]]/.test(base)
-  ) {
-    return null
-  }
-  const labels = base.split('.')
-  if (labels.length < 2) return null
-  if (!labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
-    return null
-  }
-  return hasWildcard ? `*.${base}` : base
+function normalizeSiteDomain(raw: string): string | null {
+  const name = canonicalSiteDomain(raw)
+  return name && !name.startsWith('*.') && !/^\d+(?:\.\d+){3}$/.test(name) ? name : null
 }
 
 function normalizeUUID(raw: string): string | null {
@@ -408,7 +393,7 @@ function normalizeOrigin(raw: string): string | null {
     if (address) host = address
     else {
       if (/^\d+(?:\.\d+){3}$/.test(host)) return null
-      const domain = normalizeSiteDomain(host, false)
+      const domain = normalizeSiteDomain(host)
       if (!domain) return null
       host = domain
     }
@@ -994,7 +979,7 @@ function SiteCreateModal({
         (!normalizedGroupID || normalizedGroupName.length === 0 || normalizedGroupName.length > 128)
       const portCollision = Boolean(normalizedHTTPPorts && normalizedHTTPSPorts &&
         normalizedHTTPPorts.some((port) => normalizedHTTPSPorts.includes(port)))
-      const normalizedCNAME = cname.trim() === '' ? '' : normalizeSiteDomain(cname, false)
+      const normalizedCNAME = cname.trim() === '' ? '' : normalizeSiteDomain(cname)
       const cnameInvalid = normalizedCNAME === null
       setOwnerUserInvalid(platform && !normalizedOwnerUser)
       setBatchInvalid(!rows)
@@ -1106,7 +1091,7 @@ function SiteCreateModal({
       const normalizedGroupName = groupName.trim()
       const groupInvalid = Boolean(groupID.trim() || normalizedGroupName) &&
         (!normalizedGroupID || normalizedGroupName.length === 0 || normalizedGroupName.length > 128)
-      const normalizedCNAME = cname.trim() === '' ? '' : normalizeSiteDomain(cname, false)
+      const normalizedCNAME = cname.trim() === '' ? '' : normalizeSiteDomain(cname)
       const cnameInvalid = normalizedCNAME === null
       setOwnerUserInvalid(platform && !normalizedOwnerUser)
       setDomainInvalid(!normalizedDomains)

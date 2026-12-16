@@ -87,6 +87,18 @@ async function openCnameTab() {
 }
 
 describe('节点管理 DNS配置 CNAME域名 tab', () => {
+  it.each(['CDN.例子.测试.', 'cdn.xn--fsqu00a.xn--0zwm56d'])('submits the canonical IDN zone for %s', async (name) => {
+    authenticate()
+    const state = { zones: [] as ReturnType<typeof zone>[] }
+    mockAPI(state)
+    const user = await openCnameTab()
+    await user.click(await screen.findByRole('button', { name: /新增域名/ }))
+    const dialog = within(await findDialog('新增域名'))
+    await user.type(dialog.getByRole('textbox', { name: 'CNAME 域名' }), name)
+    await user.click(dialog.getByRole('button', { name: /确\s*定/ }))
+    await waitFor(() => expect(state.zones[0]?.name).toBe('cdn.xn--fsqu00a.xn--0zwm56d'))
+  })
+
   it('lists domains with the reference columns and pagination text', async () => {
     authenticate()
     mockAPI({ zones: [zone(1, 'example.com')] })

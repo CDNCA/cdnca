@@ -1,4 +1,10 @@
 import { ApiError, networkApiError, responseApiError } from './auth'
+import { canonicalSiteDomain } from './sites'
+
+export function canonicalDNSZone(raw: string): string | null {
+  const name = canonicalSiteDomain(raw)
+  return name && !name.startsWith('*.') && /\.(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/.test(name) ? name : null
+}
 
 // 节点管理 > DNS配置: the installation-wide DNS configuration and its CNAME
 // domains (platform administrator, /v1/dns/platform-*).

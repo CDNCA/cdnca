@@ -9,19 +9,21 @@ import (
 	"strings"
 
 	"github.com/cdnca/cdnca/services/control-api/internal/dnscheck"
+	"github.com/cdnca/cdnca/services/control-api/internal/domaintrust"
 )
 
 // ZoneRecord is one provider A/AAAA/CNAME record value of a managed zone.
 // Name is the canonical owner with a trailing dot; CNAME values too. A
 // multi-value record set (Huawei) yields one ZoneRecord per value sharing ID.
 type ZoneRecord struct {
-	ID     string
-	Name   string
-	Type   dnscheck.RecordType
-	Value  string
-	TTL    uint32
-	Line   string
-	Weight uint32
+	ID      string
+	Name    string
+	Type    dnscheck.RecordType
+	Value   string
+	TTL     uint32
+	Line    string
+	Weight  uint32
+	Proxied *bool `json:"-"` // Cloudflare only. Missing is not evidence of DNS-only mode.
 }
 
 // ZoneRecordLister lists the A/AAAA/CNAME records of a managed zone for
@@ -119,7 +121,7 @@ func (remote *providerReconcileRemote) listZoneRecords(ctx context.Context, conf
 			continue
 		}
 		result = append(result, ZoneRecord{ID: normalized.ID, Name: normalized.Name, Type: recordType,
-			Value: normalized.Value, TTL: normalized.TTL, Line: normalized.Line, Weight: normalized.Weight})
+			Value: normalized.Value, TTL: normalized.TTL, Line: normalized.Line, Weight: normalized.Weight, Proxied: normalized.Proxied})
 	}
 	return result, skipped, nil
 }
@@ -203,6 +205,7 @@ func (provider *cloudflareProvider) listRecords(ctx context.Context, config Prov
 			Type    string `json:"type"`
 			Content string `json:"content"`
 			TTL     uint32 `json:"ttl"`
+			Proxied *bool  `json:"proxied"`
 		}
 		if decodeJSON(response.body, &metadata) != nil || metadata.ResultInfo == nil || metadata.ResultInfo.TotalCount == nil ||
 			decodeJSON(envelope.Result, &records) != nil {
@@ -213,8 +216,11 @@ func (provider *cloudflareProvider) listRecords(ctx context.Context, config Prov
 			if !cloudflareRecordInZone(record.ZoneID, zoneID) {
 				return 0, 0, nil, malformedProviderResponse()
 			}
-			converted = append(converted, reconcileRecord{ID: record.ID, Name: record.Name, Type: record.Type,
-				Value: record.Content, TTL: record.TTL})
+			if record.Type == "CNAME" {
+				record.Content = domaintrust.ASCIIRecordName(record.Content)
+			}
+			converted = append(converted, reconcileRecord{ID: record.ID, Name: domaintrust.ASCIIRecordName(record.Name), Type: record.Type,
+				Value: record.Content, TTL: record.TTL, Proxied: record.Proxied})
 		}
 		return *metadata.ResultInfo.TotalCount, len(converted), converted, nil
 	})

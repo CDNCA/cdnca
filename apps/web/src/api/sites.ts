@@ -814,13 +814,13 @@ const originBalanceMethods = new Set<OriginBalanceMethod>([
 
 const siteTLSProtocolPattern = /^(?:SSLv2|SSLv3|TLSv[0-9]+(?:\.[0-9]+)?)$/
 
-function canonicalSiteDomain(raw: string): string | null {
+export function canonicalSiteDomain(raw: string): string | null {
   let value = raw.trim().toLowerCase()
   const wildcard = value.startsWith('*.')
   if (value.includes('*') && !wildcard) return null
   if (wildcard) value = value.slice(2)
   if (value.endsWith('.')) value = value.slice(0, -1)
-  if (!value || /[\s/:@\\[\]?#]/u.test(value)) return null
+  if (!value || value.endsWith('.') || /[\s/:@\\[\]?#%]/u.test(value)) return null
 
   let hostname: string
   try {

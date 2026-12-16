@@ -120,14 +120,15 @@ func (remote *providerReconcileRemote) mutate(ctx context.Context, config Provid
 }
 
 type reconcileRecord struct {
-	ID     string
-	Name   string
-	Type   string
-	Value  string
-	TTL    uint32
-	Line   string
-	Weight uint32
-	Page   int
+	ID      string
+	Name    string
+	Type    string
+	Value   string
+	TTL     uint32
+	Line    string
+	Weight  uint32
+	Page    int
+	Proxied *bool
 }
 
 func appendReconcilePage(records, page []reconcileRecord, seen map[string]struct{}, pageNumber ...int) ([]reconcileRecord, error) {
@@ -615,15 +616,23 @@ func (provider *cloudflareProvider) reconcileMutate(ctx context.Context, config 
 		return operation.RecordID, err
 	}
 	typeName, _ := reconcileRecordType(operation.Type)
-	payload, err := json.Marshal(map[string]any{
+	fields := map[string]any{
 		"type": typeName, "name": operation.Name, "content": reconcileProviderValue(operation.Type, operation.Value), "ttl": operation.TTL,
-	})
+	}
+	siteCNAME := operation.Type == dnscheck.RecordCNAME && operation.Reason == "site_auto_dns_cname"
+	if siteCNAME {
+		fields["proxied"] = false
+	}
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		return "", malformedProviderResponse()
 	}
 	method, path := http.MethodPost, "/zones/"+url.PathEscape(zoneID)+"/dns_records"
 	if operation.Action == dnscheck.ProviderUpdate {
 		method, path = http.MethodPut, path+"/"+url.PathEscape(operation.RecordID)
+		if siteCNAME {
+			method = http.MethodPatch // Preserve provider metadata on an existing CNAME.
+		}
 	}
 	envelope, err := provider.request(ctx, method, path, config.Credentials["api_token"], payload)
 	if err != nil {
