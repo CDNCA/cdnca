@@ -7,11 +7,10 @@ import { Ellipsis, Plus, Search, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { ApiError } from '../../api/auth'
-import { dnsPlatformApi, platformDNSAccountsKey, type PlatformDNSZone } from '../../api/dnsPlatform'
+import { canonicalDNSZone, dnsPlatformApi, platformDNSAccountsKey, type PlatformDNSZone } from '../../api/dnsPlatform'
 import '../../i18n/dnsConfig'
 import { useNamedRowSelection } from '../../components/namedRowSelection'
 
-const domainPattern = /^(?=.{1,253}$)(?!-)([a-z0-9-]{1,63}(?<!-)\.)+[a-z]{2,63}$/i
 const newKey = (action: string) => `dns-zone-${action}-${crypto.randomUUID()}`
 
 type Editor = { mode: 'create' } | { mode: 'edit'; zone: PlatformDNSZone }
@@ -76,15 +75,15 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
   const editorRef = useRef<Editor | null>(null)
   editorRef.current = editor
   const saveMutation = useMutation({
-    mutationFn: (sentFrom: Editor | null) => {
+    mutationFn: ({ sentFrom, name }: { sentFrom: Editor | null; name: string }) => {
       saveKey.current ??= newKey(sentFrom?.mode ?? 'create')
-      const input = { name: form.name.trim().toLowerCase().replace(/\.$/, ''), remark: form.remark.trim(), random_allocation: form.random,
+      const input = { name, remark: form.remark.trim(), random_allocation: form.random,
         account_id: form.account || configQuery.data?.account_id || legacyAccountID }
       return sentFrom?.mode === 'edit'
         ? dnsPlatformApi.updateZone(accessToken, sentFrom.zone, input, saveKey.current)
         : dnsPlatformApi.createZone(accessToken, input, saveKey.current)
     },
-    onSuccess: async (_, sentFrom) => {
+    onSuccess: async (_, { sentFrom }) => {
       if (editorRef.current === sentFrom) {
         saveKey.current = null
         setEditor(null)
@@ -93,7 +92,7 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
       await refresh()
       await queryClient.invalidateQueries({ queryKey: platformDNSAccountsKey(owner) })
     },
-    onError: (cause, sentFrom) => {
+    onError: (cause, { sentFrom }) => {
       // An older editor is gone: report it, never on the fields of the new one.
       if (editorRef.current !== sentFrom) {
         feedback.error(failure(t('errors.saveFailed'), cause))
@@ -171,10 +170,11 @@ export default function CnameDomainPanel({ accessToken, owner, canManage }: { ac
     setEditor(next)
   }
   const submit = () => {
-    if (!domainPattern.test(form.name.trim().replace(/\.$/, ''))) {
+    const name = canonicalDNSZone(form.name)
+    if (!name) {
       setFieldErrors({ name: t('errors.zoneName') })
       nameInput.current?.focus()
-    } else saveMutation.mutate(editor)
+    } else saveMutation.mutate({ sentFrom: editor, name })
   }
   const columns: TableColumnsType<PlatformDNSZone> = [
     { title: t('zone.id'), dataIndex: 'display_id', width: 220 },

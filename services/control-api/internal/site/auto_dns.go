@@ -31,7 +31,7 @@ const (
 	// AutoDNSRetriesExhausted ends a task whose temporary failures kept on.
 	AutoDNSRetriesExhausted = "retries_exhausted"
 
-	autoDNSMaxAttempts = 8
+	autoDNSMaxAttempts = 6 // initial attempt plus at most five retries
 )
 
 var ErrAutoDNSProvider = errors.New("dns provider is not a verified account of the site owner")

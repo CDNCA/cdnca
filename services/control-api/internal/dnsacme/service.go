@@ -21,9 +21,9 @@ import (
 
 	"github.com/cdnca/cdnca/services/control-api/internal/dnscustomhttp"
 	"github.com/cdnca/cdnca/services/control-api/internal/dnsproviderremote"
+	"github.com/cdnca/cdnca/services/control-api/internal/domaintrust"
 	"github.com/cdnca/cdnca/services/control-api/internal/fielderr"
 	"github.com/google/uuid"
-	"golang.org/x/net/publicsuffix"
 )
 
 const providerCursorVersion = 1
@@ -45,7 +45,6 @@ type providerCursorPayload struct {
 }
 
 var (
-	hostLabelPattern   = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	recordLabelPattern = regexp.MustCompile(`^(?:\*|[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)$`)
 	secretFieldPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 )
@@ -814,26 +813,12 @@ func normalizeCredentials(input map[string]string) ([]byte, error) {
 }
 
 func normalizeHostname(input string, wildcard bool) (string, error) {
-	value := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(input), "."))
-	if wildcard && strings.HasPrefix(value, "*.") {
-		value = strings.TrimPrefix(value, "*.")
-		wildcard = true
-	} else {
-		wildcard = false
-	}
-	if value == "" || len(value) > 253 || !isASCII(value) {
+	value, err := domaintrust.Normalize(input, wildcard)
+	if err != nil {
 		return "", ErrInvalidInput
 	}
-	for _, label := range strings.Split(value, ".") {
-		if !hostLabelPattern.MatchString(label) {
-			return "", ErrInvalidInput
-		}
-	}
-	if _, err := publicsuffix.EffectiveTLDPlusOne(value); err != nil {
+	if _, err := domaintrust.Apex(value); err != nil {
 		return "", ErrInvalidInput
-	}
-	if wildcard {
-		return "*." + value, nil
 	}
 	return value, nil
 }
@@ -866,7 +851,7 @@ func normalizeDomains(input []string) ([]string, bool, error) {
 }
 
 func normalizeRecord(name, recordType, content *string, ttl int) error {
-	*name = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(*name), "."))
+	*name = domaintrust.ASCIIRecordName(strings.ToLower(strings.TrimSuffix(strings.TrimSpace(*name), ".")))
 	*recordType = strings.ToUpper(strings.TrimSpace(*recordType))
 	*content = strings.TrimSpace(*content)
 	if !validRecordName(*name) {

@@ -300,6 +300,19 @@ function siteUnbound(revision: number): ApiError {
 beforeEach(() => { vi.spyOn(certificatesApi, 'getSiteBinding').mockRejectedValue(siteUnbound(0)) })
 
 describe('CertificateListPage', () => {
+  it('submits the canonical IDN for a Unicode certificate request', async () => {
+    authenticate()
+    vi.spyOn(certificatesApi, 'list').mockResolvedValue({ items: [] })
+    vi.spyOn(dnsApi, 'list').mockResolvedValue({ items: [] })
+    const domains = ['www.xn--fsqu00a.xn--0zwm56d']
+    const create = vi.spyOn(certificatesApi, 'create').mockResolvedValue({ ...activeOrder, domains, status: 'pending' })
+    const user = userEvent.setup()
+    renderWithProviders(<CertificateListPage />, ['/site/cert?domains=WWW.例子.测试.'])
+    const dialog = within(await findDialog('申请证书'))
+    await user.click(dialog.getByRole('button', { name: '提交申请' }))
+    await waitFor(() => expect(create.mock.calls[0]?.[1].domains).toEqual(domains))
+  })
+
   // CERT-05：同步状态等高级筛选全部由服务端执行（列表、总数一致），前端不再逐条拉发布回执推断。
   it('sends every advanced filter to the server and reads no publication receipts', async () => {
     authenticate(['certificates.read', 'sites.read'])

@@ -67,7 +67,7 @@ const zhCN = {
   },
   technical: {
     title: '技术详情', planRevision: '区域版本', digest: '方案编号', planStatus: '方案状态', taskID: '任务 ID',
-    taskRevision: '任务版本', attempt: '第 {{attempt}} / {{maximum}} 次尝试', jobAttempt: '执行次数',
+    taskRevision: '任务版本', attempt: '任务第 {{attempt}} / {{maximum}} 次执行', jobAttempt: '任务执行次数',
     providerRevision: '服务商当前版本', failure: '错误码：{{code}}', plan: '修复方案',
   },
   values: { empty: '—' },
@@ -75,7 +75,7 @@ const zhCN = {
     title: '{{domain}} 的当前情况', domain: '域名', site: '网站 ID', cname: '应指向（CNAME）', account: 'DNS 账号', zone: 'DNS 区域',
     zoneLoading: '正在匹配', zoneMissing: '未找到托管这个域名的区域',
     task: '自动添加记录', updatedAt: '最近更新', noAccount: '未配置', noTask: '没有自动添加记录',
-    taskState: '{{state}}（已尝试 {{attempts}} 次）', taskStates: { pending: '执行中', done: '已完成', failed: '失败' },
+    taskState: '{{state}}（任务已执行 {{attempts}} 次）', taskStates: { pending: '执行中', done: '已完成', failed: '失败' },
     layers: {
       ok: '解析正常：域名已指向分配的 CNAME', account: '问题在 DNS 账号', cname: '问题在网站 CNAME',
       provider: '问题在 DNS 服务商写入', propagation: '问题在解析生效',
@@ -85,7 +85,10 @@ const zhCN = {
       pending: '自动添加记录正在执行，请稍后再检查。', cname_pending: '网站 CNAME 尚未分配，分配后会自动重试。',
       zone_not_hosted: '所选 DNS 账号下没有托管这个域名。', dns_record_unconfirmed: '服务商没有回查到刚写入的记录，可能仍在生效。',
       dns_record_conflict: '该域名已有其他记录，系统没有覆盖。', apex_domain: '根域名不能设置 CNAME。', wildcard_domain: '泛域名不会自动添加。',
-      dns_provider_unavailable: 'DNS 服务商暂时不可用。', unknown: '添加失败（{{code}}）。',
+      dns_provider_unavailable: 'DNS 服务商暂时不可用。',
+      dns_provider_retries_exhausted: 'DNS 服务商首次调用后已重试 5 次，仍未成功；自动重试已停止。',
+      dns_provider_outcome_unconfirmed: 'DNS 服务商未确认写入结果，请先检查解析记录。',
+      unknown: '添加失败（{{code}}）。',
     },
     next: {
       configureDnsApi: '先在 网站管理 > DNS API 添加托管这个域名的账号，再回来检查。',
@@ -192,7 +195,7 @@ const enUS = {
   },
   technical: {
     title: 'Technical details', planRevision: 'Zone version', digest: 'Fix ID', planStatus: 'Fix status', taskID: 'Task ID',
-    taskRevision: 'Task version', attempt: 'Attempt {{attempt}} / {{maximum}}', jobAttempt: 'Attempts',
+    taskRevision: 'Task version', attempt: 'Task run {{attempt}} / {{maximum}}', jobAttempt: 'Task runs',
     providerRevision: 'Provider version', failure: 'Error code: {{code}}', plan: 'Fix',
   },
   values: { empty: '—' },
@@ -200,7 +203,7 @@ const enUS = {
     title: 'Current state of {{domain}}', domain: 'Domain', site: 'Site ID', cname: 'Should point to (CNAME)', account: 'DNS account', zone: 'DNS zone',
     zoneLoading: 'Matching', zoneMissing: 'No zone hosts this domain',
     task: 'Automatic record', updatedAt: 'Last updated', noAccount: 'Not configured', noTask: 'No automatic record',
-    taskState: '{{state}} ({{attempts}} attempts)', taskStates: { pending: 'Running', done: 'Done', failed: 'Failed' },
+    taskState: '{{state}} ({{attempts}} task runs)', taskStates: { pending: 'Running', done: 'Done', failed: 'Failed' },
     layers: {
       ok: 'Resolved: the domain points at the assigned CNAME', account: 'The DNS account is the problem', cname: 'The site CNAME is the problem',
       provider: 'Writing at the DNS provider is the problem', propagation: 'The record has not taken effect',
@@ -210,7 +213,10 @@ const enUS = {
       pending: 'The automatic record is still being added; check again later.', cname_pending: 'The site CNAME is not assigned yet; it retries once assigned.',
       zone_not_hosted: 'The chosen DNS account does not host this domain.', dns_record_unconfirmed: 'The provider did not read back the record yet; it may still be taking effect.',
       dns_record_conflict: 'The domain already has another record, which was not overwritten.', apex_domain: 'An apex domain cannot be a CNAME.', wildcard_domain: 'Wildcard domains are not added automatically.',
-      dns_provider_unavailable: 'The DNS provider is unavailable for now.', unknown: 'Adding failed ({{code}}).',
+      dns_provider_unavailable: 'The DNS provider is unavailable for now.',
+      dns_provider_retries_exhausted: 'The DNS provider call and five retries failed, so automatic retries stopped.',
+      dns_provider_outcome_unconfirmed: 'The DNS provider did not confirm the write. Check the DNS records first.',
+      unknown: 'Adding failed ({{code}}).',
     },
     next: {
       configureDnsApi: 'First add the account that hosts this domain under Sites > DNS API, then check again.',

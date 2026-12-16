@@ -264,6 +264,11 @@ func (worker *Worker) runAllocation(ctx context.Context, claim jobstate.Claim) (
 		return true, err
 	}
 	if target.ChildTaskID == uuid.Nil {
+		if worker.dependencies.Snapshots != nil && claim.Job.Attempt > dnscheck.MaximumProviderCallsPerOperation {
+			slog.Warn("CNAME provider snapshot retry budget exhausted", "tenant_id", target.TenantID,
+				"site_id", target.SiteID, "zone_id", target.ZoneID, "attempt", claim.Job.Attempt)
+			return true, worker.fail(ctx, claim, target, FailureAllocationExhausted)
+		}
 		check, key, snapshotErr := worker.withProviderSnapshot(ctx, target.checkRequest(), "cname-"+target.Digest,
 			target.TenantID, target.SiteID, target.ZoneID)
 		if snapshotErr != nil {
@@ -276,8 +281,20 @@ func (worker *Worker) runAllocation(ctx context.Context, claim jobstate.Claim) (
 					"zone_id", target.ZoneID, "code", permanent.FailureCode())
 				return true, worker.fail(ctx, claim, target, permanent.FailureCode())
 			}
-			slog.Warn("CNAME provider snapshot unavailable, retrying after lease", "tenant_id", target.TenantID,
-				"site_id", target.SiteID, "zone_id", target.ZoneID, "error", snapshotErr)
+			if claim.Job.Attempt >= dnscheck.MaximumProviderCallsPerOperation {
+				slog.Warn("CNAME provider snapshot retry budget exhausted", "tenant_id", target.TenantID,
+					"site_id", target.SiteID, "zone_id", target.ZoneID, "attempt", claim.Job.Attempt)
+				return true, worker.fail(ctx, claim, target, dnscheck.ProviderRetriesExhaustedCode)
+			}
+			var retryAfter interface{ ProviderRetryAfter() time.Duration }
+			if errors.As(snapshotErr, &retryAfter) {
+				slog.Warn("CNAME provider snapshot unavailable; honoring provider retry delay",
+					"tenant_id", target.TenantID, "site_id", target.SiteID, "zone_id", target.ZoneID,
+					"retry_after", retryAfter.ProviderRetryAfter())
+				return true, errors.Join(ErrUnavailable, snapshotErr)
+			}
+			slog.Warn("CNAME provider snapshot temporarily unavailable", "tenant_id", target.TenantID,
+				"site_id", target.SiteID, "zone_id", target.ZoneID)
 			return true, ErrUnavailable
 		}
 		task, applyErr := worker.dependencies.Reconcile.Apply(ctx, dnsreconcile.ApplyRequest{
@@ -369,8 +386,14 @@ func ApplyFailureCode(err error) string {
 }
 
 func childFailureCode(task dnsreconcile.Task) string {
-	if task.Result.ErrorCode == FailureDNSPermissionDenied || task.Result.ErrorCode == "dns_provider_remote_record_limit_exceeded" {
+	if task.Result.ErrorCode == FailureDNSPermissionDenied || task.Result.ErrorCode == "dns_provider_remote_record_limit_exceeded" ||
+		task.Result.ErrorCode == dnscheck.ProviderRetriesExhaustedCode ||
+		task.Result.ErrorCode == dnscheck.ProviderOutcomeUnconfirmedCode {
 		return task.Result.ErrorCode
+	}
+	if task.Result.ErrorCode == "provider_recovery_pending" ||
+		task.Result.ErrorCode == "provider_recovery_persistence_failed" {
+		return dnscheck.ProviderOutcomeUnconfirmedCode
 	}
 	written := len(task.Result.Operations) > 0
 	for _, operation := range task.Result.Operations {
@@ -399,8 +422,8 @@ const (
 // failure is claimable again (N20: it waited for its 16-minute lease).
 const retryDelay = time.Second
 
-// retrySoon gives the lease of a job whose transaction the database aborted
-// (ErrRetryable) back for retryDelay and logs it; other results pass through.
+// retrySoon releases transient failures early. Provider backoff takes
+// precedence over the local poll interval.
 // A job that hit ErrConflict, typically an intent whose shared allocation is
 // still pending for another site (fix-cnamewait: it waited for its 16-minute
 // lease), is given back on the child poll back-off (childPollDelay): that
@@ -411,12 +434,16 @@ func (worker *Worker) retrySoon(ctx context.Context, claim jobstate.Claim, err e
 	delay := retryDelay
 	switch {
 	case errors.Is(err, ErrRetryable):
-	case errors.Is(err, ErrConflict), providerMutationClaimBlocks(err):
+	case errors.Is(err, ErrConflict), providerMutationClaimBlocks(err), errors.Is(err, ErrUnavailable):
 		delay = childPollDelay(claim.Job.Attempt)
+		var retryAfter interface{ ProviderRetryAfter() time.Duration }
+		if errors.As(err, &retryAfter) {
+			delay = max(delay, min(time.Hour, max(retryAfter.ProviderRetryAfter(), 0)))
+		}
 	default:
 		return err
 	}
-	slog.Warn("CNAME job conflicted, retrying soon", "job_id", claim.Job.ID,
+	slog.Warn("CNAME job retrying soon", "job_id", claim.Job.ID,
 		"kind", claim.Job.Kind, "attempt", claim.Job.Attempt, "retry_in", delay, "error", err)
 	maxAttempts := claim.Job.MaxAttempts
 	if maxAttempts == 0 {

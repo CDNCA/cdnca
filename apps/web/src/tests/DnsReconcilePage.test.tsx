@@ -228,7 +228,7 @@ describe('DnsReconcilePage', () => {
     expect(listSpy).toHaveBeenCalledWith('dns-token', expect.objectContaining({ site_ids: siteID, limit: 1 }))
     expect(screen.queryByRole('heading', { name: '选择要检查的域名' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '换一个域名' })).not.toBeInTheDocument()
-    expect(await screen.findByLabelText('location-search')).toHaveTextContent('?domain=www.example.com')
+    await waitFor(() => expect(screen.getByLabelText('location-search')).toHaveTextContent('?domain=www.example.com'))
     expect(dryRunSpy).not.toHaveBeenCalled()
   })
 
@@ -581,7 +581,7 @@ describe('DnsReconcilePage', () => {
     expect(screen.getByRole('button', { name: '取消修复' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: /技术详情/ }))
     expect(await screen.findByText(taskID)).toBeInTheDocument()
-    expect(screen.getByText('第 3 / 5 次尝试')).toBeInTheDocument()
+    expect(screen.getByText('任务第 3 / 5 次执行')).toBeInTheDocument()
     expect(screen.getByText('provider-request-1')).toBeInTheDocument()
     expect(screen.getByText('provider-record-1')).toBeInTheDocument()
     expect(screen.getAllByText('权威 DNS').length).toBeGreaterThan(0)

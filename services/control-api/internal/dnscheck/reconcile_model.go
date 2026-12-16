@@ -33,6 +33,12 @@ type ProviderError struct {
 	ProviderRequestID string
 }
 
+const (
+	ProviderRetriesExhaustedCode     = "dns_provider_retries_exhausted"
+	ProviderOutcomeUnconfirmedCode   = "dns_provider_outcome_unconfirmed"
+	MaximumProviderCallsPerOperation = 6
+)
+
 func (e *ProviderError) Error() string {
 	if e == nil || e.Code == "" {
 		return "dns provider operation failed"

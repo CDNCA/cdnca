@@ -48,7 +48,7 @@ import {
 } from '../api/certificates'
 import { dnsApi, ownDNSProviders, type DNSProvider } from '../api/dns'
 import { usersApi, type ManagedUser } from '../api/users'
-import { sitesApi } from '../api/sites'
+import { canonicalSiteDomain, sitesApi } from '../api/sites'
 import { pemFileAccept, readPEMFile, type PEMFileError, type PEMFileKind } from './certificateFiles'
 import { useSessionStore } from '../auth/session'
 import { localizedUnknownApiError } from '../i18n/apiError'
@@ -319,22 +319,11 @@ function assertBinding(
   ) throw invalidCertificateResponse()
 }
 
-const hostLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
-
-function normalizeDomain(raw: string): string | null {
-  let value = raw.trim().toLowerCase().replace(/\.$/, '')
-  const wildcard = value.startsWith('*.')
-  if (wildcard) value = value.slice(2)
-  if (!value || value.length > 253 || [...value].some((character) => character.codePointAt(0)! > 127)) return null
-  if (value.split('.').some((label) => !hostLabelPattern.test(label))) return null
-  return wildcard ? `*.${value}` : value
-}
-
 function normalizedDomains(raw: string): string[] | null {
   // “多个域名用空格分隔”：换行、逗号、空白都作分隔
   const source = raw.split(/[\s,]+/).filter(Boolean)
   if (source.length < 1 || source.length > 100) return null
-  const domains = source.map(normalizeDomain)
+  const domains = source.map(canonicalSiteDomain)
   if (domains.some((value) => value === null)) return null
   const result = domains as string[]
   if (new Set(result).size !== result.length) return null

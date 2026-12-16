@@ -51,7 +51,7 @@ func TestProviderInvalidResponsePreservesValidatedRequestIdentity(t *testing.T) 
 			result := reconciler.executeProviderOperation(t.Context(), OperationResult{
 				ClientRequestID: "control-request", Status: OperationRunning, ReportSequence: 4,
 				Operation: test.operation,
-			}, request, request.Provider.Revision)
+			}, request, request.Provider.Revision, false)
 
 			if result.Status != OperationPermanentFailed || result.ErrorClass != ProviderErrorPermanent ||
 				result.ErrorCode != "invalid_provider_response" || result.ProviderRequestID != test.wantID ||

@@ -3,7 +3,9 @@ package dnsproviderremotesource
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/cdnca/cdnca/services/control-api/internal/dnsproviderremote"
 )
@@ -36,5 +38,21 @@ func TestDefinitiveSnapshotFailureFailsOnlyAnswersARetryCannotChange(t *testing.
 	}
 	if _, ok := definitiveSnapshotFailure(errors.New("plain")); ok {
 		t.Fatal("an error of no known kind must stay retryable")
+	}
+}
+
+func TestTransientSnapshotFailureKeepsRetryAfterWithoutProviderDetails(t *testing.T) {
+	const upstream = "response contained sensitive provider detail"
+	remote := &dnsproviderremote.Error{
+		Code: dnsproviderremote.CodeRateLimited, RetryAfter: 37 * time.Second, Temporary: true,
+	}
+	err := fmt.Errorf("%s: %w", upstream, remote)
+	retry, ok := transientSnapshotFailure(err)
+	if !ok || retry.Code != string(dnsproviderremote.CodeRateLimited) || retry.RetryAfter != 37*time.Second ||
+		!errors.Is(retry, ErrUnavailable) {
+		t.Fatalf("transientSnapshotFailure() = (%+v,%v), want stable code, Retry-After and ErrUnavailable", retry, ok)
+	}
+	if strings.Contains(retry.Error(), upstream) {
+		t.Fatal("retry error exposed an upstream message")
 	}
 }

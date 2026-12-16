@@ -3,7 +3,6 @@ package dnsproviderremotesource
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/cdnca/cdnca/services/control-api/internal/dnsacme"
@@ -43,18 +42,14 @@ func NewSiteAutoDNSWriter(source *Source, remote LineRemote) (*SiteAutoDNSWriter
 // records (SiteCNAMEWriter), never the hosted domains it can reach
 // (DNS-SEC-20261027-01; reads as zone_not_hosted).
 func (w *SiteAutoDNSWriter) Point(ctx context.Context, scopeID, siteID, providerID uuid.UUID, domain, target string) (CNAMEChange, error) {
-	name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
-	change := CNAMEChange{Domain: name}
-	if strings.HasPrefix(name, "*.") {
-		return change, &CNAMEError{Code: CNAMECodeWildcard}
+	change, err := siteCNAMENames(domain, target)
+	if err != nil {
+		return change, err
 	}
-	owner, okOwner := canonicalOwner(name + ".")
-	value, okValue := canonicalOwner(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(target)), ".") + ".")
-	if w == nil || ctx == nil || scopeID == uuid.Nil || siteID == uuid.Nil || providerID == uuid.Nil ||
-		!okOwner || !okValue || owner == value {
+	if w == nil || ctx == nil || scopeID == uuid.Nil || siteID == uuid.Nil || providerID == uuid.Nil {
 		return change, &CNAMEError{Code: CNAMECodeUnavailable}
 	}
-	change.After = strings.TrimSuffix(value, ".")
+	name, owner, value := change.Domain, change.Domain+".", change.After+"."
 	callCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	tx, err := w.source.pool.Begin(callCtx)
@@ -114,7 +109,8 @@ func (w *SiteAutoDNSWriter) Point(ctx context.Context, scopeID, siteID, provider
 	if err != nil {
 		return change, err
 	}
-	operation, before, err := siteCNAMEPlan(current, owner, value)
+	dnsOnly := providerType == "cloudflare"
+	operation, before, err := siteCNAMEPlan(current, owner, value, dnsOnly)
 	if err != nil {
 		return change, err
 	}
@@ -129,7 +125,7 @@ func (w *SiteAutoDNSWriter) Point(ctx context.Context, scopeID, siteID, provider
 		if err != nil {
 			return change, err
 		}
-		if !siteCNAMEConverged(after, value) {
+		if !siteCNAMEConverged(after, value, dnsOnly) {
 			return change, &CNAMEError{Code: CNAMECodeUnconfirmed}
 		}
 	}
