@@ -2390,9 +2390,11 @@ function SiteListPageSession({
     const pending = Symbol()
     preparingBatch.current = pending
     try {
-      const fresh = await refreshList({ cancelRefetch: false })
-      // Cancellation can restore the previous successful result.
-      if (!fresh.isSuccess || listReadSignal.current?.aborted || preparingBatch.current !== pending ||
+      const refresh = refreshList({ cancelRefetch: false })
+      // A cancelled refresh can return old data after a replacement read has started.
+      const signal = listReadSignal.current
+      const fresh = await refresh
+      if (!fresh.isSuccess || !signal || signal.aborted || signal !== listReadSignal.current || preparingBatch.current !== pending ||
         activeQueryIdentityRef.current !== queryIdentity || !currentBatchSessionAccess(action)) return
       // Confirm the same names and versions we will submit, never a partial selection.
       const byID = new Map(fresh.data.items.map((item) => [item.id, item]))

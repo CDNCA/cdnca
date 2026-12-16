@@ -1627,7 +1627,7 @@ describe('SiteListPage', () => {
     })
   })
 
-  it.each(['cancelled', 'owner changed', 'permission revoked', 'deselected', 'missing', 'locked', 'failed'])(
+  it.each(['cancelled', 'restarted', 'owner changed', 'permission revoked', 'deselected', 'missing', 'locked', 'failed'])(
     'discards a batch refresh when %s without confirming stale or partial targets',
     async (reason) => {
       setSiteSession({ accessToken: 'batch-a' })
@@ -1638,7 +1638,7 @@ describe('SiteListPage', () => {
         if (String(input).startsWith('/v1/site-publications?')) return Promise.resolve(response([]))
         if (!String(input).startsWith('/v1/sites?')) return Promise.reject(new Error('unexpected request'))
         if (authorization(init) === 'Bearer batch-b') return Promise.resolve(response([]))
-        return ++reads === 1 ? Promise.resolve(response([site, second])) : late.promise
+        return ++reads === 1 ? Promise.resolve(response([site, second])) : late.promise.then((result) => result.clone())
       })
       const user = userEvent.setup({ delay: null })
       const { queryClient } = renderPageWithQueryClient()
@@ -1647,6 +1647,11 @@ describe('SiteListPage', () => {
       await user.click(await screen.findByText('删除'))
       expect(reads).toBe(2)
       if (reason === 'cancelled') await act(async () => { await queryClient.cancelQueries({ queryKey: ['sites'] }) })
+      if (reason === 'restarted') act(() => {
+        void queryClient.cancelQueries({ queryKey: ['sites'] })
+        void queryClient.refetchQueries({ queryKey: ['sites'] })
+        expect(reads).toBe(3)
+      })
       if (reason === 'owner changed') act(() => { setSiteSession({ scopeID: tenantBID, userID: tenantBUserID, accessToken: 'batch-b' }) })
       if (reason === 'permission revoked') act(() => { setSiteSession({ permissions: ['sites.read'], update: 'refresh' }) })
       if (reason === 'deselected') await user.click(screen.getByRole('checkbox', { name: site.domain }))
@@ -1656,8 +1661,8 @@ describe('SiteListPage', () => {
         : response(reason === 'missing' ? [second] : [latest, second])))
       await waitFor(() => expect(queryClient.isFetching({ queryKey: ['sites'] })).toBe(0))
       if (reason === 'missing' || reason === 'locked') expect(await screen.findByText('网站版本已变化')).toBeInTheDocument()
-      expect(queryDialog('批量删除')).toBeNull()
       expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+      expect(queryDialog('批量删除')).toBeNull()
     },
   )
 
