@@ -140,6 +140,16 @@ describe('nodesApi.get', () => {
     }
   })
 
+  it('accepts the telemetry health report of the latest heartbeat', async () => {
+    const withTelemetry = { ...inventory, presence: { ...inventory.presence,
+      telemetry_error_code: 'TELEMETRY_SOURCE_UNAVAILABLE',
+      telemetry_first_seen_at: '2026-12-16T10:56:45.030318Z',
+      telemetry_last_seen_at: '2026-12-16T11:35:30.085149Z', telemetry_count: 156 } }
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(withTelemetry))
+
+    await expect(nodesApi.get('node-detail-token', nodeID)).resolves.toEqual(withTelemetry)
+  })
+
   it('rejects an invalid node identifier before making a request', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch')
 

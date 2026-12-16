@@ -113,6 +113,12 @@ export interface NodePresence {
   toolset_helper_reason?: string
   toolset_scripts_sha256?: string
   toolset_helper_sha256?: string
+  // Telemetry health of the latest heartbeat (migration 592): all four
+  // present together when the node reports a telemetry error, else absent.
+  telemetry_error_code?: string
+  telemetry_first_seen_at?: string
+  telemetry_last_seen_at?: string
+  telemetry_count?: number
 }
 
 export type NodeMarketProbeRole = 'probe_only' | 'join_market' | 'disabled'
@@ -1144,6 +1150,21 @@ function staleConfigurations(value: unknown): value is NodeStaleConfiguration[] 
     positiveInteger(item.source_revision) && item.reason === 'key_envelope_oversized' && timestamp(item.left_out_at))
 }
 
+// telemetryHealth mirrors migration 592: the four fields are all present
+// or all absent; the code matches ^[A-Z][A-Z0-9_]{0,63}$, count >= 1 and
+// first_seen <= last_seen.
+function telemetryHealth(presence: Record<string, unknown>): boolean {
+  const fields = ['telemetry_error_code', 'telemetry_first_seen_at', 'telemetry_last_seen_at', 'telemetry_count']
+  const present = fields.filter((field) => presence[field] !== undefined)
+  if (present.length === 0) return true
+  if (present.length !== fields.length) return false
+  return typeof presence.telemetry_error_code === 'string' &&
+    /^[A-Z][A-Z0-9_]{0,63}$/.test(presence.telemetry_error_code) &&
+    timestamp(presence.telemetry_first_seen_at) && timestamp(presence.telemetry_last_seen_at) &&
+    String(presence.telemetry_first_seen_at) <= String(presence.telemetry_last_seen_at) &&
+    positiveInteger(presence.telemetry_count)
+}
+
 function inventoryItem(value: unknown): value is NodeInventoryItem {
   if (!record(value) || !exactKeys(value, [
     'id', 'display_id', 'name', 'description', 'region', 'admin_state', 'management_settings', 'revision', 'created_at', 'updated_at', 'presence',
@@ -1167,6 +1188,7 @@ function inventoryItem(value: unknown): value is NodeInventoryItem {
     'native_runtime_error_code',
     'toolset_refresh_status', 'toolset_refresh_version', 'toolset_refresh_reason', 'toolset_refreshed_at',
     'toolset_helper_status', 'toolset_helper_reason', 'toolset_scripts_sha256', 'toolset_helper_sha256',
+    'telemetry_error_code', 'telemetry_first_seen_at', 'telemetry_last_seen_at', 'telemetry_count',
   ]) || !nativeRuntime(presence) || !packagingToolset(presence) || !presenceStates.has(presence.status as NodePresenceStatus) ||
     !projectionStates.has(presence.projection_freshness as NodeProjectionFreshness) ||
     !leaseSignals.has(presence.lease_signal as NodeLeaseSignal) ||
@@ -1178,7 +1200,7 @@ function inventoryItem(value: unknown): value is NodeInventoryItem {
     (presence.market_probe_role !== undefined && !marketProbeRoles.has(presence.market_probe_role as NodeMarketProbeRole)) ||
     (presence.openresty_version !== undefined && (
       typeof presence.openresty_version !== 'string' || presence.openresty_version === '' || presence.openresty_version.length > 128
-    ))) return false
+    )) || !telemetryHealth(presence)) return false
 
   const hasEpoch = presence.session_epoch !== undefined
   const hasSequence = presence.heartbeat_sequence !== undefined
