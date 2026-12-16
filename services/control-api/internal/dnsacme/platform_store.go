@@ -69,6 +69,11 @@ func (doc *platformDocument) normalize() {
 	if doc.Identifiers == nil {
 		doc.Identifiers = map[string]string{}
 	}
+	for i := range doc.Accounts {
+		if doc.Accounts[i].Identifiers == nil {
+			doc.Accounts[i].Identifiers = map[string]string{}
+		}
+	}
 }
 
 type rowQuerier interface {

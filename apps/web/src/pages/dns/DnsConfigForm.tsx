@@ -25,11 +25,11 @@ function fieldsFrom(config: PlatformDNSConfig | undefined, type: ProviderChoice)
   const same = config?.provider_type === type
   const identifier = providerSpecs[type].identifier
   return {
-    identifier: same && identifier ? config?.identifiers[identifier] ?? '' : '', secret: '',
-    region: (same && config?.identifiers.region) || huaweiRegions[0], projectID: (same && config?.identifiers.project_id) || '',
-    plan: dnsComPlanOf(same ? config?.identifiers.plan : undefined),
+    identifier: same && identifier ? config?.identifiers?.[identifier] ?? '' : '', secret: '',
+    region: (same && config?.identifiers?.region) || huaweiRegions[0], projectID: (same && config?.identifiers?.project_id) || '',
+    plan: dnsComPlanOf(same ? config?.identifiers?.plan : undefined),
     ttl: String(config?.ttl ?? 600), weight: config?.ip_weight ?? false,
-    sourceIP: (same && config?.identifiers.source_ip) || '',
+    sourceIP: (same && config?.identifiers?.source_ip) || '',
   }
 }
 
@@ -50,8 +50,8 @@ export default function DnsConfigForm({ accessToken, owner, canManage }: { acces
   const pluginsQuery = useQuery({ queryKey: ['plugin-providers', ...owner], queryFn: () => pluginProvidersApi.list(accessToken),
     retry: false, enabled: canManage })
   const dnsPlugins = usableDNSPlugins(pluginsQuery.data ?? [])
-  const savedChoice = config?.provider_type === 'plugin' && config.identifiers.plugin_id
-    ? pluginChoice(config.identifiers.plugin_id) : config?.provider_type
+  const savedChoice = config?.provider_type === 'plugin' && config.identifiers?.plugin_id
+    ? pluginChoice(config.identifiers?.plugin_id) : config?.provider_type
   const [choice, setChoice] = useState<string | null>(null)
   const selected = choice ?? savedChoice ?? 'aliyun'
   const type: ProviderChoice = selected.startsWith(pluginChoicePrefix) ? 'plugin' : selected as ProviderChoice
@@ -92,10 +92,10 @@ export default function DnsConfigForm({ accessToken, owner, canManage }: { acces
 
   // The saved credentials apply only to the same provider with the same identifiers.
   const unchanged = config?.provider_type === type && config.secret_saved &&
-    (!spec.identifier || fields.identifier.trim() === (config.identifiers[spec.identifier] ?? '')) &&
-    (type !== 'huawei' || (fields.region === config.identifiers.region && fields.projectID.trim() === config.identifiers.project_id)) &&
-    (type !== 'dns_com' || fields.plan === dnsComPlanOf(config.identifiers.plan)) &&
-    (type !== 'namecheap' || fields.sourceIP.trim() === config.identifiers.source_ip)
+    (!spec.identifier || fields.identifier.trim() === (config.identifiers?.[spec.identifier] ?? '')) &&
+    (type !== 'huawei' || (fields.region === config.identifiers?.region && fields.projectID.trim() === config.identifiers?.project_id)) &&
+    (type !== 'dns_com' || fields.plan === dnsComPlanOf(config.identifiers?.plan)) &&
+    (type !== 'namecheap' || fields.sourceIP.trim() === config.identifiers?.source_ip)
   // 本地校验与服务端拒绝同样写在出错字段下（refused），不弹遮罩。
   const validate = (): { box: RefusedBox; help: string } | null => {
     const ttlProblem = validTTL(type, fields.ttl) ? null : { box: 'ttl' as const, help: t('errors.ttlRange', { min: spec.minTTL, max: spec.maxTTL }) }
@@ -219,7 +219,7 @@ export default function DnsConfigForm({ accessToken, owner, canManage }: { acces
   })
   const savedProviderName = () => {
     if (config?.provider_type !== 'plugin') return t(`providers.${config?.provider_type}`, { defaultValue: config?.provider_type ?? '' })
-    const id = config.identifiers.plugin_id ?? ''
+    const id = config.identifiers?.plugin_id ?? ''
     const plugin = dnsPlugins.find((item) => item.plugin_id === id)
     return plugin ? t('providers.plugin', { id, version: plugin.version }) : id
   }
