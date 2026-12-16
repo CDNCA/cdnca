@@ -19,6 +19,15 @@ import (
 
 const mutationClaimLease = 2 * time.Minute
 
+// staleUncertainClaimAge is how long an uncertain claim's lease and recovery
+// window must both have been expired before another mutation on the same zone
+// may trigger a RecoverMutation reconciliation of it. The recovery window
+// itself is two minutes; the extra margin keeps a worker that is still
+// recovering the original write from racing the reconciliation. Expiry only
+// triggers the read-only provider check; it never decides the outcome,
+// because the provider may have applied the write and lost the response.
+const staleUncertainClaimAge = 15 * time.Minute
+
 type ReconcileResolver struct {
 	adapter *dnsproviderremote.ReconcileAdapter
 }
@@ -108,8 +117,8 @@ func (source *Source) acquireMutationClaim(ctx context.Context,
 			return err
 		}
 		defer clear(ciphertext)
-		if operation != mutation.Operation ||
-			claim.Revision != mutation.ExpectedRevision && claim.Revision != mutation.ExpectedRevision+1 {
+		// Completed requests were replayed above. A new claim must be bound to the planned revision.
+		if operation != mutation.Operation || claim.Revision != mutation.ExpectedRevision {
 			return dnscheck.ErrProviderRevisionConflict
 		}
 		claim.Config.TenantID = mutation.TenantID
@@ -269,6 +278,59 @@ func (source *Source) acquireMutationClaim(ctx context.Context,
 		}
 	}
 	return result, nil
+}
+
+// StaleUncertainMutation returns the original mutation of an uncertain claim
+// blocking this mutation's zone when that claim's lease and recovery window
+// have both been expired for staleUncertainClaimAge and its job already
+// reached a terminal state, so nobody will ever retry it with the original
+// client_request_id. Without reconciliation the partial unique index on
+// (tenant_id, zone_id) for claimed/uncertain rows makes every later mutation
+// on the zone fail with provider_recovery_pending forever.
+//
+// This only identifies the claim; it does not finalize it. The caller
+// reconciles it through RecoverMutation with the original client_request_id
+// and operation, which read-only checks the provider's actual state and
+// finalizes as succeeded/not_applied/conflict accordingly. A claim whose job
+// is not terminal yet (still queued or running, so a worker may still
+// recover it) is never returned. partial_failed is excluded because such a
+// job can be requeued.
+func (source *Source) StaleUncertainMutation(ctx context.Context,
+	mutation dnscheck.ProviderMutation) (dnscheck.ProviderMutation, bool, error) {
+	if source == nil || source.pool == nil || ctx == nil || mutation.TenantID == uuid.Nil ||
+		mutation.ZoneID == uuid.Nil || mutation.ClientRequestID == "" {
+		return dnscheck.ProviderMutation{}, false, ErrUnavailable
+	}
+	var stale dnscheck.ProviderMutation
+	var operationJSON []byte
+	err := source.pool.QueryRow(ctx, `SELECT claim.client_request_id,
+		COALESCE(claim.site_id,claim.stream_id),claim.zone_id,
+		claim.expected_zone_revision,operation.operation
+	FROM dns_reconcile_provider_mutation_claims claim
+	JOIN dns_reconcile_operations operation
+	  ON operation.tenant_id=claim.tenant_id AND operation.job_id=claim.job_id
+	 AND operation.phase=claim.phase AND operation.ordinal=claim.operation_ordinal
+	JOIN background_jobs job
+	  ON job.tenant_id=claim.tenant_id AND job.id=claim.job_id
+	WHERE claim.tenant_id=$1 AND claim.zone_id=$2 AND claim.client_request_id<>$3
+	  AND claim.state='uncertain'
+	  AND claim.lease_expires_at<=clock_timestamp()-make_interval(secs => $4::double precision)
+	  AND claim.recovery_not_before<=clock_timestamp()-make_interval(secs => $4::double precision)
+	  AND job.state IN ('succeeded','failed','cancelled')
+	ORDER BY claim.claimed_at
+	LIMIT 1`, mutation.TenantID, mutation.ZoneID, mutation.ClientRequestID,
+		int64(staleUncertainClaimAge/time.Second)).Scan(
+		&stale.ClientRequestID, &stale.SiteID, &stale.ZoneID,
+		&stale.ExpectedRevision, &operationJSON)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dnscheck.ProviderMutation{}, false, nil
+	}
+	if err != nil || json.Unmarshal(operationJSON, &stale.Operation) != nil ||
+		stale.SiteID == uuid.Nil || stale.ExpectedRevision < 1 {
+		return dnscheck.ProviderMutation{}, false, ErrUnavailable
+	}
+	stale.TenantID = mutation.TenantID
+	return stale, true, nil
 }
 
 func (source *Source) ValidateMutationClaim(ctx context.Context, mutation dnscheck.ProviderMutation,
@@ -667,3 +729,4 @@ func clearCredentials(credentials map[string]string) {
 
 var _ dnsproviderremote.RevisionAuthority = (*Source)(nil)
 var _ dnsproviderremote.MutationCredentialLeaseAuthority = (*Source)(nil)
+var _ dnsproviderremote.StaleUncertainMutationAuthority = (*Source)(nil)

@@ -79,6 +79,16 @@ type MutationCredentialLeaseAuthority interface {
 	AcquireMutationCredentialLease(context.Context, dnscheck.ProviderMutation, MutationClaim) (MutationCredentialLease, error)
 }
 
+// StaleUncertainMutationAuthority finds another mutation's uncertain claim
+// that has been expired long enough, with its job already terminal, that
+// nobody will ever recover it. The returned mutation carries the original
+// client_request_id and operation so the adapter can reconcile it through
+// RecoverMutation (read-only provider lookup) instead of guessing whether
+// the original write was applied.
+type StaleUncertainMutationAuthority interface {
+	StaleUncertainMutation(context.Context, dnscheck.ProviderMutation) (dnscheck.ProviderMutation, bool, error)
+}
+
 type ReconcileRemote interface {
 	Lookup(context.Context, ProviderConfig, dnscheck.ProviderOperation) (ReconcileLookup, error)
 	Mutate(context.Context, ProviderConfig, dnscheck.ProviderOperation) (string, error)
@@ -128,6 +138,35 @@ func (adapter *ReconcileAdapter) mutate(ctx context.Context, mutation dnscheck.P
 		acquire = authority.AcquireRecoveryClaim
 	}
 	claim, err := acquire(ctx, mutation)
+	if err != nil && !lookupOnly && isProviderRecoveryPending(err) {
+		// Another mutation's uncertain claim may be blocking this zone
+		// forever: its job terminated, so nobody retries it with the
+		// original client_request_id. Expiry alone does not prove the
+		// write was not applied (the provider may have committed it and
+		// the response was lost), so reconcile the stale claim through
+		// RecoverMutation's read-only lookup and only then retry. The
+		// lookup runs here, outside any claim transaction. If recovery
+		// cannot settle the claim (provider lookup failure, or the claim
+		// is still being recovered), the retry below fails with the same
+		// provider_recovery_pending and nothing is released early.
+		if authority, ok := adapter.authority.(StaleUncertainMutationAuthority); ok {
+			if stale, found, staleErr := authority.StaleUncertainMutation(ctx, mutation); staleErr == nil && found {
+				recovered, recoverErr := adapter.RecoverMutation(ctx, stale)
+				if recoverErr != nil || recovered.Revision <= mutation.ExpectedRevision {
+					// Not applied / conflict / still unsettled: the zone
+					// revision did not move, so retrying the acquire is
+					// safe and either proceeds or reports pending again.
+					claim, err = acquire(ctx, mutation)
+				}
+				// The stale write had actually been applied and its
+				// recovery advanced the zone revision past this
+				// mutation's expected revision. Keep the original
+				// provider_recovery_pending so the planner replans this
+				// mutation against the new revision instead of writing
+				// with a stale one.
+			}
+		}
+	}
 	if err != nil {
 		return dnscheck.ProviderMutationResult{}, err
 	}
@@ -331,6 +370,11 @@ func (adapter *ReconcileAdapter) markMutationUncertain(mutation dnscheck.Provide
 	persistCtx, cancel := context.WithTimeout(context.Background(), mutationUncertainPersistenceTimeout)
 	defer cancel()
 	return adapter.authority.MarkMutationUncertain(persistCtx, mutation, claim, providerRequestID)
+}
+
+func isProviderRecoveryPending(err error) bool {
+	var providerErr *dnscheck.ProviderError
+	return errors.As(err, &providerErr) && providerErr.Code == "provider_recovery_pending"
 }
 
 func providerRecoveryPending(providerRequestID string) error {
