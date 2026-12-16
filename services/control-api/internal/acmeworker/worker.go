@@ -377,12 +377,8 @@ func (w *Worker) execute(ctx context.Context, lease *OperationLease, requestDige
 	orderLocations.Set(lease.State.FinalizeURL, lease.State.OrderURL)
 
 	if order.Status == acme.StatusPending {
-		if phaseRank(lease.State.Phase) < phaseRank(PhaseAuthorizing) {
-			next := cloneOperationState(lease.State)
-			next.Phase = PhaseAuthorizing
-			if err := w.advance(ctx, lease, "authorizing", next); err != nil {
-				return result, err
-			}
+		if err := w.advanceToPhase(ctx, lease, PhaseAuthorizing); err != nil {
+			return result, err
 		}
 		result.Authorizations = make([]AuthorizationProgress, len(lease.State.AuthorizationURLs))
 		if err := w.authorizeAll(ctx, client, *lease, lease.State.AuthorizationURLs, result.Authorizations); err != nil {
@@ -396,10 +392,8 @@ func (w *Worker) execute(ctx context.Context, lease *OperationLease, requestDige
 	if order.Status == acme.StatusInvalid {
 		return result, failure(CodeOrderRejected, nil)
 	}
-	if order.Status == acme.StatusReady && phaseRank(lease.State.Phase) < phaseRank(PhaseReady) {
-		next := cloneOperationState(lease.State)
-		next.Phase = PhaseReady
-		if err := w.advance(ctx, lease, "authorization_ready", next); err != nil {
+	if order.Status == acme.StatusReady {
+		if err := w.advanceToPhase(ctx, lease, PhaseReady); err != nil {
 			return result, err
 		}
 	}
@@ -408,12 +402,8 @@ func (w *Worker) execute(ctx context.Context, lease *OperationLease, requestDige
 	certificateURL := order.CertURL
 	switch order.Status {
 	case acme.StatusReady:
-		if phaseRank(lease.State.Phase) < phaseRank(PhaseFinalizing) {
-			next := cloneOperationState(lease.State)
-			next.Phase = PhaseFinalizing
-			if err := w.advance(ctx, lease, "finalize_intent", next); err != nil {
-				return result, err
-			}
+		if err := w.advanceToPhase(ctx, lease, PhaseFinalizing); err != nil {
+			return result, err
 		}
 		csr, csrErr := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 			Subject: pkix.Name{}, DNSNames: request.Domains,
@@ -426,12 +416,8 @@ func (w *Worker) execute(ctx context.Context, lease *OperationLease, requestDige
 			return result, acmeFailure(CodeFinalizeFailed, err, w.config.MaxRetryAfter)
 		}
 	case acme.StatusProcessing:
-		if phaseRank(lease.State.Phase) < phaseRank(PhaseFinalizing) {
-			next := cloneOperationState(lease.State)
-			next.Phase = PhaseFinalizing
-			if err := w.advance(ctx, lease, "finalize_intent", next); err != nil {
-				return result, err
-			}
+		if err := w.advanceToPhase(ctx, lease, PhaseFinalizing); err != nil {
+			return result, err
 		}
 		order, err = client.WaitOrder(ctx, lease.State.OrderURL)
 		if err != nil || order.Status != acme.StatusValid || order.CertURL == "" {
@@ -443,6 +429,9 @@ func (w *Worker) execute(ctx context.Context, lease *OperationLease, requestDige
 			return result, acmeFailure(CodeFinalizeFailed, err, w.config.MaxRetryAfter)
 		}
 	case acme.StatusValid:
+		if err := w.advanceToPhase(ctx, lease, PhaseFinalizing); err != nil {
+			return result, err
+		}
 		if certificateURL == "" {
 			return result, failure(CodeCertificateInvalid, nil)
 		}
@@ -493,6 +482,38 @@ func (w *Worker) advance(ctx context.Context, lease *OperationLease, eventType s
 		return err
 	}
 	*lease = updated
+	return nil
+}
+
+// advanceToPhase walks the operation phase machine one step at a time up to
+// target. The store trigger (migration 047) only accepts each event from
+// its immediate predecessor phase, so phases must never be skipped even
+// when the CA order is already ahead of the local state — for example when
+// new-order returns "ready" immediately because every authorization was
+// reused as already valid, or when resuming an order that is already
+// processing/valid.
+func (w *Worker) advanceToPhase(ctx context.Context, lease *OperationLease, target OperationPhase) error {
+	steps := []struct {
+		phase OperationPhase
+		event string
+	}{
+		{PhaseAuthorizing, "authorizing"},
+		{PhaseReady, "authorization_ready"},
+		{PhaseFinalizing, "finalize_intent"},
+	}
+	for _, step := range steps {
+		if phaseRank(step.phase) > phaseRank(target) {
+			break
+		}
+		if phaseRank(lease.State.Phase) >= phaseRank(step.phase) {
+			continue
+		}
+		next := cloneOperationState(lease.State)
+		next.Phase = step.phase
+		if err := w.advance(ctx, lease, step.event, next); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
