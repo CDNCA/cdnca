@@ -210,6 +210,13 @@ type HTTPFetcher struct {
 
 func (fetcher HTTPFetcher) Fetch(ctx context.Context, leaf, issuer *x509.Certificate) ([]byte, error) {
 	if len(leaf.OCSPServer) == 0 {
+		// Keep the warning for TLS Feature certificates, including Must-Staple
+		// and unknown or malformed feature values (RFC 7633).
+		for _, ext := range leaf.Extensions {
+			if ext.Id.Equal([]int{1, 3, 6, 1, 5, 5, 7, 1, 24}) {
+				return nil, fmt.Errorf("TLS Feature extension present: %w", ErrNoResponder)
+			}
+		}
 		return nil, ErrNoResponder
 	}
 	request, err := ocsp.CreateRequest(leaf, issuer, &ocsp.RequestOptions{Hash: crypto.SHA256})
@@ -251,7 +258,7 @@ func (fetcher HTTPFetcher) Fetch(ctx context.Context, leaf, issuer *x509.Certifi
 		return body, nil
 	}
 	if len(failures) == 0 {
-		return nil, ErrNoResponder
+		return nil, errors.New("no supported OCSP responder URL")
 	}
 	return nil, errors.Join(failures...)
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/cdnca/cdnca/agents/edge-agent/internal/dyncache"
+	"github.com/cdnca/cdnca/agents/edge-agent/internal/dyntls"
 )
 
 // Intervals of the background maintenance (Run).
@@ -90,7 +91,8 @@ func (runtime *Runtime) indexLayout() dyncache.IndexLayout {
 
 func (runtime *Runtime) refreshOCSP(ctx context.Context) {
 	for _, status := range runtime.RefreshOCSP(ctx) {
-		if status.Err != nil {
+		// Wrapped errors still need attention, e.g. a missing Must-Staple responder.
+		if status.Err != nil && status.Err != dyntls.ErrNoResponder {
 			slog.Warn("dynamic routing OCSP refresh failed", "certificate_version_id", status.VersionID, "stapled", status.Stapled, "error", status.Err)
 		}
 	}

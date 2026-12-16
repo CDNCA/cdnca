@@ -206,3 +206,21 @@ func TestRefreshOCSP(t *testing.T) {
 		t.Fatal("response kept after stapling was turned off")
 	}
 }
+
+func TestOCSPNoResponderClassification(t *testing.T) {
+	ca := newCA(t)
+	leaf, _, _ := ca.issue(t, 79, "no-ocsp.test")
+	fetcher := HTTPFetcher{}
+	if _, err := fetcher.Fetch(t.Context(), leaf, ca.certificate); err != ErrNoResponder {
+		t.Fatalf("ordinary leaf without responder: %v", err)
+	}
+	leaf.OCSPServer = []string{"ldap://ocsp.example.org"}
+	if _, err := fetcher.Fetch(t.Context(), leaf, ca.certificate); err == nil || err == ErrNoResponder {
+		t.Fatalf("unsupported responder suppressed: %v", err)
+	}
+	leaf.OCSPServer = nil
+	leaf.Extensions = append(leaf.Extensions, pkix.Extension{Id: []int{1, 3, 6, 1, 5, 5, 7, 1, 24}, Value: []byte{0x30, 3, 2, 1, 5}})
+	if _, err := fetcher.Fetch(t.Context(), leaf, ca.certificate); err == nil || err == ErrNoResponder {
+		t.Fatalf("TLS feature without responder suppressed: %v", err)
+	}
+}
