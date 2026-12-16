@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/cdnca/cdnca/services/control-api/internal/domaintrust"
 )
 
 // ZoneApexResolver finds the domain a DNS account hosts for a CNAME zone
@@ -33,7 +35,7 @@ func (remote *providerReconcileRemote) ResolveZoneApex(ctx context.Context, prov
 	if remote == nil || remote.adapter == nil || ctx == nil {
 		return "", failure(CodeSourceUnavailable, true)
 	}
-	zone = canonicalDNSName(zone, false)
+	zone = canonicalZoneName(zone)
 	providerType = strings.TrimSpace(providerType)
 	if zone == "" || credentials == nil {
 		return "", failure(CodeInvalidInput, false)
@@ -53,6 +55,15 @@ func (remote *providerReconcileRemote) ResolveZoneApex(ctx context.Context, prov
 		return "", err
 	}
 	return longestHostedApex(zone, domains)
+}
+
+// Provider zone lists may return Unicode while DNS records use ASCII.
+func canonicalZoneName(raw string) string {
+	if raw != strings.TrimSpace(raw) || containsControl(raw) {
+		return ""
+	}
+	name, _ := domaintrust.Normalize(raw, false)
+	return name
 }
 
 // longestHostedApex picks the most specific hosted domain covering zone.
@@ -93,7 +104,7 @@ func (remote *providerReconcileRemote) hostedDomains(ctx context.Context, config
 			}
 			names := make([]string, 0, len(zones))
 			for _, zone := range zones {
-				names = append(names, zone.Name)
+				names = append(names, canonicalZoneName(zone.Name))
 			}
 			return names, *envelope.ResultInfo.TotalCount, nil
 		}

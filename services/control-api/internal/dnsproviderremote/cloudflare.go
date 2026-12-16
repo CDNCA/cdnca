@@ -177,7 +177,7 @@ func (p *cloudflareProvider) zoneID(ctx context.Context, config ProviderConfig) 
 		Name string `json:"name"`
 	}
 	if err := decodeJSON(response.Result, &zones); err != nil || len(zones) != 1 ||
-		!validReference(zones[0].ID, 256) || canonicalDNSName(zones[0].Name, false) != config.ZoneName {
+		!validReference(zones[0].ID, 256) || canonicalZoneName(zones[0].Name) != config.ZoneName {
 		return "", malformedProviderResponse()
 	}
 	info := response.ResultInfo
