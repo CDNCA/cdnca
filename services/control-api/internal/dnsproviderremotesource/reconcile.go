@@ -117,8 +117,8 @@ func (source *Source) acquireMutationClaim(ctx context.Context,
 			return err
 		}
 		defer clear(ciphertext)
-		if operation != mutation.Operation ||
-			claim.Revision != mutation.ExpectedRevision && claim.Revision != mutation.ExpectedRevision+1 {
+		// Completed requests were replayed above. A new claim must be bound to the planned revision.
+		if operation != mutation.Operation || claim.Revision != mutation.ExpectedRevision {
 			return dnscheck.ErrProviderRevisionConflict
 		}
 		claim.Config.TenantID = mutation.TenantID
