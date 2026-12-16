@@ -248,9 +248,9 @@ type Input struct {
 	DispatchedPorts map[int]bool
 	// ACMEOverlayRoot is the deployment root the agent's ACME HTTP-01
 	// overlay serves tokens from (acmehttp01, edgeconfig.ACMEHTTP01OverlayRoot);
-	// "" renders no ACME location. As in v7 every server answers
-	// /.well-known/acme-challenge/<token> of a configured site's Host from the
-	// overlay (no WAF, no origin); an unknown Host is still refused (421).
+	// "" renders no ACME location. Port 80 also serves pending aliases
+	// before their site's certificate covers them. An unmatched Host
+	// only gets its exact overlay token, never an origin response.
 	ACMEOverlayRoot string
 	// MarketProbe answers the node market probe path (204) and, with
 	// MarketBenchmark (the node joins the market), the rate-limited benchmark
@@ -1053,12 +1053,12 @@ func proxyBody(input Input, indent string) string {
 
 // Node-level paths an unknown Host may still reach on a shared server
 // (contract §1.1): $cdnca_node_location is "1" for the 302 landing and
-// "probe" for the market probe paths, which a configured site's Host takes
+// "probe" for HTTP-01 and market probe paths, which a configured site's Host takes
 // back (their location proxies as location / does; cdnca_dynroute.probe
 // serves them only for an unknown Host, and only then fills the benchmark's
 // limit keys: limit_conn and limit_req skip an empty key).
 const (
-	// NodeLocationProbe is the map value of the market probe paths.
+	// NodeLocationProbe keeps node-owned probes out of the default site.
 	NodeLocationProbe = "probe"
 	// MarketProbePort is where the node market probes edges (plain HTTP).
 	MarketProbePort = 80
@@ -1138,11 +1138,13 @@ func probeServer(input Input, ports []edgesite.PortProfile) bool {
 	return !slices.ContainsFunc(ports, func(port edgesite.PortProfile) bool { return port.Port == MarketProbePort })
 }
 
-// writeProbeServer is port 80 without a site: no site selection, only the
-// probe paths; everything else gets the unknown site answer.
+// Port 80 without a site: only node probes and the HTTP-01 overlay.
 func writeProbeServer(output *bytes.Buffer, input Input) {
 	fmt.Fprintf(output, "  server {\n    listen 0.0.0.0:%d default_server;\n    server_name _;\n", MarketProbePort)
 	writeNoHost(output)
+	if input.ACMEOverlayRoot != "" {
+		output.WriteString(edgeconfig.RenderACMEHTTP01Location(input.ACMEOverlayRoot))
+	}
 	fmt.Fprintf(output, "    location = %s {\n      content_by_lua_block { return require(%q).probe() }\n    }\n", marketprobe.Path, EntryModule)
 	if input.MarketBenchmark {
 		fmt.Fprintf(output, "    location = %s {\n      set $cdnca_probe_client $binary_remote_addr;\n      set $cdnca_probe_all 1;\n%s", marketprobe.BenchmarkPath, benchmarkLimits)
@@ -1153,7 +1155,20 @@ func writeProbeServer(output *bytes.Buffer, input Input) {
 
 func writeNodeLocationMap(output *bytes.Buffer, input Input) {
 	schedule302 := input.Schedule302
+	if input.ACMEOverlayRoot != "" {
+		// Only public HTTP port 80, directly or through the L4 dispatcher.
+		// The probe marker gives an unmatched Host back to the node even
+		// with a default site. A missing Host/token pair must never proxy.
+		output.WriteString(`  map "$scheme:$server_port:$proxy_protocol_server_port:$request_method" $cdnca_acme_node {
+    default "";
+    ~^http:(?:80:|[0-9]*:80):(?:GET|HEAD)$ probe;
+  }
+`)
+	}
 	output.WriteString("  map $uri $cdnca_node_location {\n    default \"\";\n")
+	if input.ACMEOverlayRoot != "" {
+		output.WriteString(`    "~^/\.well-known/acme-challenge/[A-Za-z0-9_-]{22,256}$" $cdnca_acme_node;` + "\n")
+	}
 	if input.MarketProbe {
 		fmt.Fprintf(output, "    %s %s;\n", marketprobe.Path, NodeLocationProbe)
 		if input.MarketBenchmark {
@@ -1166,6 +1181,41 @@ func writeNodeLocationMap(output *bytes.Buffer, input Input) {
 		fmt.Fprintf(output, "    ~^%s 1;\n", sched302.LandingPrefix)
 	}
 	output.WriteString("  }\n")
+}
+
+// UpgradeACMEHTTP01 upgrades only the node fragments of an already
+// accepted skeleton. The rest (including WAF, listeners and maintenance
+// policy) stays byte-for-byte intact. A new or unknown format is a no-op.
+func UpgradeACMEHTTP01(conf []byte, root string) []byte {
+	if !validPath(root) || bytes.Contains(conf, []byte("$cdnca_acme_node")) ||
+		!bytes.Contains(conf, []byte(edgeconfig.ACMEHTTP01RouteMarker)) ||
+		!bytes.Contains(conf, []byte("      root "+edgeconfig.ACMEHTTP01OverlayRoot(root)+";\n")) {
+		return nil
+	}
+	old := Input{
+		MarketProbe:     bytes.Contains(conf, []byte("    "+marketprobe.Path+" probe;\n")),
+		MarketBenchmark: bytes.Contains(conf, []byte(benchmarkZones)),
+		Schedule302:     bytes.Contains(conf, []byte("    ~^"+sched302.LandingPrefix+" 1;\n")),
+	}
+	next := old
+	next.ACMEOverlayRoot = root
+	var before, after bytes.Buffer
+	writeNodeLocationMap(&before, old)
+	if bytes.Count(conf, before.Bytes()) != 1 {
+		return nil
+	}
+	writeNodeLocationMap(&after, next)
+	updated := bytes.Replace(conf, before.Bytes(), after.Bytes(), 1)
+	if old.MarketProbe {
+		before.Reset()
+		after.Reset()
+		writeProbeServer(&before, old)
+		if bytes.Contains(updated, before.Bytes()) {
+			writeProbeServer(&after, next)
+			updated = bytes.Replace(updated, before.Bytes(), after.Bytes(), 1)
+		}
+	}
+	return updated
 }
 
 // writeControlServer: the agent's control socket (contract §5.4) and, in a
