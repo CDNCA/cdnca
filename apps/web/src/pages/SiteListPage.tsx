@@ -2393,9 +2393,30 @@ function SiteListPageSession({
     })
   }, [batchLocked, canManageSites, currentBatchSessionAccess])
 
-  const openBatchAction = useCallback((action: BatchSiteAction, items = selectedItems) => {
-    openBatchTargets(action, items.map(({ id, domain, version }) => ({ id, domain, version })))
-  }, [openBatchTargets, selectedItems])
+  const preparingBatch = useRef(false)
+  const refreshList = query.refetch
+  const openBatchAction = useCallback(async (action: BatchSiteAction, items = selectedItems) => {
+    if (preparingBatch.current || batchLocked || !items.length || !currentBatchSessionAccess(action)) return
+    preparingBatch.current = true
+    try {
+      const fresh = await refreshList({ cancelRefetch: false })
+      if (!fresh.isSuccess || activeQueryIdentityRef.current !== queryIdentity || !currentBatchSessionAccess(action)) return
+      // Confirm the same names and versions we will submit, never a partial selection.
+      const byID = new Map(fresh.data.items.map((item) => [item.id, item]))
+      const targets: SiteBatchAttempt['targets'] = []
+      for (const { id } of items) {
+        const latest = byID.get(id)
+        if (!latest || (role === 'user' && latest.lock.locked)) {
+          setBatchError(new ApiError(t('errors.version_conflict'), 409, 'version_conflict'))
+          return
+        }
+        targets.push({ id, domain: latest.domain, version: latest.version })
+      }
+      openBatchTargets(action, targets)
+    } finally {
+      preparingBatch.current = false
+    }
+  }, [batchLocked, currentBatchSessionAccess, openBatchTargets, queryIdentity, refreshList, role, selectedItems, t])
 
   // A row's 重新生成 is one site's action, worded for that site.
   // 10-27 用户：失败弹窗里点「重新生成」已是确认，直接提交，不再弹确认框和结果框。
