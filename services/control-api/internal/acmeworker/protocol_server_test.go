@@ -39,6 +39,10 @@ type protocolOptions struct {
 	// foreignLeafKey issues the leaf for a key other than the CSR's, as when
 	// the CA reused this pending order for another request that finalized it.
 	foreignLeafKey bool
+	// reusedValidAuthorizations makes new-order return authorizations that
+	// are already valid (CA reused prior authorizations) and the order
+	// already ready, as Let's Encrypt does for recently validated domains.
+	reusedValidAuthorizations bool
 }
 
 type protocolServer struct {
@@ -228,17 +232,25 @@ func (s *protocolServer) serveNewOrder(writer http.ResponseWriter, payload []byt
 		wildcard := strings.HasPrefix(identifier.Value, "*.")
 		name := strings.TrimPrefix(identifier.Value, "*.")
 		s.domains = append(s.domains, identifier.Value)
+		status := "pending"
+		if s.options.reusedValidAuthorizations {
+			status = "valid"
+		}
 		s.authorizations = append(s.authorizations, protocolAuthorization{
 			identifier: name,
 			wildcard:   wildcard,
 			token:      fmt.Sprintf("token-%d", index),
-			status:     "pending",
+			status:     status,
 		})
 	}
 	s.orderCreated = true
 	s.addNonceLocked(writer)
 	writer.Header().Set("Location", s.url("/order/1"))
-	writeJSON(writer, http.StatusCreated, s.orderBodyLocked("pending"))
+	orderStatus := "pending"
+	if s.options.reusedValidAuthorizations {
+		orderStatus = "ready"
+	}
+	writeJSON(writer, http.StatusCreated, s.orderBodyLocked(orderStatus))
 }
 
 func (s *protocolServer) serveOrder(writer http.ResponseWriter) {
