@@ -58,8 +58,18 @@ type Service struct {
 
 // UseZoneApexResolver sets how a saved CNAME zone finds the domain its DNS
 // account hosts (migration 473). Without one the zone is stored without an
-// apex and the first provider call looks it up.
-func (s *Service) UseZoneApexResolver(resolver dnsproviderremote.ZoneApexResolver) { s.apex = resolver }
+// apex and the first provider call looks it up. It also enables DNS-01
+// discovery when a tenant has not saved the selected account's zone.
+func (s *Service) UseZoneApexResolver(resolver dnsproviderremote.ZoneApexResolver) {
+	s.apex = resolver
+	if s.store == nil {
+		return
+	}
+	s.store.dns01Zone = nil
+	if resolver != nil {
+		s.store.dns01Zone = s.ensureCertificateProviderZone
+	}
+}
 
 // zoneApex returns the longest domain of the account equal to name or a
 // parent of it. "" (no error): no resolver, or a provider type without a

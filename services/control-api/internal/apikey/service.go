@@ -496,6 +496,25 @@ func (s *Service) AuthenticateWithKeyID(
 	return principal, keyID, authenticatedAt, err
 }
 
+// VerifyForWriteTx rechecks a key after an external wait. Call before any
+// other locks in tx. The caller must also check the operation's live RBAC grants.
+func (s *Service) VerifyForWriteTx(ctx context.Context, tx pgx.Tx, raw string, scopeID uuid.UUID) (apikeycredential.Credential, error) {
+	// The initial authentication records IP denials. Its recorder opens a
+	// separate transaction and cannot run under a single-connection write lock.
+	verifier, err := apikeycredential.NewVerifierWithKeyring(s.pepper, s.now, nil)
+	if err != nil {
+		return apikeycredential.Credential{}, err
+	}
+	if err := protocol.AcquireShared(ctx, tx); err != nil {
+		return apikeycredential.Credential{}, err
+	}
+	scopes, err := protocol.AcquireScopes(ctx, tx, []uuid.UUID{scopeID})
+	if err != nil {
+		return apikeycredential.Credential{}, err
+	}
+	return verifier.VerifyTx(ctx, tx, raw, scopeID, scopes)
+}
+
 // AuthenticateWithPluginBinding 与 AuthenticateWithKeyID 相同，另返回密钥绑定的插件安装（未绑定为 nil）。
 // 绑定的安装不是 enabled（停用、卸载）时按无效凭据拒绝（ADR 0007 §3.2 一键撤权）。
 func (s *Service) AuthenticateWithPluginBinding(

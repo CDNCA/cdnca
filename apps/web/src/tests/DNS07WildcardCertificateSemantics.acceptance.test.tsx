@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { vi } from 'vitest'
 
+import { certificatesApi } from '../api/certificates'
+import { canonicalSiteDomain } from '../api/sites'
 import { enUS, zhCN } from '../i18n/resources'
 
 describe('DNS-07 wildcard certificate semantics', () => {
@@ -16,9 +17,13 @@ describe('DNS-07 wildcard certificate semantics', () => {
     expect(english).toContain('a.b.example.com')
   })
 
-  it('preserves literal wildcard SANs in the certificate order payload', () => {
-    const source = readFileSync(resolve(process.cwd(), 'src/pages/CertificateListPage.tsx'), 'utf8')
-    expect(source).toContain('return wildcard ? `*.${value}` : value')
-    expect(source).toMatch(/const input: CreateCertificateOrderInput = \{\s+domains,/m)
+  it('preserves wildcard SANs when an IDN is normalized and sent for DNS-01', async () => {
+    const domain = canonicalSiteDomain('*.例子.测试.')
+    if (!domain) throw new Error('valid wildcard rejected')
+    const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ id: 'order', status: 'pending' }, { status: 202 }))
+    await certificatesApi.create('token', {
+      domains: [domain], challenge_type: 'dns-01', dns_provider_id: 'provider', auto_renew: true,
+    }, 'wildcard-order')
+    expect(JSON.parse(String(post.mock.calls[0][1]?.body)).domains).toEqual(['*.xn--fsqu00a.xn--0zwm56d'])
   })
 })
