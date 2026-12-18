@@ -3059,10 +3059,18 @@ function NodeListContent({
           ) : null}
         </div>
         {nodeTab === 'list' ? <div className="node-toolbar-filters">
-          <Tooltip title={t('bandwidth.refresh')}>
-            <Button aria-label={t('bandwidth.refresh')} icon={<RefreshCw size={14} aria-hidden="true" />}
-              loading={bandwidthQuery.isFetching} disabled={!bandwidthEnabled}
-              onClick={() => { if (currentSessionAccess('read')) void bandwidthQuery.refetch({ cancelRefetch: false }) }} />
+          <Tooltip title={t('actions.refresh')}>
+            <Button aria-label={t('actions.refresh')} icon={<RefreshCw size={14} aria-hidden="true" />}
+              loading={query.isFetching || bandwidthQuery.isFetching || monitoringQuery.isFetching} disabled={terminalForbidden}
+              onClick={() => {
+                if (!currentSessionAccess('read')) return
+                void query.refetch()
+                if (canViewLineGroups) void lineGroupsQuery.refetch()
+                if (bandwidthEnabled) {
+                  void bandwidthQuery.refetch({ cancelRefetch: false })
+                  void monitoringQuery.refetch({ cancelRefetch: false })
+                }
+              }} />
           </Tooltip>
           <Select
             className="node-region-select"

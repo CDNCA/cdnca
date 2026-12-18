@@ -519,6 +519,23 @@ describe('NodeListPage', () => {
     expect(table).toHaveAttribute('aria-busy', 'false')
   })
 
+  it('toolbar refresh reloads the node list itself, even while it is empty', async () => {
+    authenticate()
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(json({ items: [] }))
+      .mockResolvedValue(json({ items: [node] }))
+    const user = userEvent.setup({ delay: null })
+
+    renderWithProviders(<NodeListPage />, ['/node/list'])
+
+    expect(await screen.findByText('暂无节点')).toBeInTheDocument()
+    const refresh = screen.getByRole('button', { name: '刷新' })
+    expect(refresh).toBeEnabled()
+    await user.click(refresh)
+    expect(await screen.findByText('Edge Shanghai')).toBeInTheDocument()
+    expect(fetchSpy.mock.calls.length).toBeGreaterThan(1)
+  })
+
   it('shows no SSH tab to a read-only operator', async () => {
     authenticate(['nodes.read', 'regions.read'])
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ items: [] }))
