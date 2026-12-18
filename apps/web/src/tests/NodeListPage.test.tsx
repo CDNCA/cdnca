@@ -154,6 +154,26 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
+// Route fetch by endpoint and count requests per interface, so refresh
+// assertions do not depend on the order concurrent queries happen to fire.
+// The node list starts empty and returns one node from the second request on.
+function mockNodeListRefreshRequests() {
+  const counts = { nodes: 0, lineGroups: 0 }
+  vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+    const url = String(input)
+    if (url.startsWith('/v1/node-line-groups')) {
+      counts.lineGroups += 1
+      return Promise.resolve(json({ items: [] }))
+    }
+    if (url.startsWith('/v1/nodes?')) {
+      counts.nodes += 1
+      return Promise.resolve(json({ items: counts.nodes === 1 ? [] : [node] }))
+    }
+    return Promise.resolve(json({ items: [] }))
+  })
+  return counts
+}
+
 function QueryClientCapture({ onCapture }: { onCapture: (client: QueryClient) => void }) {
   onCapture(useQueryClient())
   return null
@@ -520,20 +540,37 @@ describe('NodeListPage', () => {
   })
 
   it('toolbar refresh reloads the node list itself, even while it is empty', async () => {
-    authenticate()
-    const fetchSpy = vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(json({ items: [] }))
-      .mockResolvedValue(json({ items: [node] }))
+    authenticate(['nodes.read', 'nodes.manage', 'regions.read', 'regions.manage', 'node_scheduling.read'])
+    const counts = mockNodeListRefreshRequests()
     const user = userEvent.setup({ delay: null })
 
     renderWithProviders(<NodeListPage />, ['/node/list'])
 
     expect(await screen.findByText('暂无节点')).toBeInTheDocument()
+    await waitFor(() => expect(counts).toEqual({ nodes: 1, lineGroups: 1 }))
     const refresh = screen.getByRole('button', { name: '刷新' })
     expect(refresh).toBeEnabled()
     await user.click(refresh)
     expect(await screen.findByText('Edge Shanghai')).toBeInTheDocument()
-    expect(fetchSpy.mock.calls.length).toBeGreaterThan(1)
+    expect(counts.nodes).toBe(2)
+    expect(counts.lineGroups).toBe(2)
+  })
+
+  it('toolbar refresh does not request line groups without line-group read permission', async () => {
+    authenticate(['nodes.read', 'nodes.manage', 'regions.read', 'regions.manage'])
+    const counts = mockNodeListRefreshRequests()
+    const user = userEvent.setup({ delay: null })
+
+    renderWithProviders(<NodeListPage />, ['/node/list'])
+
+    expect(await screen.findByText('暂无节点')).toBeInTheDocument()
+    expect(counts).toEqual({ nodes: 1, lineGroups: 0 })
+    const refresh = screen.getByRole('button', { name: '刷新' })
+    expect(refresh).toBeEnabled()
+    await user.click(refresh)
+    expect(await screen.findByText('Edge Shanghai')).toBeInTheDocument()
+    expect(counts.nodes).toBe(2)
+    expect(counts.lineGroups).toBe(0)
   })
 
   it('shows no SSH tab to a read-only operator', async () => {
