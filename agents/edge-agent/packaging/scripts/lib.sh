@@ -532,6 +532,8 @@ validate_supported_host_facts() {
   esac
   case "${host_distro_id}:${host_distro_version}" in
     debian:12) minimum_systemd_version=252 ;;
+    ubuntu:26.04) minimum_systemd_version=259 ;;
+    ubuntu:25.10|ubuntu:25.04) minimum_systemd_version=257 ;;
     ubuntu:24.04) minimum_systemd_version=255 ;;
     ubuntu:22.04) minimum_systemd_version=249 ;;
     ubuntu:20.04) minimum_systemd_version=245 ;;

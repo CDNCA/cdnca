@@ -170,7 +170,7 @@ The Community Edition does not connect to the license service: a community licen
 
 ## Installation (control plane to first site)
 
-You need two x86_64 Linux servers (Ubuntu 24.04 official; Ubuntu 22.04, Debian 12/13 and Rocky/AlmaLinux/RHEL 9/10 compatible): one for the control plane and one for a node. Run everything as root. Click a screenshot to see it full size. Terminal screenshots follow the installer's real output with sample timings and addresses. The installers speak English or Chinese: they follow `--lang en|zh`, then the system locale.
+You need two x86_64 Linux servers (Ubuntu 24.04 official; Ubuntu 26.04/25.10/25.04/22.04, Debian 12/13 and Rocky/AlmaLinux/RHEL 9/10 compatible): one for the control plane and one for a node. Run everything as root. Click a screenshot to see it full size. Terminal screenshots follow the installer's real output with sample timings and addresses. The installers speak English or Chinese: they follow `--lang en|zh`, then the system locale.
 
 ### Step 1: Install the control plane
 

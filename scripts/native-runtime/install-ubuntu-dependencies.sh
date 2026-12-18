@@ -2,7 +2,9 @@
 # Fixed fresh-host dependency profile. No application databases, users or flags.
 # Official repositories: postgresql.org/download/linux/ubuntu/ (and /debian/) and
 # clickhouse.com/docs/get-started/setup/self-managed/debian-ubuntu.
-# Supported hosts (docs/install/os-support-matrix.md): apt on Ubuntu 24.04 noble,
+# Supported hosts (docs/install/os-support-matrix.md): apt on Ubuntu 26.04
+# resolute, 25.10 questing and 25.04 plucky (portable PostgreSQL, distro
+# ClamAV), Ubuntu 24.04 noble,
 # Ubuntu 22.04 jammy, Debian 12 bookworm and Debian 13 trixie (PGDG), Ubuntu
 # 20.04 and Debian 10/11 (portable PostgreSQL and ClamAV); dnf on Rocky,
 # AlmaLinux and RHEL 8/9/10 (PGDG yum, ClickHouse rpm, ClamAV from EPEL, Redis
@@ -183,6 +185,12 @@ native_dependencies_profile() {
     # the portable PostgreSQL and ClamAV builds instead. Upstream ClamAV 1.4
     # needs glibc 2.28: Ubuntu 18.04 (2.27) waits for the musl source build
     # (build-portable-clamav-musl.sh) to be built, pinned and published.
+    # PGDG has no pinned 17.11 build for these suites (plucky/questing suites
+    # are gone, resolute only carries 17.12+): portable PostgreSQL, while the
+    # distribution ClamAV/Redis/nginx are new enough as packages.
+    $'ID=ubuntu\nVERSION_CODENAME=resolute\nVERSION_ID=26.04') DEPS_OS_LABEL=ubuntu=26.04; native_dependencies_portable_pg_profile ;;
+    $'ID=ubuntu\nVERSION_CODENAME=questing\nVERSION_ID=25.10') DEPS_OS_LABEL=ubuntu=25.10; native_dependencies_portable_pg_profile ;;
+    $'ID=ubuntu\nVERSION_CODENAME=plucky\nVERSION_ID=25.04') DEPS_OS_LABEL=ubuntu=25.04; native_dependencies_portable_pg_profile ;;
     $'ID=ubuntu\nVERSION_CODENAME=focal\nVERSION_ID=20.04') DEPS_OS_LABEL=ubuntu=20.04; native_dependencies_portable_pg_profile; native_dependencies_portable_clamav_profile ;;
     $'ID=debian\nVERSION_CODENAME=bullseye\nVERSION_ID=11') DEPS_OS_LABEL=debian=11; native_dependencies_portable_pg_profile; native_dependencies_portable_clamav_profile ;;
     $'ID=debian\nVERSION_CODENAME=buster\nVERSION_ID=10') DEPS_OS_LABEL=debian=10; native_dependencies_portable_pg_profile; native_dependencies_portable_clamav_profile ;;

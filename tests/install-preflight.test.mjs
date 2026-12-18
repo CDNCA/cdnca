@@ -273,7 +273,7 @@ test('a fully supported Ubuntu 24.04 control host passes every local check', () 
 })
 
 test('signed control helpers accept exactly the hosts the preflight admits for control', () => {
-  const admitted = [['ubuntu', '24.04'], ['ubuntu', '22.04'], ['ubuntu', '20.04'], ['debian', '10'], ['debian', '11'], ['debian', '12'], ['debian', '13'],
+  const admitted = [['ubuntu', '26.04'], ['ubuntu', '25.10'], ['ubuntu', '25.04'], ['ubuntu', '24.04'], ['ubuntu', '22.04'], ['ubuntu', '20.04'], ['debian', '10'], ['debian', '11'], ['debian', '12'], ['debian', '13'],
     ...['rocky', 'almalinux', 'rhel'].flatMap((id) => [[id, '8'], [id, '9'], [id, '10']])]
   for (const [id, version] of [...admitted, ['ubuntu', '18.04'], ['ubuntu', '16.04'], ['debian', '9'], ['centos', '7']]) {
     const tier = run(host(), `preflight_os_tier control ${id} ${version}`).stdout.trim()

@@ -250,7 +250,7 @@ PROGRESS_STAGES=(
 usage() {
   if [ "${INSTALL_LANG:-zh}" = en ]; then
     cat <<'EOF'
-CDNCA control-plane bundle installer (x86_64; Ubuntu 24.04 officially supported; Ubuntu 22.04, Debian 12/13 and
+CDNCA control-plane bundle installer (x86_64; Ubuntu 24.04 officially supported; Ubuntu 26.04/25.10/25.04/22.04, Debian 12/13 and
 Rocky/AlmaLinux/RHEL 9/10 compatible; fresh single control plane)
 
 Usage: install-control.sh [options]
@@ -345,7 +345,7 @@ EOF
     return 0
   fi
   cat <<'EOF'
-CDNCA 管理端整包安装器（x86_64；Ubuntu 24.04 正式支持，Ubuntu 22.04、Debian 12/13、Rocky/AlmaLinux/RHEL 9/10 兼容支持；全新单主控）
+CDNCA 管理端整包安装器（x86_64；Ubuntu 24.04 正式支持，Ubuntu 26.04/25.10/25.04/22.04、Debian 12/13、Rocky/AlmaLinux/RHEL 9/10 兼容支持；全新单主控）
 
 用法: install-control.sh [选项]
   --lang zh|en                     界面语言；默认按 CDNCA_INSTALL_LANG 或 LANG（zh* 为中文，其余英文）
@@ -1021,7 +1021,7 @@ install_dependencies() {
   # The tier table is shared with the preflight report (os-support-matrix.md).
   case "$(preflight_os_tier control "$(preflight_os_release_value ID)" "$(preflight_os_release_value VERSION_ID)")" in
     official|compatible) ;;
-    *) fail 'fresh native installation requires Ubuntu 24.04/22.04/20.04, Debian 10-13 or Rocky/AlmaLinux/RHEL 8/9/10 (see docs/install/os-support-matrix.md)' ;;
+    *) fail 'fresh native installation requires Ubuntu 26.04/25.10/25.04/24.04/22.04/20.04, Debian 10-13 or Rocky/AlmaLinux/RHEL 8/9/10 (see docs/install/os-support-matrix.md)' ;;
   esac
   # Only bootstrap tools here. The signed helper owns the complete fixed runtime.
   if [ "$(control_os_family)" = rhel ]; then
@@ -1107,7 +1107,10 @@ preflight_os_tier() {
     ubuntu)
       case "$version" in
         24.04) printf 'official\n'; return ;;
-        22.04|20.04) printf 'compatible\n'; return ;;
+        # Newer than 24.04: glibc/systemd/Python only move up and the node
+        # runtime ships its own musl OpenResty, so compatible until a full
+        # install is verified on each release (26.04 is the current LTS).
+        26.04|25.10|25.04|22.04|20.04) printf 'compatible\n'; return ;;
         18.04)
           # Node: setpriv package + a pidfd kernel (HWE 5.4). Control waits for the
           # musl ClamAV build (build-portable-clamav-musl.sh): glibc 2.27 < 2.28.
@@ -1143,7 +1146,7 @@ preflight_check_os() {
     compatible) preflight_record warn 操作系统 "${name:-$PREFLIGHT_OS_ID $PREFLIGHT_OS_VERSION}$(msg '（兼容支持：已在容器内验证依赖安装，整机安装未逐版本实测）' ' (compatible: dependency installation verified in containers, full installs not tested on every release)')" \
       "$(msg '生产环境建议使用 Ubuntu 24.04；继续安装请确认' 'Ubuntu 24.04 is recommended for production; confirm to continue')" ;;
     *) preflight_record fail 操作系统 "${name:-$PREFLIGHT_OS_ID $PREFLIGHT_OS_VERSION}$(msg '：' ': ')${tier#unsupported:}" \
-      "$(msg '请改用 Ubuntu 24.04（推荐）、Ubuntu 22.04/20.04、Debian 10–13 或 Rocky/AlmaLinux/RHEL 8/9/10' 'use Ubuntu 24.04 (recommended), Ubuntu 22.04/20.04, Debian 10–13 or Rocky/AlmaLinux/RHEL 8/9/10')" ;;
+      "$(msg '请改用 Ubuntu 24.04（推荐）、Ubuntu 26.04/25.10/25.04/22.04/20.04、Debian 10–13 或 Rocky/AlmaLinux/RHEL 8/9/10' 'use Ubuntu 24.04 (recommended), Ubuntu 26.04/25.10/25.04/22.04/20.04, Debian 10–13 or Rocky/AlmaLinux/RHEL 8/9/10')" ;;
   esac
 }
 
@@ -1328,6 +1331,8 @@ preflight_check_disk() {
 
 preflight_systemd_minimum() {
   case "$PREFLIGHT_OS_ID:${PREFLIGHT_OS_VERSION%%.*}" in
+    ubuntu:26) printf 259 ;;
+    ubuntu:25) printf 257 ;;
     ubuntu:24) printf 255 ;;
     ubuntu:22) printf 249 ;;
     ubuntu:20) printf 245 ;;

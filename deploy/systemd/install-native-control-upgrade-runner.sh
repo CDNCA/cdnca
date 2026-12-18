@@ -110,7 +110,7 @@ try:
     native_runner_require(release_id and release_version)
     release_key = (release_id.group(1), release_version.group(1).split(".", 1)[0]
                    if release_id.group(1) in ("rocky", "almalinux", "rhel") else release_version.group(1))
-    native_runner_require(release_key in {("ubuntu", "24.04"), ("ubuntu", "22.04"), ("ubuntu", "20.04"), ("debian", "10"), ("debian", "11"), ("debian", "12"), ("debian", "13"),
+    native_runner_require(release_key in {("ubuntu", "26.04"), ("ubuntu", "25.10"), ("ubuntu", "25.04"), ("ubuntu", "24.04"), ("ubuntu", "22.04"), ("ubuntu", "20.04"), ("debian", "10"), ("debian", "11"), ("debian", "12"), ("debian", "13"),
                                           ("rocky", "8"), ("rocky", "9"), ("rocky", "10"), ("almalinux", "8"),
                                           ("almalinux", "9"), ("almalinux", "10"), ("rhel", "8"), ("rhel", "9"), ("rhel", "10")})
     phase = "runner_input"

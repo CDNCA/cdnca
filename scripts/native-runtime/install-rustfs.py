@@ -175,7 +175,7 @@ def os_release():
 
 # Hosts from docs/install/os-support-matrix.md. RHEL-family VERSION_ID carries
 # the point release (9.4); only the major version is compared.
-SUPPORTED_HOSTS = {("ubuntu", "24.04"), ("ubuntu", "22.04"), ("ubuntu", "20.04"), ("debian", "10"), ("debian", "11"), ("debian", "12"), ("debian", "13"),
+SUPPORTED_HOSTS = {("ubuntu", "26.04"), ("ubuntu", "25.10"), ("ubuntu", "25.04"), ("ubuntu", "24.04"), ("ubuntu", "22.04"), ("ubuntu", "20.04"), ("debian", "10"), ("debian", "11"), ("debian", "12"), ("debian", "13"),
                    ("rocky", "8"), ("rocky", "9"), ("rocky", "10"), ("almalinux", "8"), ("almalinux", "9"), ("almalinux", "10"),
                    ("rhel", "8"), ("rhel", "9"), ("rhel", "10")}
 RHEL_FAMILY = {"rocky", "almalinux", "rhel"}

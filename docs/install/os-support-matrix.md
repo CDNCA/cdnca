@@ -11,6 +11,7 @@
 | 系统 | 主控 | 节点 | 依赖来源 / 说明 |
 | --- | --- | --- | --- |
 | Ubuntu 24.04 | 正式 | 正式 | PGDG 17.11、发行版 ClamAV/Redis/nginx |
+| Ubuntu 26.04 / 25.10 / 25.04 | 兼容 | 兼容 | 比 24.04 更新，glibc/systemd/Python 只会更高，节点运行时自带 musl OpenResty；但整机未实测。PGDG 没有固定的 17.11 包（plucky/questing 源已下线，resolute 只有 17.12+），主控用可移植 PostgreSQL 17.11，ClamAV/Redis/nginx 用发行版包 |
 | Ubuntu 22.04 | 兼容 | 兼容 | 同上 |
 | Ubuntu 20.04 | 兼容 | 兼容 | 可移植 PostgreSQL 17.11 与 ClamAV 1.4.6（见 4.3）；节点要求内核 5.4（GA 内核即可） |
 | Debian 12 / 13 | 兼容 | 兼容 | PGDG 17.11、发行版 ClamAV |
@@ -53,7 +54,7 @@ EL8 的 4.18 内核是否带 pidfd 回移植，以安装前检测的实测为准
 | root、x86_64 | 必须 | 必须 | 安装包只有 amd64；主控还要求 SSE4.2 |
 | 操作系统 | 第 1 节 | 第 1 节 | `preflight_os_tier` |
 | 内核 | 低于 4.18 警告 | 低于 5.3 时实测 pidfd：支持则警告，不支持则不通过；5.3–5.9 警告；cgroup v1 警告 | 第 2 节 |
-| systemd | 必须是 PID 1；低于 219 不通过；低于该发行版的下限警告“沙箱加固降级”并列出缺少的指令 | 同左 | 下限：24.04 为 255，22.04 为 249，20.04 为 245，18.04 为 237，Debian 10/11/12/13 为 241/247/252/257，EL8/9/10 为 239/252/257 |
+| systemd | 必须是 PID 1；低于 219 不通过；低于该发行版的下限警告“沙箱加固降级”并列出缺少的指令 | 同左 | 下限：26.04 为 259，25.10/25.04 为 257，24.04 为 255，22.04 为 249，20.04 为 245，18.04 为 237，Debian 10/11/12/13 为 241/247/252/257，EL8/9/10 为 239/252/257 |
 | CPU 核数 | 少于 4 核警告 | 少于 4 核警告 | 推荐配置：主控至少 4 核 16G、规模大 8 核 32G；节点 4 核 8G 起、大缓存或高并发 4 核 16G |
 | 内存 | 低于 3.5G 不通过，低于 14.7G（推荐 16G）警告 | 低于 0.9G 不通过（内存加 Swap 达到 2.8G 时改为警告），低于 7.3G（推荐 8G）警告 | 最低值不变，只上调推荐提示。按标称值的约 90% 判断（内核会保留一部分） |
 | 磁盘 | 低于 10G 不通过，低于 40G 警告 | 低于 2G 不通过，低于 10G 警告 | PG+ClickHouse+病毒库；节点按 5 个版本 × 272 MiB + 512 MiB 计算 |
@@ -67,13 +68,13 @@ EL8 的 4.18 内核是否带 pidfd 回移植，以安装前检测的实测为准
 
 ### 4.1 Debian/Ubuntu（apt）
 
-`scripts/native-runtime/install-ubuntu-dependencies.sh` 按 `/etc/os-release` 的 ID、VERSION_ID、VERSION_CODENAME 三元组精确匹配 profile。noble、jammy、bookworm、trixie 用 PGDG 套件，并固定到 17.11。ClickHouse 用与发行版无关的 deb 源。所有仓库密钥都按主指纹固定；GnuPG 低于 2.2.8 时导入到临时 keyring 再比对指纹。
+`scripts/native-runtime/install-ubuntu-dependencies.sh` 按 `/etc/os-release` 的 ID、VERSION_ID、VERSION_CODENAME 三元组精确匹配 profile。noble、jammy、bookworm、trixie 用 PGDG 套件，并固定到 17.11。resolute、questing、plucky 没有固定的 PGDG 17.11 包（questing/plucky 源已下线，resolute 只有 17.12+），走 4.3 的可移植 PostgreSQL，ClamAV/Redis/nginx 用发行版包。ClickHouse 用与发行版无关的 deb 源。所有仓库密钥都按主指纹固定；GnuPG 低于 2.2.8 时导入到临时 keyring 再比对指纹。
 
 ### 4.2 RHEL 系（dnf）
 
 EL8/9/10 共用一套 dnf 流程，安装 PGDG `postgresql17-server`、ClickHouse rpm、EPEL `clamd@scan`（socket 是 `/run/clamd.scan/clamd.sock`，组为 virusgroup），EL8/9 用 Redis，EL10 用 Valkey。EL8 会先关闭 AppStream 的 postgresql 模块（否则 PGDG 包会被屏蔽），再启用 nginx:1.24 和 redis:6。SELinux 启用时，安装器为非标准端口打 `http_port_t` 标签，并设置文件上下文。EPEL 密钥按主指纹固定（EL8 `94E279EB…D6A1`、EL9 `FF8AD134…467C`、EL10 `7D8D15CB…D158`），与 fedoraproject.org/security 核对过。
 
-### 4.3 可移植运行时（Ubuntu 20.04、Debian 10/11）
+### 4.3 可移植运行时（Ubuntu 26.04/25.10/25.04 只用可移植 PostgreSQL；Ubuntu 20.04、Debian 10/11 两个都用）
 
 - `install-ubuntu-dependencies.sh requirements` 列出主机需要的归档名和固定 sha256。install-control 从 `${LICENSING_SERVER}/downloads/control-native/runtime/` 下载（可用 `RUNTIME_ARCHIVE_URL` 覆盖，下载失败时试备用地址），再以 `--postgresql-archive`、`--clamav-archive` 传给依赖脚本。依赖脚本在解压前先比对 sha256。
 - PostgreSQL 解压到 `/opt/cdnca-postgresql-17`，数据目录 `/var/lib/pgsql/17/data`（initdb 参数：本机 peer、回环 scram-sha-256、只监听 127.0.0.1），systemd 单元为 `postgresql-17.service`，工具链接放在 `/usr/bin`（升级 runner 从 `/usr/bin` 找 pg_dump/pg_restore/psql）。编译期的 socket 目录改为 `/run/postgresql`，因为默认的 `/tmp` 可以被本机任意用户抢占。
