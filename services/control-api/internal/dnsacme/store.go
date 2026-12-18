@@ -28,7 +28,8 @@ type Store struct {
 	auditor *audit.Log
 	guard   orderEntitlementChecker
 	// http01 is the HTTP-01 accept-time check (CheckHTTP01With); nil skips it.
-	http01 HTTP01Readiness
+	http01    HTTP01Readiness
+	dns01Zone func(context.Context, pgx.Tx, Actor, CreateOrderRequest) error
 }
 
 type orderEntitlementChecker interface {
@@ -932,6 +933,11 @@ func (s *Store) CreateOrder(
 		}
 		if replay != nil {
 			return json.Unmarshal(replay, &result)
+		}
+		if s.dns01Zone != nil && request.ChallengeType == "dns-01" {
+			if err := s.dns01Zone(ctx, tx, actor, request); err != nil {
+				return err
+			}
 		}
 		dnsWarnings, err := s.checkOrderChallenge(ctx, tx, request)
 		if err != nil {

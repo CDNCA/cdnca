@@ -13,8 +13,8 @@ import (
 // ZoneApexResolver finds the domain a DNS account hosts for a CNAME zone
 // (migration 473 dns_zones.provider_zone_apex). The zone may be a subdomain
 // of the hosted domain (cdn.868yun.com under 868yun.com); provider APIs take
-// only the hosted domain. Called when a zone is saved and, for zones saved
-// before 473, on first use; never per request.
+// only the hosted domain. Called when a zone is saved and when DNS-01 needs a
+// missing tenant zone; successful discovery is persisted for later orders.
 type ZoneApexResolver interface {
 	ResolveZoneApex(ctx context.Context, providerType string, credentials map[string]string, zone string) (string, error)
 }
