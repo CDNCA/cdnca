@@ -727,8 +727,11 @@
 
 /* The install dialog is taller than most viewports (SSH form + recent jobs
    table + initialization notes); keep the title on screen and scroll the
-   body instead of pushing the start button and jobs table off-screen. */
-.node-install-modal {
+   body instead of pushing the start button and jobs table off-screen.
+   The tripled class (0,3,0) beats antd's :where(...).ant-modal rule
+   (0,1,0, injected later by cssinjs), which otherwise keeps the default
+   top: 100px and pushes the dialog bottom off-screen. */
+.node-modal.node-install-modal.ant-modal {
   top: 24px;
   padding-bottom: 24px;
 }
@@ -877,7 +880,7 @@
     max-width: 100%;
   }
 
-  .node-install-modal {
+  .node-modal.node-install-modal.ant-modal {
     top: 12px;
     width: calc(100% - 20px) !important;
     max-width: calc(100vw - 20px);

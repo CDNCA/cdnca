@@ -584,7 +584,7 @@ describe('NodeListPage', () => {
     expect(nodeListCSS).toMatch(/\.node-tabs \.ant-tabs-tab \+ \.ant-tabs-tab\s*\{[\s\S]*?margin-left:\s*0 !important;/)
     // 窄屏交回 rc-tabs（选中项与键盘焦点移入可见区、「更多」可用），不再自加原生横滚。
     expect(mobileCSS).not.toMatch(/\.node-tabs \.ant-tabs-nav-(?:operations|list|wrap)\s*\{/)
-    expect(mobileCSS).toMatch(/\.node-install-modal\s*\{[\s\S]*?top:\s*100px;[\s\S]*?width:\s*calc\(100% - 20px\) !important;/)
+    expect(mobileCSS).toMatch(/\.node-modal\.node-install-modal\.ant-modal\s*\{[\s\S]*?top:\s*12px;[\s\S]*?width:\s*calc\(100% - 20px\) !important;/)
     expect(mobileCSS).toMatch(/\.node-install-command \.ant-input\s*\{[\s\S]*?min-height:\s*328px;/)
     expect(nodeListCSS).toMatch(/\.node-list-bandwidth-control > \.ant-select \.ant-select-selector\s*\{[\s\S]*?overflow:\s*hidden;/)
     expect(nodeListCSS).toMatch(/\.node-list-bandwidth-control > \.ant-select\s*\{[\s\S]*?min-width:\s*0;/)
