@@ -2903,6 +2903,7 @@ function NodeListContent({
       title: t('columns.actions'),
       key: 'actions',
       width: 190,
+      align: 'center',
       render: (_, item) => (
         <div className="node-row-actions node-pending-actions">
           <Button type="link" size="small" disabled={writeLocked || !canManage} onClick={() => changeState(item, 'active')}>{t('actions.initialize')}</Button>
@@ -2930,6 +2931,7 @@ function NodeListContent({
       title: t('columns.actions'),
       key: 'actions',
       width: 100,
+      align: 'center',
       render: (_, item) => (
         <Button
           type="link"
