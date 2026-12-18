@@ -266,7 +266,7 @@ type DeleteRequest struct {
 }
 
 type CreateOrderRequest struct {
-	RecheckAPIKey func(context.Context, pgx.Tx, uuid.UUID) error `json:"-"`
+	RecheckAfterLookup func(context.Context, pgx.Tx, uuid.UUID) error `json:"-"`
 
 	CanManageDNS  bool `json:"-"` // Effective permission, including any API key restriction.
 	TargetScopeID uuid.UUID

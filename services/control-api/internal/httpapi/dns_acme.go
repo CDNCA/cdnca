@@ -427,7 +427,15 @@ func (s *Server) handleCreateCertificateOrder(w http.ResponseWriter, r *http.Req
 		IdempotencyKey: key, RequestID: requestID(r.Context()),
 	}
 	if r.Context().Value(apiKeyAuthenticationKey{}) != nil {
-		order.RecheckAPIKey = s.recheckCertificateOrderKey
+		order.RecheckAfterLookup = s.recheckCertificateOrderKey
+	} else if providerID != nil {
+		order.RecheckAfterLookup = func(ctx context.Context, tx pgx.Tx, _ uuid.UUID) error {
+			scheme, raw, ok := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
+			if !ok || !strings.EqualFold(scheme, "Bearer") {
+				return identity.ErrInvalidSession
+			}
+			return s.identity.RecheckAccessSessionTx(ctx, tx, strings.TrimSpace(raw), principal)
+		}
 	}
 	result, err := s.dnsacme.CreateOrder(r.Context(), dnsActor(principal), order)
 	if err != nil {

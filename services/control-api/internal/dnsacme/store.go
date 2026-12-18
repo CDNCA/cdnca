@@ -904,8 +904,15 @@ func (s *Store) CreateOrder(
 	var denial error
 	var lookup certificateZoneLookup
 	create := func(tx pgx.Tx) error {
-		if lookup.apex != "" && request.RecheckAPIKey != nil {
-			if err := request.RecheckAPIKey(ctx, tx, request.TargetScopeID); err != nil {
+		if lookup.apex != "" {
+			// A competing request may have finished during discovery. Check
+			// the caller before returning its result or reserving a new write.
+			if check := request.RecheckAfterLookup; check != nil {
+				if err := check(ctx, tx, request.TargetScopeID); err != nil {
+					return err
+				}
+			}
+			if err := authorizeZoneDiscovery(ctx, tx, actor, request.CanManageDNS); err != nil {
 				return err
 			}
 		}

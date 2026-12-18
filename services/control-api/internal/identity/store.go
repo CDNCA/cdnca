@@ -770,6 +770,23 @@ func syntheticSessionScope(tokenHash []byte) uuid.UUID {
 	return uuid.NewSHA1(uuid.NameSpaceOID, name)
 }
 
+// RecheckAccessSessionTx binds a delayed write to the original login. Parsing
+// locally avoids acquiring another pool connection while the write is open.
+func (s *Service) RecheckAccessSessionTx(ctx context.Context, tx pgx.Tx, raw string, principal Principal) error {
+	userID, scopeID, sessionID, err := s.tokens.Parse(raw)
+	if err != nil || userID != principal.UserID || scopeID != principal.ScopeID || sessionID == uuid.Nil {
+		return ErrInvalidSession
+	}
+	var expires time.Time
+	err = tx.QueryRow(ctx, `SELECT expires_at FROM auth_sessions
+		WHERE id=$1 AND user_id=$2 AND scope_id=$3 AND revoked_at IS NULL
+		FOR SHARE`, sessionID, userID, scopeID).Scan(&expires)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !expires.After(s.now()) {
+		return ErrInvalidSession
+	}
+	return err
+}
+
 func (s *Store) PrincipalForSession(
 	ctx context.Context,
 	userID uuid.UUID,

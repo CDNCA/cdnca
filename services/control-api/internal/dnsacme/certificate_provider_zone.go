@@ -55,34 +55,13 @@ func (s *Store) bindCertificateZone(ctx context.Context, tx pgx.Tx, actor Actor,
 		return ErrRevisionConflict
 	}
 	_, uncovered, found, err := ManagedZoneFor(ctx, tx, request.TargetScopeID, providerID, request.Domains)
-	if err != nil || (found && lookup.apex == "") {
+	if err != nil || found {
 		return err
-	}
-	if !request.CanManageDNS {
-		return ErrPermissionDenied
-	}
-	// Recheck live grants after discovery, including custom tenant roles. The
-	// effective API-key permissions above can only narrow these grants.
-	var allowed bool
-	if err := tx.QueryRow(ctx, `WITH granted AS (
-		SELECT permission_name FROM custom_rbac_effective_permissions($1,$2)
-		UNION SELECT p.permission_name FROM memberships m
-		JOIN users u ON u.id=m.user_id AND u.status='active'
-		JOIN role_assignments a ON a.scope_id=m.scope_id AND a.user_id=m.user_id
-		JOIN role_permissions p ON p.role_id=a.role_id
-		WHERE m.scope_id=$1 AND m.user_id=$2 AND m.status='active' AND $3='platform'
-	) SELECT EXISTS (SELECT FROM granted WHERE permission_name='platform.admin') OR
-		(SELECT count(*) FROM granted WHERE permission_name IN ('dns.manage','certificates.manage'))=2`,
-		actor.ScopeID, actor.UserID, actor.ScopeKind).Scan(&allowed); err != nil {
-		return err
-	}
-	if !allowed {
-		return ErrPermissionDenied
-	}
-	if found {
-		return nil
 	}
 	if lookup.apex == "" {
+		if err := authorizeZoneDiscovery(ctx, tx, actor, request.CanManageDNS); err != nil {
+			return err
+		}
 		*lookup = certificateZoneLookup{tenantID: tenantID, providerType: providerType, keyID: keyID,
 			ciphertext: append([]byte(nil), ciphertext...), version: version, revision: revision, uncovered: uncovered}
 		return errCertificateZoneLookup
@@ -156,6 +135,29 @@ func (s *Store) bindCertificateZone(ctx context.Context, tx pgx.Tx, actor Actor,
 		map[string]any{"name": apex, "provider_id": providerID, "source": "certificate.order.create",
 			"allocation_disabled": allocationDisabled}); err != nil {
 		return err
+	}
+	return nil
+}
+
+func authorizeZoneDiscovery(ctx context.Context, tx pgx.Tx, actor Actor, canManageDNS bool) error {
+	if !canManageDNS {
+		return ErrPermissionDenied
+	}
+	var allowed bool
+	if err := tx.QueryRow(ctx, `WITH granted AS (
+		SELECT permission_name FROM custom_rbac_effective_permissions($1,$2)
+		UNION SELECT p.permission_name FROM memberships m
+		JOIN users u ON u.id=m.user_id AND u.status='active'
+		JOIN role_assignments a ON a.scope_id=m.scope_id AND a.user_id=m.user_id
+		JOIN role_permissions p ON p.role_id=a.role_id
+		WHERE m.scope_id=$1 AND m.user_id=$2 AND m.status='active' AND $3='platform'
+	) SELECT EXISTS (SELECT FROM granted WHERE permission_name='platform.admin') OR
+		(SELECT count(*) FROM granted WHERE permission_name IN ('dns.manage','certificates.manage'))=2`,
+		actor.ScopeID, actor.UserID, actor.ScopeKind).Scan(&allowed); err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrPermissionDenied
 	}
 	return nil
 }

@@ -62,10 +62,12 @@ func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := identity.NewStore(pool)
-	if _, err := store.BootstrapPlatformUser(t.Context(), "zone-admin", "Zone Admin", hash, "zone-bootstrap"); err != nil {
+	admin, err := store.BootstrapPlatformUser(t.Context(), "zone-admin", "Zone Admin", hash, "zone-bootstrap")
+	if err != nil {
 		t.Fatal(err)
 	}
-	tokens, err := identity.NewTokenManager("dns-zone-integration-secret-at-least-thirty-two", 5*time.Minute)
+	const signingSecret = "dns-zone-integration-secret-at-least-thirty-two"
+	tokens, err := identity.NewTokenManager(signingSecret, 5*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +96,8 @@ func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
 	for _, fixture := range []string{
 		"new", "platform", "existing", "unhosted", "limited-key", "slow", "rotate", "revoke", "permission", "cancel",
 		"key-valid", "key-revoke", "key-rotate", "key-expire", "key-no-dns", "key-no-cert", "key-ip",
+		"hold-logout", "hold-session-expiry", "hold-access-expiry", "hold-admin", "hold-admin-logout", "hold-admin-role",
+		"peer-identical", "peer-changed", "peer-permission", "peer-logout",
 	} {
 		t.Run(fixture, func(t *testing.T) {
 			tenant := insertDNSTenant(t, pool, "zone-"+fixture, "owner-"+fixture, hash,
@@ -170,8 +174,30 @@ func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
 				}
 				return
 			case "slow", "rotate", "revoke", "permission", "cancel",
+				"hold-logout", "hold-session-expiry", "hold-access-expiry", "hold-admin", "hold-admin-logout", "hold-admin-role",
+				"peer-identical", "peer-changed", "peer-permission", "peer-logout",
 				"key-valid", "key-revoke", "key-rotate", "key-expire", "key-no-dns", "key-no-cert", "key-ip":
 				pause := pausedCertificateLookup{started: make(chan struct{}), resume: make(chan struct{})}
+				if strings.HasPrefix(fixture, "hold-admin") {
+					insertApprovalPlatformUser(t, pool, admin.ScopeID, fixture, hash, "certificates.manage", "dns.manage")
+					token = loginForScope(t, client, server.URL, fixture, admin.ScopeID).AccessToken
+					body.TargetScopeID = tenant.scopeID.String()
+				}
+				userID, scopeID, sessionID, err := tokens.Parse(token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var accessExpiry time.Time
+				if fixture == "hold-access-expiry" {
+					short, err := identity.NewTokenManager(signingSecret, 2*time.Second)
+					if err != nil {
+						t.Fatal(err)
+					}
+					token, accessExpiry, err = short.Mint(userID, scopeID, sessionID)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
 				var expired atomic.Bool
 				handler := New(pool, auth, Config{
 					APIKeyPepper: bytes.Repeat([]byte{0x52}, 32), EntitlementTrust: trust, DNSCredentialCipher: cipher,
@@ -226,6 +252,18 @@ func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
 				case <-ctx.Done():
 					t.Fatal(ctx.Err())
 				}
+				var winner dnsacme.CertificateOrder
+				if strings.HasPrefix(fixture, "peer-") {
+					// This second request completes while the first resolver is paused.
+					peer := body
+					if fixture == "peer-changed" {
+						peer.AutoRenew = !body.AutoRenew
+					}
+					winner = createCertificateOrder(t, client, server.URL, token, "paused-order", peer)
+					if winner.ID == uuid.Nil || resolver.calls.Load()-callsBeforeOrder != 1 || pool.Stat().AcquiredConns() != 0 {
+						t.Fatal("expected the peer to discover the zone and release the only connection")
+					}
+				}
 				probe, stop := context.WithTimeout(t.Context(), 750*time.Millisecond)
 				defer stop()
 				switch fixture {
@@ -253,8 +291,14 @@ func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
 						WHERE id=$2`, bytes.Repeat([]byte{2}, 80), provider.ID)
 				case "revoke":
 					_, err = observer.Exec(probe, `UPDATE dns_providers SET status='disabled',revision=revision+1 WHERE id=$1`, provider.ID)
-				case "permission":
-					_, err = observer.Exec(probe, `DELETE FROM role_assignments WHERE scope_id=$1 AND user_id=$2`, tenant.scopeID, tenant.userID)
+				case "permission", "peer-permission", "hold-admin-role":
+					_, err = observer.Exec(probe, `DELETE FROM role_assignments WHERE scope_id=$1 AND user_id=$2`, scopeID, userID)
+				case "hold-logout", "hold-admin-logout", "peer-logout":
+					_, err = observer.Exec(probe, `UPDATE auth_sessions SET revoked_at=now(),revocation_reason='logout' WHERE id=$1`, sessionID)
+				case "hold-session-expiry":
+					_, err = observer.Exec(probe, `UPDATE auth_sessions SET expires_at=clock_timestamp() WHERE id=$1`, sessionID)
+				case "hold-access-expiry":
+					<-time.After(time.Until(accessExpiry))
 				case "key-revoke", "key-rotate", "key-no-dns", "key-no-cert", "key-ip":
 					method, path, fields := http.MethodPatch, keyURL, map[string]any{"name": "dns01"}
 					switch fixture {
@@ -287,6 +331,39 @@ func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
 				}
 				resp := rec.Result()
 				defer resp.Body.Close()
+				if winner.ID != uuid.Nil || fixture == "hold-admin" {
+					var orders, zones, queued, audits, completed int
+					if err := observer.QueryRow(t.Context(), `SELECT
+						(SELECT count(*) FROM certificate_orders WHERE scope_id=$1 AND created_by_user_id=$2),
+						(SELECT count(*) FROM dns_zones WHERE scope_id=$1 AND provider_id=$3),
+						(SELECT count(*) FROM dns_acme_outbox WHERE scope_id=$1),
+						(SELECT count(*) FROM audit_events WHERE scope_id=$1 AND actor_user_id=$2
+							AND result='success' AND action IN ('dns.zone.create','certificate.order.create')),
+						(SELECT count(*) FROM dns_acme_write_requests WHERE target_scope_id=$1
+							AND operation='certificate.order.create' AND completed_at IS NOT NULL)`,
+						tenant.scopeID, userID, provider.ID).Scan(&orders, &zones, &queued, &audits, &completed); err != nil {
+						t.Fatal(err)
+					}
+					t.Logf("late request status=%d orders=%d zones=%d queued=%d audits=%d completed=%d", resp.StatusCode, orders, zones, queued, audits, completed)
+					if orders != 1 || zones != 1 || queued != 1 || audits != 2 || completed != 1 {
+						t.Fatal("unexpected writes after zone discovery")
+					}
+					switch fixture {
+					case "peer-permission":
+						assertError(t, resp, http.StatusForbidden, "permission_denied", "")
+					case "peer-logout":
+						assertError(t, resp, http.StatusUnauthorized, "invalid_session", "")
+					case "peer-changed":
+						assertError(t, resp, http.StatusConflict, "idempotency_conflict", "")
+					default:
+						var result dnsacme.CertificateOrder
+						decodeResponse(t, resp, http.StatusAccepted, &result)
+						if result.ScopeID != tenant.scopeID || winner.ID != uuid.Nil && result.ID != winner.ID {
+							t.Fatal("incorrect target or duplicate order")
+						}
+					}
+					return
+				}
 				switch fixture {
 				case "slow", "key-valid":
 					if resp.StatusCode != http.StatusAccepted {
@@ -297,7 +374,13 @@ func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
 					assertError(t, resp, http.StatusConflict, "version_conflict", "")
 				case "revoke":
 					assertError(t, resp, http.StatusConflict, "provider_disabled", "")
-				case "permission", "key-revoke", "key-rotate", "key-expire", "key-no-dns", "key-no-cert", "key-ip":
+				case "hold-logout", "hold-admin-logout", "hold-session-expiry", "hold-access-expiry":
+					if resp.StatusCode != http.StatusUnauthorized {
+						t.Errorf("expected revoked or expired session to return 401, got %d", resp.StatusCode)
+					} else {
+						assertError(t, resp, http.StatusUnauthorized, "invalid_session", "")
+					}
+				case "permission", "hold-admin-role", "key-revoke", "key-rotate", "key-expire", "key-no-dns", "key-no-cert", "key-ip":
 					assertError(t, resp, http.StatusForbidden, "permission_denied", "")
 				}
 				var writes int
