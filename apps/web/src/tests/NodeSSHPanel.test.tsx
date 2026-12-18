@@ -253,10 +253,10 @@ describe('NodeSSHPanel', () => {
     renderWithProviders(<NodeSSHPanel canManage canTerminal={false} errorText={() => '请求失败，请稍后重试'} getAccessToken={() => 'token'} />)
     await user.type(await screen.findByLabelText('服务器 IP 或域名'), '203.0.113.7')
     await user.type(screen.getByLabelText('SSH 密码'), 'pw')
-    await user.click(screen.getByLabelText('仅允许主控 SSH 连接该节点'))
+    await user.click(screen.getByLabelText('限制节点 SSH 访问来源'))
     await user.type(screen.getByLabelText('额外允许的地址（可选）'), '198.51.100.4')
     await user.click(screen.getByRole('button', { name: '开始' }))
-    expect(await screen.findByText(/未能取得主控出口 IP，不能开启「仅允许主控 SSH」/)).toBeInTheDocument()
+    expect(await screen.findByText(/未能取得主控出口 IP，无法开启 SSH 访问限制/)).toBeInTheDocument()
     expect(screen.queryByText('请求失败，请稍后重试')).toBeNull()
     const post = calls.find((call) => call.init?.method === 'POST')!
     expect(JSON.parse(String(post.init?.body))).toMatchObject({ restrict_ssh: true, allow_cidrs: ['198.51.100.4'] })

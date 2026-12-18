@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { nodesApi, type NodeInventoryItem } from '../api/nodes'
 import { nodeMonitoringApi } from '../api/nodeMonitoring'
 import { nodeInstallationTicketsApi } from '../api/nodeInstallationTickets'
+import { nodeSchedulingApi } from '../api/nodeScheduling'
 import { useSessionStore } from '../auth/session'
 import NodeListPage from '../pages/NodeListPage'
 import { nodeUpdateRetryStorageKey, restoreNodeUpdateRetry } from '../pages/nodeUpdateRetryRecord'
@@ -152,6 +153,26 @@ function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>((resolvePromise) => { resolve = resolvePromise })
   return { promise, resolve }
+}
+
+// Route fetch by endpoint and count requests per interface, so refresh
+// assertions do not depend on the order concurrent queries happen to fire.
+// The node list starts empty and returns one node from the second request on.
+function mockNodeListRefreshRequests() {
+  const counts = { nodes: 0, lineGroups: 0 }
+  vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+    const url = String(input)
+    if (url.startsWith('/v1/node-line-groups')) {
+      counts.lineGroups += 1
+      return Promise.resolve(json({ items: [] }))
+    }
+    if (url.startsWith('/v1/nodes?')) {
+      counts.nodes += 1
+      return Promise.resolve(json({ items: counts.nodes === 1 ? [] : [node] }))
+    }
+    return Promise.resolve(json({ items: [] }))
+  })
+  return counts
 }
 
 function QueryClientCapture({ onCapture }: { onCapture: (client: QueryClient) => void }) {
@@ -519,6 +540,102 @@ describe('NodeListPage', () => {
     expect(table).toHaveAttribute('aria-busy', 'false')
   })
 
+  it('toolbar refresh reloads the node list itself, even while it is empty', async () => {
+    authenticate(['nodes.read', 'nodes.manage', 'regions.read', 'regions.manage', 'node_scheduling.read'])
+    const counts = mockNodeListRefreshRequests()
+    const user = userEvent.setup({ delay: null })
+
+    renderWithProviders(<NodeListPage />, ['/node/list'])
+
+    expect(await screen.findByText('暂无节点')).toBeInTheDocument()
+    await waitFor(() => expect(counts).toEqual({ nodes: 1, lineGroups: 1 }))
+    const refresh = screen.getByRole('button', { name: '刷新' })
+    expect(refresh).toBeEnabled()
+    await user.click(refresh)
+    expect(await screen.findByText('Edge Shanghai')).toBeInTheDocument()
+    expect(counts.nodes).toBe(2)
+    expect(counts.lineGroups).toBe(2)
+  })
+
+  it('toolbar refresh does not request line groups without line-group read permission', async () => {
+    authenticate(['nodes.read', 'nodes.manage', 'regions.read', 'regions.manage'])
+    const counts = mockNodeListRefreshRequests()
+    const user = userEvent.setup({ delay: null })
+
+    renderWithProviders(<NodeListPage />, ['/node/list'])
+
+    expect(await screen.findByText('暂无节点')).toBeInTheDocument()
+    expect(counts).toEqual({ nodes: 1, lineGroups: 0 })
+    const refresh = screen.getByRole('button', { name: '刷新' })
+    expect(refresh).toBeEnabled()
+    await user.click(refresh)
+    expect(await screen.findByText('Edge Shanghai')).toBeInTheDocument()
+    expect(counts.nodes).toBe(2)
+    expect(counts.lineGroups).toBe(0)
+  })
+
+  it('keeps toolbar refresh busy without repeating requests while line groups lag', async () => {
+    authenticate(['nodes.read', 'node_scheduling.read'])
+    const pending = deferred<{ items: [] }>()
+    const groups = vi.spyOn(nodeSchedulingApi, 'list').mockResolvedValueOnce({ items: [] }).mockReturnValue(pending.promise)
+    const list = vi.spyOn(nodesApi, 'list').mockResolvedValue({ items: [node] })
+    const user = userEvent.setup({ delay: null })
+    renderWithProviders(<NodeListPage />)
+    await screen.findByText(node.name)
+    const refresh = screen.getByRole('button', { name: '刷新' })
+    await waitFor(() => expect(refresh).not.toHaveClass('ant-btn-loading'))
+    await user.click(refresh)
+    await waitFor(() => expect(nodesApi.getLatestMetricsBatch).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByTestId('node-table-scroll')).toHaveAttribute('aria-busy', 'false'))
+    await user.click(refresh)
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(groups).toHaveBeenCalledTimes(2)
+    expect(refresh).toHaveAttribute('aria-busy', 'true')
+    await act(async () => pending.resolve({ items: [] }))
+    await waitFor(() => expect(refresh).toHaveAttribute('aria-busy', 'false'))
+    expect(nodeMonitoringApi.getLatest).toHaveBeenCalledTimes(2)
+  })
+
+  it('toolbar refresh only requests batches for the new inventory and skips an empty result', async () => {
+    authenticate(['nodes.read'])
+    const next = { ...node, id: '018f0000-0000-7000-8000-000000000002', name: 'Edge Chengdu' }
+    vi.spyOn(nodesApi, 'list').mockResolvedValueOnce({ items: [node] })
+      .mockResolvedValueOnce({ items: [next] }).mockResolvedValue({ items: [] })
+    const user = userEvent.setup({ delay: null })
+    renderWithProviders(<NodeListPage />)
+    await screen.findByText(node.name)
+    const refresh = screen.getByRole('button', { name: '刷新' })
+    await waitFor(() => expect(refresh).not.toHaveClass('ant-btn-loading'))
+    await user.click(refresh)
+    await screen.findByText(next.name)
+    await waitFor(() => expect(refresh).not.toHaveClass('ant-btn-loading'))
+    await user.click(refresh)
+    await screen.findByText('暂无节点')
+    for (const batch of [nodesApi.getLatestMetricsBatch, nodeMonitoringApi.getLatest]) {
+      expect(vi.mocked(batch).mock.calls.map(([, ids]) => ids)).toEqual([[node.id], [next.id]])
+    }
+  })
+
+  it('skips stale batches after a failed toolbar refresh and recovers on retry', async () => {
+    authenticate(['nodes.read'])
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ items: [node] }))
+      .mockResolvedValueOnce(json({ error: { code: 'service_unavailable' } }, 503))
+      .mockResolvedValueOnce(json({ items: [node] }))
+    const user = userEvent.setup({ delay: null })
+    renderWithProviders(<NodeListPage />)
+    await screen.findByText(node.name)
+    const refresh = screen.getByRole('button', { name: '刷新' })
+    await waitFor(() => expect(refresh).not.toHaveClass('ant-btn-loading'))
+    await user.click(refresh)
+    const retry = await screen.findByRole('button', { name: '重试' })
+    expect(nodesApi.getLatestMetricsBatch).toHaveBeenCalledTimes(1)
+    expect(nodeMonitoringApi.getLatest).toHaveBeenCalledTimes(1)
+    await user.click(retry)
+    await waitFor(() => expect(nodesApi.getLatestMetricsBatch).toHaveBeenCalledTimes(2))
+    expect(nodeMonitoringApi.getLatest).toHaveBeenCalledTimes(2)
+    expect(screen.getByText(node.name)).toBeInTheDocument()
+  })
+
   it('shows no SSH tab to a read-only operator', async () => {
     authenticate(['nodes.read', 'regions.read'])
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ items: [] }))
@@ -584,7 +701,7 @@ describe('NodeListPage', () => {
     expect(nodeListCSS).toMatch(/\.node-tabs \.ant-tabs-tab \+ \.ant-tabs-tab\s*\{[\s\S]*?margin-left:\s*0 !important;/)
     // 窄屏交回 rc-tabs（选中项与键盘焦点移入可见区、「更多」可用），不再自加原生横滚。
     expect(mobileCSS).not.toMatch(/\.node-tabs \.ant-tabs-nav-(?:operations|list|wrap)\s*\{/)
-    expect(mobileCSS).toMatch(/\.node-install-modal\s*\{[\s\S]*?top:\s*100px;[\s\S]*?width:\s*calc\(100% - 20px\) !important;/)
+    expect(mobileCSS).toMatch(/\.node-modal\.node-install-modal\.ant-modal\s*\{[\s\S]*?top:\s*12px;[\s\S]*?width:\s*calc\(100% - 20px\) !important;/)
     expect(mobileCSS).toMatch(/\.node-install-command \.ant-input\s*\{[\s\S]*?min-height:\s*328px;/)
     expect(nodeListCSS).toMatch(/\.node-list-bandwidth-control > \.ant-select \.ant-select-selector\s*\{[\s\S]*?overflow:\s*hidden;/)
     expect(nodeListCSS).toMatch(/\.node-list-bandwidth-control > \.ant-select\s*\{[\s\S]*?min-width:\s*0;/)

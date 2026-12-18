@@ -1,0 +1,44 @@
+.node-ssh-jobs { container: ssh-jobs / inline-size; min-width: 0; overflow-x: auto; }
+.node-ssh-jobs .ant-table-cell code { overflow-wrap: anywhere; word-break: break-all; }
+
+/* The batch panel can be much narrower than the viewport. Keep each key and its controls together. */
+@container ssh-jobs (max-width: 520px) {
+  .node-ssh-jobs .ant-table-content > table, .node-ssh-jobs tbody { display: block; width: 100% !important; }
+  .node-ssh-jobs colgroup { display: none; }
+  .node-ssh-jobs thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .node-ssh-jobs tr[data-row-key] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--cdnca-color-border);
+  }
+  .node-ssh-jobs .ant-table-tbody > tr[data-row-key] > td.ant-table-cell {
+    position: static !important;
+    min-width: 0;
+    padding: 0;
+    border: none;
+    overflow-wrap: anywhere;
+  }
+  .node-ssh-jobs td:nth-child(n + 3) { flex-basis: 100%; }
+  .node-ssh-jobs td:empty, .node-ssh-jobs td:has(> .ant-space:empty) { display: none; }
+  .node-ssh-jobs .ant-tag { white-space: normal; margin: 0; }
+  .node-ssh-jobs .ant-btn { height: auto; min-height: 32px; white-space: normal; }
+}
+
+.node-ssh-install-details {
+  display: grid;
+  grid-template-columns: fit-content(32%) minmax(0, 1fr);
+  gap: 12px 16px;
+  margin: 16px 0;
+  overflow-wrap: anywhere;
+}
+
+.node-ssh-install-details dt { color: var(--cdnca-color-text-secondary); }
+.node-ssh-install-details dd { margin: 0; }
+
+@media (max-width: 480px) {
+  .node-ssh-install-details { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .node-ssh-install-details dd + dt { margin-top: 8px; }
+}

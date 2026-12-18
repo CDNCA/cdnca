@@ -4,6 +4,7 @@ import { vi } from 'vitest'
 
 import { ApiError } from '../api/auth'
 import { parseHosts, type SSHInstallJob } from '../api/nodeSSHInstall'
+import { changeLocale } from '../i18n'
 import NodeSSHInstall from '../pages/NodeSSHInstall'
 import { renderWithProviders } from '../test/render'
 
@@ -64,10 +65,10 @@ describe('NodeSSHInstall', () => {
     renderWithProviders(<NodeSSHInstall getAccessToken={() => 'token'} errorText={() => '请求失败，请稍后重试'} />)
     await user.type(screen.getByLabelText('服务器 IP 或域名'), '203.0.113.7')
     await user.type(screen.getByLabelText('SSH 密码'), 'root-secret')
-    await user.click(screen.getByLabelText('仅允许主控 SSH 连接该节点'))
+    await user.click(screen.getByLabelText('限制节点 SSH 访问来源'))
     expect(screen.getByLabelText('额外允许的地址（可选）')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '开始' }))
-    expect(await screen.findByText(/请在「额外允许的地址」里填主控出口 IP/)).toBeInTheDocument()
+    expect(await screen.findByText(/无法开启 SSH 访问限制。请在「额外允许的地址」里填主控出口 IP/)).toBeInTheDocument()
     expect(screen.queryByText('请求失败，请稍后重试')).toBeNull()
   })
 
@@ -125,9 +126,41 @@ describe('NodeSSHInstall', () => {
     })
     renderWithProviders(<NodeSSHInstall getAccessToken={() => 'token'} errorText={(error: ApiError) => error.code} />)
     expect(await screen.findByText('安装中')).toBeInTheDocument()
-    expect(screen.getByText('downloading')).toBeInTheDocument()
-    expect(screen.getByText(/下表为最近的安装任务（含关闭弹窗前提交的），状态更新于/)).toBeInTheDocument()
+    expect(screen.getByText('正在下载节点安装包')).toBeInTheDocument()
+    expect(screen.getByText(/^最近安装任务 · 更新于 /)).toBeInTheDocument()
     expect(calls[0]).toBe('GET /v1/admin/nodes/ssh-installs')
+  })
+
+  it.each([
+    ['zh-CN', /主控出口地址和额外允许的地址/, /5 分钟内未收到主控确认/, /只放行此处填写的地址/],
+    ['zh-TW', /主控出口地址和額外允許的地址/, /5 分鐘內未收到主控確認/, /只放行此處填寫的地址/],
+    ['en-US', /controller’s egress addresses and any additional addresses/, /within 5 minutes/, /only the addresses you enter here/],
+  ] as const)('explains allowed SSH sources and conditional rollback in %s', async (language, sources, rollback, fallback) => {
+    await changeLocale(language)
+    const user = userEvent.setup()
+    renderWithProviders(<NodeSSHInstall single getAccessToken={() => null} errorText={(error) => error.code} />)
+    expect(document.body).not.toHaveTextContent(/与左侧相同|與左側相同|other tab|不会锁死|不會鎖死|cannot lock you out/)
+    expect(screen.getByText(sources)).toHaveTextContent(rollback)
+    await user.click(screen.getByRole('checkbox'))
+    expect(screen.getByText(fallback)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['zh-CN', '最近安装任务 · 更新于 ', 'zh-CN'],
+    ['zh-TW', '最近安裝任務 · 更新於 ', 'zh-TW'],
+    ['en-US', 'Recent installs · Updated at ', 'en-US'],
+    ['qps-ploc', '最近安装任务 · 更新于 ', 'zh-CN'],
+  ] as const)('formats the last successful refresh in %s', async (language, label, timeLocale) => {
+    await changeLocale(language)
+    const now = new Date(2026, 9, 18, 16, 5, 4)
+    vi.useFakeTimers({ toFake: ['Date'], now })
+    try {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(() => reply({ items: [job({ state: 'succeeded' })] }))
+      renderWithProviders(<NodeSSHInstall getAccessToken={() => 'token'} errorText={(error) => error.code} />)
+      await screen.findByText(`${label}${now.toLocaleTimeString(timeLocale)}`, { exact: false })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('says a status read failed and keeps the last rows; a 403 drops them', async () => {

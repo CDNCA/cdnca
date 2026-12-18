@@ -2217,6 +2217,19 @@ function NodeListContent({
 
   const refreshNodes = () => queryClient.invalidateQueries({ queryKey: queryPrefix })
 
+  const refreshing = query.isFetching || (canViewLineGroups && lineGroupsQuery.isFetching) ||
+    (bandwidthEnabled && (bandwidthQuery.isFetching || monitoringQuery.isFetching))
+  const refreshList = async () => {
+    if (refreshing || !currentSessionAccess('read')) return
+    if (canViewLineGroups) void lineGroupsQuery.refetch({ cancelRefetch: false })
+    const list = await query.refetch({ cancelRefetch: false })
+    // Changed IDs or a newly enabled batch trigger their own queries on render.
+    if (!bandwidthEnabled || !list.isSuccess || !currentSessionAccess('read') || activeBandwidthIdentity.current !== bandwidthIdentity ||
+      list.data.items.length !== bandwidthIDs.length || list.data.items.some((item, index) => item.id !== bandwidthIDs[index])) return
+    void bandwidthQuery.refetch({ cancelRefetch: false })
+    void monitoringQuery.refetch({ cancelRefetch: false })
+  }
+
   const handleKnownConflict = (error: ApiError) => {
     if (error.code === 'version_conflict') void refreshNodes()
   }
@@ -2903,6 +2916,7 @@ function NodeListContent({
       title: t('columns.actions'),
       key: 'actions',
       width: 190,
+      align: 'center',
       render: (_, item) => (
         <div className="node-row-actions node-pending-actions">
           <Button type="link" size="small" disabled={writeLocked || !canManage} onClick={() => changeState(item, 'active')}>{t('actions.initialize')}</Button>
@@ -2930,6 +2944,7 @@ function NodeListContent({
       title: t('columns.actions'),
       key: 'actions',
       width: 100,
+      align: 'center',
       render: (_, item) => (
         <Button
           type="link"
@@ -3059,10 +3074,9 @@ function NodeListContent({
           ) : null}
         </div>
         {nodeTab === 'list' ? <div className="node-toolbar-filters">
-          <Tooltip title={t('bandwidth.refresh')}>
-            <Button aria-label={t('bandwidth.refresh')} icon={<RefreshCw size={14} aria-hidden="true" />}
-              loading={bandwidthQuery.isFetching} disabled={!bandwidthEnabled}
-              onClick={() => { if (currentSessionAccess('read')) void bandwidthQuery.refetch({ cancelRefetch: false }) }} />
+          <Tooltip title={t('actions.refresh')}>
+            <Button aria-label={t('actions.refresh')} icon={<RefreshCw size={14} aria-hidden="true" />}
+              loading={refreshing} aria-busy={refreshing} onClick={() => void refreshList()} />
           </Tooltip>
           <Select
             className="node-region-select"

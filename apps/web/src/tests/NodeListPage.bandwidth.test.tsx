@@ -190,7 +190,7 @@ describe('node list page bandwidth', function nodeBandwidthBatchRegression() {
     renderPage()
     expect(await screen.findByLabelText('出站带宽：5.99 Kbps')).toBeInTheDocument()
     metricsReply = new Promise(() => undefined)
-    fireEvent.click(screen.getByRole('button', { name: '刷新带宽' }))
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
     vi.spyOn(Date, 'now').mockReturnValue(0)
     monotonic = 60_001
     await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
@@ -231,7 +231,7 @@ describe('node list page bandwidth', function nodeBandwidthBatchRegression() {
     expect(await screen.findByLabelText('出站带宽：5.99 Kbps')).toBeInTheDocument()
     act(() => useSessionStore.setState({ accessToken: 'renewed-private-token' }))
     expect(batchCalls()).toHaveLength(1)
-    fireEvent.click(screen.getByRole('button', { name: '刷新带宽' }))
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
     await waitFor(() => expect(batchCalls()).toHaveLength(2))
     const latest = vi.mocked(globalThis.fetch).mock.calls.filter(([url]) => String(url).startsWith('/v1/nodes/metrics/latest?')).at(-1)!
     expect(new Headers(latest[1]?.headers).get('Authorization')).toBe('Bearer renewed-private-token')

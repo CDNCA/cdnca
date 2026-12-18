@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Button, Checkbox, Form, Input, InputNumber, Radio, Space, Tag } from 'antd'
+import { Button, Checkbox, Form, Input, InputNumber, Modal, Radio, Space, Tag } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '../api/auth'
 import { nodeSSHInstallApi, parseHosts, restrictAllowOf, restrictErrorText, type SSHInstallJob } from '../api/nodeSSHInstall'
-import './NodeSSHInstall.locale'
+import { userLocales } from '../i18n'
+import { nodeSSHInstallMessages } from './NodeSSHInstall.locale'
+import './NodeSSHInstall.css'
 import { FeedbackWhen, Table } from '@cdnca/ui'
 
 interface FormValues {
@@ -38,6 +40,7 @@ export default function NodeSSHInstall({ getAccessToken, errorText, single = fal
   single?: boolean
 }) {
   const { t, i18n } = useTranslation('nodeSSHInstall')
+  const timeLocale = userLocales.find((locale) => locale === i18n.resolvedLanguage) ?? 'zh-CN'
   const [form] = Form.useForm<FormValues>()
   const [jobs, setJobs] = useState<SSHInstallJob[]>([])
   const [busy, setBusy] = useState(false)
@@ -177,7 +180,7 @@ export default function NodeSSHInstall({ getAccessToken, errorText, single = fal
     {refreshError ? <FeedbackWhen type="warning" title={t('errors.refreshFailed', { reason: refreshError })} /> : null}
     {jobs.length > 0 ? <>
       <p className="node-install-description">{t('help.hostKey')}</p>
-      {refreshedAt ? <p className="node-install-description">{t('help.refreshedAt', { time: refreshedAt.toLocaleTimeString() })}</p> : null}
+      {refreshedAt ? <p className="node-install-description">{t('help.refreshedAt', { time: refreshedAt.toLocaleTimeString(timeLocale) })}</p> : null}
       <SSHInstallJobsTable jobs={jobs} acting={acting} onAct={(job, action) => void act(job, action)} />
     </> : null}
   </div>
@@ -195,6 +198,30 @@ export function RestrictAllowField({ id, value, onChange }: { id: string; value:
   </div>
 }
 
+// Installer output is remote input. Only translate known events, never render the line itself.
+function installerProgress(lines: string[]) {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const stage = /^\[cdnca-edge\] (?:[✓✗!] )?\[([1-8])\/8\] /.exec(lines[i])
+    if (stage) return `details.stages.${stage[1]}`
+    if (/^\[cdnca-edge\] downloading(?: signed native node release)?$/.test(lines[i])) return 'details.downloading'
+  }
+}
+
+function installerFailure(lines: string[]) {
+  // The final line often only reports the failed step; preflight can fail without an error line.
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]
+    if (line === '[cdnca-edge] error: first install refused: existing service nginx.service') return ['details.nginx', 'details.serviceNext']
+    if (line.startsWith('[cdnca-edge] error: first install refused: existing service ')) return ['details.service', 'details.serviceNext']
+    if (/^\[cdnca-edge\] +\[(?:不通过|FAIL)\] (?:操作系统：|Operating system: ).*(?:未适配的发行版|unsupported distribution)/.test(line)) return ['details.os', 'details.osNext']
+    if (/^\[cdnca-edge\] +\[(?:不通过|FAIL)\] (?:端口占用：|Ports: )/.test(line)) return ['details.ports', 'details.portsNext']
+  }
+  const preflight = lines.some((line) => /^\[cdnca-edge\] +\[(?:不通过|FAIL)\] /.test(line))
+  return [preflight ? 'details.preflight' : 'failures.install_failed', 'details.logs']
+}
+
+const hasDetails = (job: SSHInstallJob) => job.state === 'failed' && job.failure_code === 'install_failed' && job.progress.length > 0
+
 // SSHInstallJobsTable lists install jobs with their host key and progress;
 // extraAction adds a per-row action (batch retry).
 export function SSHInstallJobsTable({ jobs, acting, onAct, extraAction }: {
@@ -204,17 +231,27 @@ export function SSHInstallJobsTable({ jobs, acting, onAct, extraAction }: {
   extraAction?: (job: SSHInstallJob) => ReactNode
 }) {
   const { t } = useTranslation('nodeSSHInstall')
+  const [selectedID, setSelectedID] = useState<string | null>(null)
+  const selected = jobs.find((job) => job.id === selectedID && hasDetails(job))
+  const stage = selected && installerProgress(selected.progress)
+  const failure = selected && installerFailure(selected.progress)
+  const close = () => setSelectedID(null)
   return <div className="node-ssh-jobs">
-    <Table<SSHInstallJob> rowKey="id" size="small" pagination={false} dataSource={jobs} columns={[
-        { title: t('columns.host'), render: (_, job) => `${job.host}:${job.port}` },
-        { title: t('columns.state'), render: (_, job) => notServing(job)
+    <Table<SSHInstallJob> rowKey="id" size="small" pagination={false} dataSource={jobs} scroll={{ x: 720 }} columns={[
+        { title: t('columns.host'), width: 150, render: (_, job) => `${job.host}:${job.port}` },
+        { title: t('columns.state'), width: 110, render: (_, job) => notServing(job)
           ? <Tag color={job.failure_code === 'installed_pending_ticket' || job.failure_code === 'installed_pending_initialization' ? 'warning' : 'error'}>{t(`states.${job.failure_code}`)}</Tag>
           : <Tag color={stateColors[job.state]}>{t(`states.${job.state}`)}</Tag> },
-        { title: t('columns.hostKey'), render: (_, job) => <code>{job.host_key_sha256 || '-'}</code> },
-        { title: t('columns.detail'), render: (_, job) => job.failure_code
-          ? t(`failures.${job.failure_code}`, { defaultValue: job.failure_code })
-          : (job.progress.at(-1) ?? '').replace(/^\[cdnca-edge\] /, '') },
-        { title: t('columns.actions'), render: (_, job) => <Space>
+        { title: t('columns.hostKey'), width: 220, render: (_, job) => <code>{job.host_key_sha256 || '-'}</code> },
+        { title: t('columns.detail'), render: (_, job) => {
+          if (hasDetails(job)) return t(installerFailure(job.progress)[0])
+          if (job.failure_code && Object.hasOwn(nodeSSHInstallMessages['zh-CN'].failures, job.failure_code)) return t(`failures.${job.failure_code}`)
+          if (job.state === 'failed') return t('failures.install_failed')
+          const progress = installerProgress(job.progress)
+          return progress ? t(progress) : null
+        } },
+        { title: t('columns.actions'), width: 190, fixed: 'right', render: (_, job) => <Space wrap>
+          {hasDetails(job) ? <Button size="small" onClick={() => setSelectedID(job.id)}>{t('details.view')}</Button> : null}
           {job.state === 'awaiting_host_key'
             ? <Button size="small" type="primary" loading={acting.includes(job.id)} onClick={() => onAct(job, 'confirm')}>{t('actions.confirm')}</Button> : null}
           {['awaiting_host_key', 'pending', 'running'].includes(job.state)
@@ -222,5 +259,14 @@ export function SSHInstallJobsTable({ jobs, acting, onAct, extraAction }: {
           {extraAction?.(job)}
         </Space> },
       ]} />
+    <Modal centered open={!!selected} title={t('details.title')} onCancel={close} destroyOnHidden
+      footer={<Button type="primary" onClick={close}>{t('details.close')}</Button>}>
+      {selected && failure ? <dl className="node-ssh-install-details">
+        <dt>{t('columns.host')}</dt><dd>{selected.host}:{selected.port}</dd>
+        {stage ? <><dt>{t('details.stage')}</dt><dd>{t(stage)}</dd></> : null}
+        <dt>{t('details.reason')}</dt><dd><strong>{t(failure[0])}</strong></dd>
+        <dt>{t('details.next')}</dt><dd>{t(failure[1])}</dd>
+      </dl> : null}
+    </Modal>
   </div>
 }

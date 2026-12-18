@@ -725,6 +725,18 @@
   white-space: nowrap;
 }
 
+/* Keep the title in view while the SSH form and job list scroll. */
+.node-modal.node-install-modal.ant-modal {
+  top: 24px;
+  padding-bottom: 24px;
+}
+
+.node-install-modal .ant-modal-body {
+  max-height: calc(100vh - 180px);
+  max-height: calc(100dvh - 180px);
+  overflow-y: auto;
+}
+
 .node-install-steps {
   display: grid;
   gap: 18px;
@@ -864,11 +876,16 @@
     max-width: 100%;
   }
 
-  .node-install-modal {
-    top: 100px;
+  .node-modal.node-install-modal.ant-modal {
+    top: 12px;
     width: calc(100% - 20px) !important;
     max-width: calc(100vw - 20px);
     margin: 10px auto;
+  }
+
+  .node-install-modal .ant-modal-body {
+    max-height: calc(100vh - 140px);
+    max-height: calc(100dvh - 140px);
   }
 
   .node-install-step-content {
@@ -1258,7 +1275,6 @@
 .node-ssh-restrict-allow { display: flex; flex-direction: column; gap: 6px; }
 .node-ssh-jobs-block { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .node-ssh-jobs-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.node-ssh-jobs { overflow-x: auto; }
 .node-ssh-retry { display: flex; flex-direction: column; gap: 6px; padding: 12px; background: var(--cdnca-color-bg-page); border-radius: 6px; }
 
 @media (max-width: 960px) {
