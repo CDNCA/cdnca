@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"github.com/cdnca/cdnca/services/control-api/internal/identity"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type countedCertificateZoneResolver struct {
@@ -29,8 +31,31 @@ func (r *countedCertificateZoneResolver) ResolveZoneApex(
 	return r.ZoneApexResolver.ResolveZoneApex(ctx, providerType, credentials, zone)
 }
 
+type pausedCertificateLookup struct {
+	started chan struct{}
+	resume  chan struct{}
+}
+
+func (p pausedCertificateLookup) ResolveZoneApex(ctx context.Context, _ string, _ map[string]string, _ string) (string, error) {
+	close(p.started)
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-p.resume:
+		return "example.net", nil
+	}
+}
+
 func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
-	pool := isolatedTestPool(t)
+	observer := isolatedTestPool(t)
+	cfg := observer.Config()
+	cfg.MaxConns = 1
+	cfg.ConnConfig.RuntimeParams["application_name"] = "dns01-" + uuid.NewString()
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
 	hash, err := identity.HashPassword(testPassword)
 	if err != nil {
 		t.Fatal(err)
@@ -65,10 +90,10 @@ func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := server.Client()
 
-	for _, fixture := range []string{"new", "platform", "existing", "unhosted"} {
+	for _, fixture := range []string{"new", "platform", "existing", "unhosted", "limited-key", "slow", "rotate", "revoke", "permission", "cancel"} {
 		t.Run(fixture, func(t *testing.T) {
 			tenant := insertDNSTenant(t, pool, "zone-"+fixture, "owner-"+fixture, hash,
-				[]string{"dns.read", "dns.manage", "certificates.read", "certificates.manage"})
+				[]string{"dns.read", "dns.manage", "certificates.read", "certificates.manage", "api_keys.self.manage"})
 			token := loginForScope(t, client, server.URL, tenant.username, tenant.scopeID).AccessToken
 			copyID := dnsacme.PlatformProviderCopyID(tenant.scopeID)
 			if fixture == "platform" {
@@ -113,6 +138,126 @@ func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
 				}
 			}
 			callsBeforeOrder := resolver.calls.Load()
+			switch fixture {
+			case "limited-key":
+				issued := createSelfAPIKey(t, client, server.URL, token, "zone-api-key", map[string]any{
+					"name": "certificates only", "scopes": []string{"certificates.manage"},
+					"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+				})
+				submit := func() *http.Response {
+					return apiKeyRequest(t, client, http.MethodPost, server.URL+"/v1/certificate-orders", body, "",
+						issued.Key.KeyID+"."+issued.Secret, "limited-order", "", "limited-dns01")
+				}
+				denied := submit()
+				defer denied.Body.Close()
+				assertError(t, denied, http.StatusForbidden, "permission_denied", "")
+				if resolver.calls.Load() != callsBeforeOrder {
+					t.Fatal("certificate-only key reached the DNS provider")
+				}
+				createDNSZone(t, client, server.URL, token, "owner-zone", createDNSZoneRequest{ProviderID: provider.ID.String(), Name: apex})
+				var first, replay dnsacme.CertificateOrder
+				for _, dest := range []*dnsacme.CertificateOrder{&first, &replay} {
+					resp := submit()
+					decodeResponse(t, resp, http.StatusAccepted, dest)
+					resp.Body.Close()
+				}
+				if first.ID == uuid.Nil || first.ID != replay.ID {
+					t.Fatal("certificate-only key cannot reuse an existing zone idempotently")
+				}
+				return
+			case "slow", "rotate", "revoke", "permission", "cancel":
+				pause := pausedCertificateLookup{started: make(chan struct{}), resume: make(chan struct{})}
+				handler := New(pool, auth, Config{
+					APIKeyPepper: bytes.Repeat([]byte{0x52}, 32), EntitlementTrust: trust, DNSCredentialCipher: cipher,
+					DNSProviderVerifier: &platformCredentialVerifier{}, DNSZoneApexResolver: pause,
+				}).Handler()
+				payload, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/certificate-orders", bytes.NewReader(payload))
+				req.Header.Set("Authorization", "Bearer "+token)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Idempotency-Key", "paused-order")
+				rec := httptest.NewRecorder()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					handler.ServeHTTP(rec, req)
+				}()
+				select {
+				case <-pause.started:
+				case <-done:
+					t.Fatalf("discovery never started, status %d", rec.Code)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				probe, stop := context.WithTimeout(t.Context(), 750*time.Millisecond)
+				defer stop()
+				switch fixture {
+				case "slow":
+					var idle int
+					if err := observer.QueryRow(probe, `SELECT count(*) FROM pg_stat_activity
+						WHERE datname=current_database() AND application_name=$1 AND state='idle in transaction'`,
+						cfg.ConnConfig.RuntimeParams["application_name"]).Scan(&idle); err != nil {
+						t.Fatal(err)
+					}
+					busy := pool.Stat().AcquiredConns()
+					other := *client
+					other.Timeout = 500 * time.Millisecond
+					start := time.Now()
+					resp, err := performSiteRequest(&other, http.MethodGet, server.URL+"/v1/certificate-orders", nil, token, "", "")
+					t.Logf("resolver paused: acquired=%d idle_in_transaction=%d list_time=%s", busy, idle, time.Since(start))
+					if resp != nil {
+						resp.Body.Close()
+					}
+					if err != nil || resp.StatusCode != http.StatusOK || busy != 0 || idle != 0 {
+						t.Errorf("discovery blocked independent work: %v", err)
+					}
+				case "rotate":
+					_, err = observer.Exec(probe, `UPDATE dns_providers SET credential_ciphertext=$1,revision=revision+1
+						WHERE id=$2`, bytes.Repeat([]byte{2}, 80), provider.ID)
+				case "revoke":
+					_, err = observer.Exec(probe, `UPDATE dns_providers SET status='disabled',revision=revision+1 WHERE id=$1`, provider.ID)
+				case "permission":
+					_, err = observer.Exec(probe, `DELETE FROM role_assignments WHERE scope_id=$1 AND user_id=$2`, tenant.scopeID, tenant.userID)
+				case "cancel":
+					cancel()
+				}
+				if fixture != "cancel" {
+					close(pause.resume)
+				}
+				<-done
+				if err != nil {
+					t.Fatalf("concurrent provider/permission change failed: %v", err)
+				}
+				resp := rec.Result()
+				defer resp.Body.Close()
+				switch fixture {
+				case "slow":
+					if resp.StatusCode != http.StatusAccepted {
+						t.Fatalf("order status %d", resp.StatusCode)
+					}
+					return
+				case "rotate":
+					assertError(t, resp, http.StatusConflict, "version_conflict", "")
+				case "revoke":
+					assertError(t, resp, http.StatusConflict, "provider_disabled", "")
+				case "permission":
+					assertError(t, resp, http.StatusForbidden, "permission_denied", "")
+				}
+				var writes int
+				if err := observer.QueryRow(t.Context(), `SELECT
+					(SELECT count(*) FROM dns_zones WHERE scope_id=$1) +
+					(SELECT count(*) FROM certificate_orders WHERE scope_id=$1) +
+					(SELECT count(*) FROM dns_acme_write_requests WHERE target_scope_id=$1 AND operation='certificate.order.create')`,
+					tenant.scopeID).Scan(&writes); err != nil || writes != 0 {
+					t.Fatalf("writes after discarded lookup=%d err=%v", writes, err)
+				}
+				return
+			}
 			if fixture == "unhosted" {
 				resp := siteRequest(t, client, http.MethodPost, server.URL+"/v1/certificate-orders", body, token, "unhosted-order", "")
 				assertError(t, resp, http.StatusUnprocessableEntity, "certificate_dns_zone_unavailable", "")

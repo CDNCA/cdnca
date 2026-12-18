@@ -29,7 +29,7 @@ type Store struct {
 	guard   orderEntitlementChecker
 	// http01 is the HTTP-01 accept-time check (CheckHTTP01With); nil skips it.
 	http01    HTTP01Readiness
-	dns01Zone func(context.Context, pgx.Tx, Actor, CreateOrderRequest) error
+	dns01Zone func(context.Context, CreateOrderRequest, *certificateZoneLookup) error
 }
 
 type orderEntitlementChecker interface {
@@ -902,7 +902,8 @@ func (s *Store) CreateOrder(
 		return CertificateOrder{}, err
 	}
 	var denial error
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	var lookup certificateZoneLookup
+	create := func(tx pgx.Tx) error {
 		// The platform domain blocklist (#11) covers certificates too: no ACME
 		// order is placed for a blocked name, whoever asks.
 		if domain, blocked, err := domaintrust.BlockedDomain(ctx, tx, request.Domains); err != nil {
@@ -934,14 +935,16 @@ func (s *Store) CreateOrder(
 		if replay != nil {
 			return json.Unmarshal(replay, &result)
 		}
+		var dnsWarnings []string
 		if s.dns01Zone != nil && request.ChallengeType == "dns-01" {
-			if err := s.dns01Zone(ctx, tx, actor, request); err != nil {
+			if err := s.bindCertificateZone(ctx, tx, actor, request, &lookup); err != nil {
 				return err
 			}
-		}
-		dnsWarnings, err := s.checkOrderChallenge(ctx, tx, request)
-		if err != nil {
-			return err
+		} else {
+			dnsWarnings, err = s.checkOrderChallenge(ctx, tx, request)
+			if err != nil {
+				return err
+			}
 		}
 		if err := refuseOrderInFlight(ctx, tx, func(tx pgx.Tx, orderID uuid.UUID, payload map[string]any) error {
 			return s.appendAudit(ctx, tx, actor, request.TargetScopeID, request.RequestID,
@@ -984,7 +987,17 @@ func (s *Store) CreateOrder(
 		}
 		result.DNSWarnings = dnsWarnings
 		return completeWrite(ctx, tx, actor, "certificate.order.create", request.IdempotencyKey, result.ID, result)
-	})
+	}
+	err = pgx.BeginFunc(ctx, s.pool, create)
+	if errors.Is(err, errCertificateZoneLookup) {
+		// The first transaction rolled back its reservation and released all locks.
+		// Only a missing zone needs discovery. Recheck the order before committing.
+		err = s.dns01Zone(ctx, request, &lookup)
+		clear(lookup.ciphertext)
+		if err == nil {
+			err = pgx.BeginFunc(ctx, s.pool, create)
+		}
+	}
 	if err == nil && denial != nil {
 		err = denial
 	}

@@ -398,6 +398,7 @@ func (s *Server) handleCreateCertificateOrder(w http.ResponseWriter, r *http.Req
 		providerID = &parsed
 	}
 	result, err := s.dnsacme.CreateOrder(r.Context(), dnsActor(principal), dnsacme.CreateOrderRequest{
+		CanManageDNS:  identity.Authorize(principal, "dns.manage") == nil,
 		TargetScopeID: target, DNSProviderID: providerID, Domains: body.Domains,
 		ChallengeType: body.ChallengeType, AutoRenew: body.AutoRenew,
 		Issuer: body.Issuer, Name: body.Name, Remark: body.Remark,

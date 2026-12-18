@@ -264,6 +264,7 @@ type DeleteRequest struct {
 }
 
 type CreateOrderRequest struct {
+	CanManageDNS  bool `json:"-"` // Effective permission, including any API key restriction.
 	TargetScopeID uuid.UUID
 	DNSProviderID *uuid.UUID
 	Domains       []string
