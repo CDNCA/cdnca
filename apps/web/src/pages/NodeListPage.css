@@ -725,6 +725,19 @@
   white-space: nowrap;
 }
 
+/* The install dialog is taller than most viewports (SSH form + recent jobs
+   table + initialization notes); keep the title on screen and scroll the
+   body instead of pushing the start button and jobs table off-screen. */
+.node-install-modal {
+  top: 24px;
+  padding-bottom: 24px;
+}
+
+.node-install-modal .ant-modal-body {
+  max-height: calc(100vh - 180px);
+  overflow-y: auto;
+}
+
 .node-install-steps {
   display: grid;
   gap: 18px;
@@ -865,10 +878,14 @@
   }
 
   .node-install-modal {
-    top: 100px;
+    top: 12px;
     width: calc(100% - 20px) !important;
     max-width: calc(100vw - 20px);
     margin: 10px auto;
+  }
+
+  .node-install-modal .ant-modal-body {
+    max-height: calc(100vh - 140px);
   }
 
   .node-install-step-content {
@@ -1259,6 +1276,9 @@
 .node-ssh-jobs-block { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .node-ssh-jobs-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .node-ssh-jobs { overflow-x: auto; }
+/* The host-key fingerprint is one long unbreakable string; let it wrap so it
+   cannot push the actions column (confirm-fingerprint button) off-screen. */
+.node-ssh-jobs .ant-table-cell code { word-break: break-all; }
 .node-ssh-retry { display: flex; flex-direction: column; gap: 6px; padding: 12px; background: var(--cdnca-color-bg-page); border-radius: 6px; }
 
 @media (max-width: 960px) {

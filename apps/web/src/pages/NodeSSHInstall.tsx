@@ -205,16 +205,16 @@ export function SSHInstallJobsTable({ jobs, acting, onAct, extraAction }: {
 }) {
   const { t } = useTranslation('nodeSSHInstall')
   return <div className="node-ssh-jobs">
-    <Table<SSHInstallJob> rowKey="id" size="small" pagination={false} dataSource={jobs} columns={[
-        { title: t('columns.host'), render: (_, job) => `${job.host}:${job.port}` },
-        { title: t('columns.state'), render: (_, job) => notServing(job)
+    <Table<SSHInstallJob> rowKey="id" size="small" pagination={false} dataSource={jobs} scroll={{ x: 720 }} columns={[
+        { title: t('columns.host'), width: 150, render: (_, job) => `${job.host}:${job.port}` },
+        { title: t('columns.state'), width: 110, render: (_, job) => notServing(job)
           ? <Tag color={job.failure_code === 'installed_pending_ticket' || job.failure_code === 'installed_pending_initialization' ? 'warning' : 'error'}>{t(`states.${job.failure_code}`)}</Tag>
           : <Tag color={stateColors[job.state]}>{t(`states.${job.state}`)}</Tag> },
-        { title: t('columns.hostKey'), render: (_, job) => <code>{job.host_key_sha256 || '-'}</code> },
+        { title: t('columns.hostKey'), width: 220, render: (_, job) => <code>{job.host_key_sha256 || '-'}</code> },
         { title: t('columns.detail'), render: (_, job) => job.failure_code
           ? t(`failures.${job.failure_code}`, { defaultValue: job.failure_code })
           : (job.progress.at(-1) ?? '').replace(/^\[cdnca-edge\] /, '') },
-        { title: t('columns.actions'), render: (_, job) => <Space>
+        { title: t('columns.actions'), width: 190, fixed: 'right', render: (_, job) => <Space>
           {job.state === 'awaiting_host_key'
             ? <Button size="small" type="primary" loading={acting.includes(job.id)} onClick={() => onAct(job, 'confirm')}>{t('actions.confirm')}</Button> : null}
           {['awaiting_host_key', 'pending', 'running'].includes(job.state)
