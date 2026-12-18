@@ -1,10 +1,12 @@
 package dnsacme
 
 import (
+	"context"
 	"errors"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 var (
@@ -264,6 +266,8 @@ type DeleteRequest struct {
 }
 
 type CreateOrderRequest struct {
+	RecheckAPIKey func(context.Context, pgx.Tx, uuid.UUID) error `json:"-"`
+
 	CanManageDNS  bool `json:"-"` // Effective permission, including any API key restriction.
 	TargetScopeID uuid.UUID
 	DNSProviderID *uuid.UUID

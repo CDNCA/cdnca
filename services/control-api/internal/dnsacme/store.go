@@ -904,6 +904,11 @@ func (s *Store) CreateOrder(
 	var denial error
 	var lookup certificateZoneLookup
 	create := func(tx pgx.Tx) error {
+		if lookup.apex != "" && request.RecheckAPIKey != nil {
+			if err := request.RecheckAPIKey(ctx, tx, request.TargetScopeID); err != nil {
+				return err
+			}
+		}
 		// The platform domain blocklist (#11) covers certificates too: no ACME
 		// order is placed for a blocked name, whoever asks.
 		if domain, blocked, err := domaintrust.BlockedDomain(ctx, tx, request.Domains); err != nil {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -90,7 +91,10 @@ func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := server.Client()
 
-	for _, fixture := range []string{"new", "platform", "existing", "unhosted", "limited-key", "slow", "rotate", "revoke", "permission", "cancel"} {
+	for _, fixture := range []string{
+		"new", "platform", "existing", "unhosted", "limited-key", "slow", "rotate", "revoke", "permission", "cancel",
+		"key-valid", "key-revoke", "key-rotate", "key-expire", "key-no-dns", "key-no-cert", "key-ip",
+	} {
 		t.Run(fixture, func(t *testing.T) {
 			tenant := insertDNSTenant(t, pool, "zone-"+fixture, "owner-"+fixture, hash,
 				[]string{"dns.read", "dns.manage", "certificates.read", "certificates.manage", "api_keys.self.manage"})
@@ -165,11 +169,19 @@ func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
 					t.Fatal("certificate-only key cannot reuse an existing zone idempotently")
 				}
 				return
-			case "slow", "rotate", "revoke", "permission", "cancel":
+			case "slow", "rotate", "revoke", "permission", "cancel",
+				"key-valid", "key-revoke", "key-rotate", "key-expire", "key-no-dns", "key-no-cert", "key-ip":
 				pause := pausedCertificateLookup{started: make(chan struct{}), resume: make(chan struct{})}
+				var expired atomic.Bool
 				handler := New(pool, auth, Config{
 					APIKeyPepper: bytes.Repeat([]byte{0x52}, 32), EntitlementTrust: trust, DNSCredentialCipher: cipher,
 					DNSProviderVerifier: &platformCredentialVerifier{}, DNSZoneApexResolver: pause,
+					Now: func() time.Time {
+						if expired.Load() {
+							return time.Now().Add(2 * time.Hour)
+						}
+						return time.Now()
+					},
 				}).Handler()
 				payload, err := json.Marshal(body)
 				if err != nil {
@@ -179,6 +191,26 @@ func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
 				defer cancel()
 				req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/certificate-orders", bytes.NewReader(payload))
 				req.Header.Set("Authorization", "Bearer "+token)
+				var keyURL string
+				if strings.HasPrefix(fixture, "key-") {
+					issued := createSelfAPIKey(t, client, server.URL, token, "zone-api-key", map[string]any{
+						"name": "dns01", "scopes": []string{"certificates.manage", "dns.manage"},
+						"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+					})
+					req.Header.Set("Authorization", "CdncaKey "+issued.Key.KeyID+"."+issued.Secret)
+					keyURL = server.URL + "/v1/account/api-keys/" + issued.Key.ID.String()
+					if fixture == "key-valid" {
+						foreign := body
+						foreign.TargetScopeID = uuid.NewString()
+						denied := apiKeyRequest(t, client, http.MethodPost, server.URL+"/v1/certificate-orders", foreign, "",
+							issued.Key.KeyID+"."+issued.Secret, "foreign-order", "", "foreign-dns01")
+						assertError(t, denied, http.StatusForbidden, "permission_denied", "")
+						denied.Body.Close()
+						if resolver.calls.Load() != callsBeforeOrder {
+							t.Fatal("cross-tenant key reached zone discovery")
+						}
+					}
+				}
 				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("Idempotency-Key", "paused-order")
 				rec := httptest.NewRecorder()
@@ -223,6 +255,26 @@ func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
 					_, err = observer.Exec(probe, `UPDATE dns_providers SET status='disabled',revision=revision+1 WHERE id=$1`, provider.ID)
 				case "permission":
 					_, err = observer.Exec(probe, `DELETE FROM role_assignments WHERE scope_id=$1 AND user_id=$2`, tenant.scopeID, tenant.userID)
+				case "key-revoke", "key-rotate", "key-no-dns", "key-no-cert", "key-ip":
+					method, path, fields := http.MethodPatch, keyURL, map[string]any{"name": "dns01"}
+					switch fixture {
+					case "key-revoke", "key-rotate":
+						method, path, fields = http.MethodPost, keyURL+"/"+strings.TrimPrefix(fixture, "key-"), map[string]any{}
+					case "key-no-dns":
+						fields["scopes"] = []string{"certificates.manage"}
+					case "key-no-cert":
+						fields["scopes"] = []string{"dns.manage"}
+					case "key-ip":
+						fields["scopes"] = []string{"certificates.manage", "dns.manage"}
+						fields["ip_allowlist"] = []string{"203.0.113.0/24"}
+					}
+					change := apiKeyRequest(t, client, method, path, fields, token, "", "key-change", `"1"`, "key-change")
+					change.Body.Close()
+					if change.StatusCode != http.StatusOK {
+						t.Fatalf("changing the key returned %d", change.StatusCode)
+					}
+				case "key-expire":
+					expired.Store(true)
 				case "cancel":
 					cancel()
 				}
@@ -236,7 +288,7 @@ func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
 				resp := rec.Result()
 				defer resp.Body.Close()
 				switch fixture {
-				case "slow":
+				case "slow", "key-valid":
 					if resp.StatusCode != http.StatusAccepted {
 						t.Fatalf("order status %d", resp.StatusCode)
 					}
@@ -245,13 +297,15 @@ func TestCertificateDNS01VerifiedAccountFindsHostedZone(t *testing.T) {
 					assertError(t, resp, http.StatusConflict, "version_conflict", "")
 				case "revoke":
 					assertError(t, resp, http.StatusConflict, "provider_disabled", "")
-				case "permission":
+				case "permission", "key-revoke", "key-rotate", "key-expire", "key-no-dns", "key-no-cert", "key-ip":
 					assertError(t, resp, http.StatusForbidden, "permission_denied", "")
 				}
 				var writes int
 				if err := observer.QueryRow(t.Context(), `SELECT
 					(SELECT count(*) FROM dns_zones WHERE scope_id=$1) +
 					(SELECT count(*) FROM certificate_orders WHERE scope_id=$1) +
+					(SELECT count(*) FROM dns_acme_outbox WHERE scope_id=$1) +
+					(SELECT count(*) FROM audit_events WHERE scope_id=$1 AND action IN ('dns.zone.create','certificate.order.create') AND result='success') +
 					(SELECT count(*) FROM dns_acme_write_requests WHERE target_scope_id=$1 AND operation='certificate.order.create')`,
 					tenant.scopeID).Scan(&writes); err != nil || writes != 0 {
 					t.Fatalf("writes after discarded lookup=%d err=%v", writes, err)

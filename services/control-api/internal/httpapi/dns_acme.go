@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/cdnca/cdnca/services/control-api/internal/acmecacredentials"
+	"github.com/cdnca/cdnca/services/control-api/internal/apikeycredential"
 	"github.com/cdnca/cdnca/services/control-api/internal/dnsacme"
 	"github.com/cdnca/cdnca/services/control-api/internal/fielderr"
 	"github.com/cdnca/cdnca/services/control-api/internal/identity"
@@ -369,6 +370,27 @@ func (s *Server) handleDeleteDNSRecord(w http.ResponseWriter, r *http.Request) {
 	s.handleDNSDelete(w, r, "dns.manage", s.dnsacme.DeleteRecord)
 }
 
+// withPluginIdentity keeps the original key on the request. Never copy it
+// into a certificate order, the provider lookup or its idempotency digest.
+func (s *Server) recheckCertificateOrderKey(ctx context.Context, tx pgx.Tx, scopeID uuid.UUID) error {
+	auth, ok := ctx.Value(apiKeyAuthenticationKey{}).(apiKeyAuthentication)
+	if !ok || auth.err != nil || auth.principal.ScopeID != scopeID || auth.principal.TenantID == nil {
+		return dnsacme.ErrPermissionDenied
+	}
+	key, err := s.apiKeys.VerifyForWriteTx(ctx, tx, auth.raw, scopeID)
+	if errors.Is(err, apikeycredential.ErrInvalidCredential) {
+		return dnsacme.ErrPermissionDenied
+	}
+	if err != nil {
+		return err
+	}
+	if key.ID() != auth.keyID || key.UserID() != auth.principal.UserID || key.TenantID() != *auth.principal.TenantID ||
+		!key.Allows("dns.manage") || !key.Allows("certificates.manage") {
+		return dnsacme.ErrPermissionDenied
+	}
+	return nil
+}
+
 func (s *Server) handleCreateCertificateOrder(w http.ResponseWriter, r *http.Request) {
 	principal, ok := s.requirePermission(w, r, "certificates.manage")
 	if !ok {
@@ -397,13 +419,17 @@ func (s *Server) handleCreateCertificateOrder(w http.ResponseWriter, r *http.Req
 		}
 		providerID = &parsed
 	}
-	result, err := s.dnsacme.CreateOrder(r.Context(), dnsActor(principal), dnsacme.CreateOrderRequest{
+	order := dnsacme.CreateOrderRequest{
 		CanManageDNS:  identity.Authorize(principal, "dns.manage") == nil,
 		TargetScopeID: target, DNSProviderID: providerID, Domains: body.Domains,
 		ChallengeType: body.ChallengeType, AutoRenew: body.AutoRenew,
 		Issuer: body.Issuer, Name: body.Name, Remark: body.Remark,
 		IdempotencyKey: key, RequestID: requestID(r.Context()),
-	})
+	}
+	if r.Context().Value(apiKeyAuthenticationKey{}) != nil {
+		order.RecheckAPIKey = s.recheckCertificateOrderKey
+	}
+	result, err := s.dnsacme.CreateOrder(r.Context(), dnsActor(principal), order)
 	if err != nil {
 		s.writeError(w, r, err)
 		return
