@@ -38,6 +38,9 @@ readonly INSTALL_STATE_SCHEMA="schema=cdnca.node-install-state/v1"
 # `check` and --resume work after the copied command removed its temp file.
 readonly INSTALLER_COPY="${INSTALL_STATE_DIR}/install-node.sh"
 RESUME=false
+# --reinstall: this host already ran a CDNCA node (e.g. moving it to a new
+# control plane); remove the old agent's own leftovers, then install fresh.
+REINSTALL=false
 # Static Ed25519 tool (tools/ed25519-tool); same pin as install-control.sh. All
 # Ed25519 verification here and in packaging lib.sh uses it, not host OpenSSL.
 readonly CDNCA_ED25519_TOOL_SHA256="82d8412f72b021d894ed14db2daded74b14f4930a167e307b22131ea067d7d17"
@@ -293,6 +296,12 @@ Connection options:
                                packages stay installed for manual upgrades)
   --resume                     Continue a half-finished install of this host (same
                                command plus --resume); completed steps are skipped
+  --reinstall                  This host already ran a CDNCA node (e.g. moving it
+                               to a new control plane): stop and remove the old
+                               agent's own units, processes and paths, then
+                               install fresh. The old node identity and state
+                               are deleted. Foreign services (nginx, openresty)
+                               are never removed and still refuse the install
   -y, --yes                    Continue without confirmation when preflight only warns
   -h, --help                   Show this help
 EOF
@@ -346,11 +355,13 @@ parse_args() {
       --no-ssh-guard) SSH_GUARD_ENABLED=false; shift ;;
       --keep-unattended-upgrades) KEEP_UNATTENDED_UPGRADES=true; shift ;;
       --resume) RESUME=true; shift ;;
+      --reinstall) REINSTALL=true; shift ;;
       -y|--yes) ASSUME_YES=true; shift ;;
       -h|--help) usage; exit 0 ;;
       *) fail "unknown option: $1 (run --help for supported options)" ;;
     esac
   done
+  if "$RESUME" && "$REINSTALL"; then fail '--resume and --reinstall cannot be combined'; fi
 }
 
 # Resuming a host that already holds its Gateway identity (first run ended
@@ -1736,6 +1747,8 @@ run_preflight() {
   preflight_check_coexistence node
   if "$RESUME"; then
     preflight_record pass 端口占用 "$(msg '续装：取得安装锁后检查端口归属' 'resume: verify port owners after taking the install lock')"
+  elif "$REINSTALL"; then
+    preflight_record pass 端口占用 "$(msg '重装：跳过（旧 agent 占用的端口在清理后复查）' 'reinstall: skipped (ports held by the old agent are rechecked after cleanup)')"
   else
     conflict_collect preflight
     if conflict_any; then
@@ -1855,7 +1868,18 @@ conflict_collect() {
   for unit in "$SERVICE_NAME.service" cdnca-openresty-native.service cdnca-openresty.service openresty.service nginx.service \
     cdnca-edge-agent-helper.service cdnca-edge-agent-helper.socket; do
     if [ -e "/etc/systemd/system/$unit" ] || [ -L "/etc/systemd/system/$unit" ]; then
-      CONFLICT_FOREIGN_UNITS+=("/etc/systemd/system/$unit"); continue
+      # A same-named CDNCA unit under /etc is still CDNCA's own leftover when
+      # reinstalling (cleanup removes it); otherwise it stays foreign, since
+      # it defeats helper upgrades and its origin is not assumed.
+      if "$REINSTALL"; then
+        case "$unit" in
+          openresty.service|nginx.service) CONFLICT_FOREIGN_UNITS+=("/etc/systemd/system/$unit") ;;
+          *) CONFLICT_OWN_UNITS+=("/etc/systemd/system/$unit") ;;
+        esac
+      else
+        CONFLICT_FOREIGN_UNITS+=("/etc/systemd/system/$unit")
+      fi
+      continue
     fi
     if ! state=$(systemctl show "$unit" --property=LoadState --value 2>/dev/null) || [ -z "$state" ]; then
       CONFLICT_UNKNOWN_UNITS+=("$unit"); continue
@@ -1908,7 +1932,106 @@ conflict_report() {
 }
 
 existing_node_help() {
-  msg '使用可信脚本执行 install-node.sh check 自检。同一主控换机时，在节点列表选择「更多 → 重装此节点」获取重装命令，仅在空白机执行，注册成功即吊销旧证书。换主控请用空白机向新主控注册。' 'Run install-node.sh check with a trusted installer. On the same controller, choose Nodes → More → Reinstall this node. Run the command only on a clean host. Enrollment revokes the old certificate. For a different controller, register a clean host with it.'
+  msg '使用可信脚本执行 install-node.sh check 自检。同一主控换机时，在节点列表选择「更多 → 重装此节点」获取重装命令，仅在空白机执行，注册成功即吊销旧证书。本机换主控/重装时，在安装命令最后一个参数后面加上 --reinstall，安装器会停止并删除旧 agent（旧节点身份与状态一并删除）后继续；在线节点先排流并保留可恢复副本。' 'Run install-node.sh check with a trusted installer. On the same controller, choose Nodes → More → Reinstall this node. Run the command only on a clean host. Enrollment revokes the old certificate. To move this host to a new control plane or reinstall it, add --reinstall after the last argument of the install command; the installer stops and removes the old agent (its identity and state are deleted) first. Drain traffic and keep a recoverable copy first.'
+}
+
+# Reinstall/migration (issue #20): with --reinstall the blank-host gate
+# removes only CDNCA's own leftovers (CONFLICT_OWN_PATHS/UNITS as classified
+# by conflict_collect) and continues; foreign or unconfirmed items refuse
+# before anything is touched. Without --reinstall the gate only lists every
+# conflict (conflict_report) and refuses.
+# Kill processes the old agent left behind: members of its units' cgroups and
+# anything executing from its own trees (the OpenResty workers that keep
+# 80/443/18080/18443 bound after `systemctl stop`, because the helper socket
+# can restart the agent). Foreign processes are never signalled.
+reinstall_kill_leftovers() {
+  local unit procs pid exe
+  for unit in "$SERVICE_NAME.service" cdnca-edge-agent-helper.service cdnca-openresty-native.service cdnca-openresty.service; do
+    for procs in "${CDNCA_CGROUP_ROOT:-/sys/fs/cgroup}/system.slice/${unit}/cgroup.procs" \
+      "${CDNCA_CGROUP_ROOT:-/sys/fs/cgroup}/systemd/system.slice/${unit}/cgroup.procs"; do
+      [ -f "$procs" ] || continue
+      while read -r pid; do
+        [ -n "$pid" ] && [ "$pid" != "$$" ] || continue
+        kill -9 "$pid" 2>/dev/null || true
+      done <"$procs"
+    done
+  done
+  for pid in /proc/[0-9]*; do
+    pid=${pid#/proc/}
+    [ "$pid" != "$$" ] || continue
+    exe=$(readlink "/proc/${pid}/exe" 2>/dev/null) || continue
+    case "$exe" in
+      "$NATIVE_ROOT"/*|"$PACKAGE_RELEASE_ROOT"/*|"$PACKAGING_LIBEXEC"/*|"$HELPER_BINARY"|"$LEGACY_INSTALL_ROOT"/*)
+        kill -9 "$pid" 2>/dev/null || true ;;
+    esac
+  done
+}
+
+reinstall_cleanup() {
+  local unit path wants
+  warn "$(msg '重装：停止并删除旧 CDNCA 节点 agent 的残留（旧节点身份与状态一并删除），然后继续安装' 'reinstall: stopping and removing the old CDNCA node agent (its identity and state are deleted), then continuing')"
+  conflict_report
+  # Mask first: stopping alone lets the helper socket restart the agent.
+  for unit in "$SERVICE_NAME.service" cdnca-edge-agent-helper.service cdnca-edge-agent-helper.socket \
+    cdnca-openresty-native.service cdnca-openresty.service; do
+    systemctl mask "$unit" >/dev/null 2>&1 || true
+  done
+  for unit in "$SERVICE_NAME.service" cdnca-edge-agent-helper.service cdnca-edge-agent-helper.socket \
+    cdnca-openresty-native.service cdnca-openresty.service; do
+    systemctl stop "$unit" >/dev/null 2>&1 || true
+    systemctl disable "$unit" >/dev/null 2>&1 || true
+  done
+  reinstall_kill_leftovers
+  # Gate paths the old install left, plus the own leftovers the gate does not
+  # check (package metadata, dynamic-routing state, drop-ins). Kernel tuning,
+  # BBR and the SSH guard stay: the fresh install reapplies them.
+  for path in ${CONFLICT_OWN_PATHS[@]+"${CONFLICT_OWN_PATHS[@]}"} \
+    /usr/share/doc/cdnca-edge-agent /var/lib/dynroute \
+    /usr/lib/sysusers.d/cdnca-edge-agent.conf /usr/lib/tmpfiles.d/cdnca-edge-agent.conf \
+    /etc/logrotate.d/cdnca-edge-agent; do
+    if [ -L "$path" ] || [ -f "$path" ]; then rm -f -- "$path"; else rm -rf -- "$path"; fi
+  done
+  rmdir -- /opt/cdnca 2>/dev/null || true
+  for unit in "$SERVICE_NAME.service" cdnca-edge-agent-helper.service cdnca-edge-agent-helper.socket \
+    cdnca-openresty-native.service cdnca-openresty.service; do
+    rm -f -- "${SYSTEMD_PACKAGE_DIR}/${unit}" "/etc/systemd/system/${unit}"
+    rm -f -- "/etc/systemd/system/${unit}.d/zz-cdnca-systemd-compat.conf"
+    rmdir -- "/etc/systemd/system/${unit}.d" 2>/dev/null || true
+    for wants in /etc/systemd/system/*.target.wants/"$unit"; do
+      [ -L "$wants" ] && rm -f -- "$wants"
+    done
+  done
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  for unit in "$SERVICE_NAME.service" cdnca-edge-agent-helper.service cdnca-edge-agent-helper.socket \
+    cdnca-openresty-native.service cdnca-openresty.service; do
+    systemctl reset-failed "$unit" >/dev/null 2>&1 || true
+  done
+}
+
+# After cleanup the gate paths/units must be gone and the node ports free; a
+# port still bound now belongs to a foreign process, which is reported, not
+# killed.
+reinstall_verify_clean() {
+  local path unit port busy='' listening
+  for path in ${CONFLICT_OWN_PATHS[@]+"${CONFLICT_OWN_PATHS[@]}"}; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      fail "$(msg "重装清理后仍残留 ${path}，请手动删除后重试" "reinstall cleanup left ${path} behind; remove it by hand and retry")"
+    fi
+  done
+  for unit in ${CONFLICT_OWN_UNITS[@]+"${CONFLICT_OWN_UNITS[@]}"}; do
+    unit=${unit##*/}
+    if [ "$(systemctl show "$unit" --property=LoadState --value 2>/dev/null)" != not-found ]; then
+      fail "$(msg "重装清理后服务 ${unit} 仍存在，请手动处理后重试" "reinstall cleanup left service ${unit} behind; remove it by hand and retry")"
+    fi
+  done
+  if declare -F preflight_listening_ports >/dev/null; then
+    listening=" $(preflight_listening_ports | tr '\n' ' ') "
+    for port in 80 443 18080 18443; do
+      case "$listening" in *" $port "*) busy="$busy $port" ;; esac
+    done
+    [ -z "$busy" ] || fail "$(msg "重装清理后端口仍被占用：${busy# }（用 ss -ltnp 查看占用进程；非 CDNCA 进程不会被自动结束）" "ports still in use after reinstall cleanup:${busy} (find the owners with ss -ltnp; foreign processes are never killed automatically)")"
+  fi
+  log "$(msg '重装：旧 agent 残留已清理，端口空闲' 'reinstall: old agent leftovers removed, ports are free')"
 }
 
 assert_blank_host() {
@@ -1930,9 +2053,26 @@ assert_blank_host() {
   # (issue #20: reporting one path per run took five attempts).
   conflict_collect
   if conflict_any; then
-    conflict_report
-    if "$RESUME"; then fail "$(msg '续装已停止，请核对上方冲突' 'resume refused: check the conflicts above')"; fi
-    fail "$(msg '首次安装已停止，请核对上方冲突' 'first install refused: check the conflicts above')"
+    if "$REINSTALL" && [ "${#CONFLICT_FOREIGN_PATHS[@]}" -eq 0 ] && [ "${#CONFLICT_FOREIGN_UNITS[@]}" -eq 0 ] &&
+      [ "${#CONFLICT_UNKNOWN_UNITS[@]}" -eq 0 ]; then
+      # Only CDNCA's own leftovers (busy ports included: the old agent holds
+      # them): remove them, then re-collect so anything left still refuses.
+      reinstall_cleanup
+      reinstall_verify_clean
+      conflict_collect
+      if conflict_any; then
+        conflict_report
+        fail "$(msg 'first install refused: 重装清理后仍有冲突（见上方列表），请核对后重试' 'first install refused: conflicts remain after reinstall cleanup (listed above); check them and retry')"
+      fi
+    else
+      conflict_report
+      if "$RESUME"; then fail "$(msg '续装已停止，请核对上方冲突' 'resume refused: check the conflicts above')"; fi
+      if "$REINSTALL"; then
+        fail "$(msg 'first install refused: 本机有非 CDNCA 或归属未确认的残留（见上方列表），请先手动处理；--reinstall 只清理 CDNCA 自家残留，未修改本机' 'first install refused: foreign or unconfirmed leftovers on this host (listed above); remove them by hand first, --reinstall only removes CDNCA leftovers and this host was not modified')"
+      fi
+      install_state_unfinished_hint
+      fail "$(msg '首次安装已停止，请核对上方冲突' 'first install refused: check the conflicts above')"
+    fi
   fi
   for path in /opt /usr/local /usr/local/share /etc/systemd/system /opt/cdnca; do
     if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then fail 'unsafe installation parent'; fi

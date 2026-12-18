@@ -96,15 +96,14 @@ test('issue #20: the gate lists every conflict in one run, refuses, and modifies
       'cdnca-edge-agent-helper.socket']) {
       assert.ok(result.stderr.includes(leftover), `leftover ${leftover} not listed:\n${result.stderr}`)
     }
-    // Ownership + next checks, no destructive cleanup guidance, and no
-    // --reinstall flag in this step.
+    // Ownership + next checks; --reinstall is offered for moving this host,
+    // with drain/copy warnings, but no manual mask/kill/delete guidance.
     assert.match(result.stderr, /归属：CDNCA|owner: CDNCA/)
     assert.match(result.stderr, /下一步核对|next checks/)
     assert.match(result.stderr, /排流.*可恢复副本|drained.*recoverable copy/)
     assert.match(result.stderr, /仅凭端口\/路径不能判断能否清理|port or path alone cannot tell/)
-    assert.match(result.stderr, /install-node\.sh check.*重装此节点.*空白.*旧证书/)
+    assert.match(result.stderr, /install-node\.sh check.*重装此节点.*空白.*旧证书.*--reinstall/)
     assert.doesNotMatch(result.stderr, /systemctl mask|systemctl stop|结束占用|删除上方全部|手动停止\/删除|delete every|end leftover/)
-    assert.doesNotMatch(source, /--reinstall/)
     // Read-only: nothing removed, systemctl only queried.
     assert.ok(existsSync(join(value.root, 'var/lib/cdnca-node-install')))
     assert.ok(existsSync(join(value.root, 'usr/lib/systemd/system/cdnca-edge-agent.service')))
