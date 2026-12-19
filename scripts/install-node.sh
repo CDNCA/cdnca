@@ -1729,6 +1729,13 @@ run_preflight() {
   preflight_check_selinux
   preflight_check_firewall 80 443
   PREFLIGHT_ASSUME_YES=$ASSUME_YES
+  # Busy ports fail preflight before the blank-host gate runs; print the full
+  # read-only conflict summary (ports, services, paths) first so one run
+  # shows everything that must be cleaned (issue #20).
+  if ! "$RESUME" && conflict_ports_busy; then
+    conflict_collect
+    conflict_report
+  fi
   preflight_report '[cdnca-edge]' || exit 1
 }
 
@@ -1753,6 +1760,118 @@ check_gateway_reachable() {
     warn "$(msg "无法连接节点注册端口 ${address}；请确认主控已放行 TCP ${port}（以及节点通道 ${GATEWAY_ADDRESS}），否则注册会失败" "cannot reach the node enrollment port ${address}; make sure the control plane allows TCP ${port} (and the node channel ${GATEWAY_ADDRESS}) or enrollment will fail")"
 }
 
+# Install conflicts (issue #20): a host that already ran a CDNCA node (or a
+# foreign web server) is refused, but the gate used to report one leftover
+# per run -- ports first, then /var/lib/cdnca-node-install, then
+# /usr/lib/cdnca-edge-agent -- so moving a node to a new control plane took
+# five failed attempts. Collect every conflict first (busy ports, services,
+# paths) and list them all in one run. This is read-only: nothing is
+# stopped, masked, killed or deleted here. Own = paths/units this installer
+# or the signed package writes; foreign (nginx.service, openresty.service,
+# /usr/sbin/nginx, /var/lib/site-runtime, or a native link that no longer
+# points into $NATIVE_ROOT) is listed separately.
+conflict_own_path() {
+  case "$1" in
+    /var/lib/site-runtime|/usr/sbin/nginx) return 1 ;;
+    /usr/local/openresty) [ -L "$1" ] && [ "$(readlink "$1")" = "${NATIVE_ROOT}/current/runtime/openresty" ] ;;
+    /usr/local/share/cdnca) [ -L "$1" ] && [ "$(readlink "$1")" = "${NATIVE_ROOT}/current/lua/share/cdnca" ] ;;
+    /opt/cdnca/l4geo) [ -L "$1" ] && [ "$(readlink "$1")" = "${NATIVE_ROOT}/current/lua/l4geo" ] ;;
+    *) return 0 ;;
+  esac
+}
+
+# Owners of a listening port from `ss -ltnp`, e.g. openresty(pid=123); empty
+# when ss is unavailable or the owner is not visible.
+conflict_port_owners() {
+  command -v ss >/dev/null 2>&1 || return 0
+  ss -ltnp 2>/dev/null | awk -v port=":$1" '
+    $4 ~ port"$" && match($0, /users:\(\(\"[^"]+\",pid=[0-9]+/) {
+      text = substr($0, RSTART, RLENGTH)
+      sub(/users:\(\(\"/, "", text); sub(/\",pid=/, "(pid=", text)
+      print text ")"
+    }' | sort -u | paste -sd, -
+}
+
+conflict_ports_busy() {
+  local listening port
+  listening=" $(preflight_listening_ports | tr '\n' ' ') "
+  for port in 80 443 18080 18443; do
+    case "$listening" in *" $port "*) return 0 ;; esac
+  done
+  return 1
+}
+
+# Fill CONFLICT_PORTS / CONFLICT_OWN_PATHS / CONFLICT_FOREIGN_PATHS /
+# CONFLICT_OWN_UNITS / CONFLICT_FOREIGN_UNITS. Read-only.
+conflict_collect() {
+  local listening entry port label owners path unit
+  CONFLICT_PORTS=() CONFLICT_OWN_PATHS=() CONFLICT_FOREIGN_PATHS=()
+  CONFLICT_OWN_UNITS=() CONFLICT_FOREIGN_UNITS=()
+  listening=" $(preflight_listening_ports | tr '\n' ' ') "
+  for entry in 80:网站HTTP 443:网站HTTPS 18080:本机健康检查 18443:本机证书服务; do
+    port=${entry%%:*}; label=${entry#*:}
+    case "$listening" in *" $port "*) ;; *) continue ;; esac
+    owners=$(conflict_port_owners "$port")
+    CONFLICT_PORTS+=("$port$(msg '（' ' (')$(preflight_label "$label")$(msg '）' ')')${owners:+: $owners}")
+  done
+  for path in "$INSTALL_STATE_DIR" "$NATIVE_ROOT" "$LEGACY_INSTALL_ROOT" "$CONFIG_DIR" "$STATE_ROOT" "$NODE_MONITORING_DIR" /var/lib/cdnca-edge-agent \
+    /var/lib/site-runtime /var/log/cdnca-edge-agent /usr/local/openresty /usr/local/share/cdnca /opt/cdnca/l4geo /usr/sbin/nginx \
+    "$PACKAGE_RELEASE_ROOT" "$PACKAGING_LIBEXEC" "$HELPER_BINARY" /var/lib/cdnca-edge-agent-backups \
+    /var/lib/cdnca-edge-agent-packaging /var/lib/cdnca-edge-agent-helper; do
+    if [ ! -e "$path" ] && [ ! -L "$path" ]; then continue; fi
+    if "$RESUME"; then
+      # Resume: paths this installer left are expected; anything else is a
+      # conflict and is listed with the rest instead of failing on the first.
+      resume_owned_path "$path" && continue
+      CONFLICT_FOREIGN_PATHS+=("$path")
+      continue
+    fi
+    if conflict_own_path "$path"; then CONFLICT_OWN_PATHS+=("$path"); else CONFLICT_FOREIGN_PATHS+=("$path"); fi
+  done
+  # cdnca-openresty-native.service: a leftover would start a second OpenResty
+  # on the ports the dynamic routing runtime binds.
+  for unit in "$SERVICE_NAME.service" cdnca-openresty-native.service cdnca-openresty.service openresty.service nginx.service \
+    cdnca-edge-agent-helper.service cdnca-edge-agent-helper.socket; do
+    [ "$(systemctl show "$unit" --property=LoadState --value 2>/dev/null)" != not-found ] || continue
+    # Resume: only the Agent and helper units the packaging/helper steps installed.
+    if "$RESUME" && [[ "$unit" = "$SERVICE_NAME.service" || "$unit" = cdnca-edge-agent-helper.* ]]; then continue; fi
+    case "$unit" in
+      openresty.service|nginx.service) CONFLICT_FOREIGN_UNITS+=("$unit") ;;
+      *) CONFLICT_OWN_UNITS+=("$unit") ;;
+    esac
+  done
+}
+
+conflict_any() {
+  [ "${#CONFLICT_PORTS[@]}" -gt 0 ] || [ "${#CONFLICT_OWN_PATHS[@]}" -gt 0 ] ||
+    [ "${#CONFLICT_FOREIGN_PATHS[@]}" -gt 0 ] || [ "${#CONFLICT_OWN_UNITS[@]}" -gt 0 ] ||
+    [ "${#CONFLICT_FOREIGN_UNITS[@]}" -gt 0 ]
+}
+
+# Print every collected conflict, one per line, so one run shows the whole
+# cleanup instead of failing on the first item.
+conflict_report() {
+  local item
+  conflict_any || return 0
+  printf '[cdnca-edge] %s\n' "$(msg '安装冲突汇总（只读检查，未修改本机）：' 'install conflict summary (read-only check, this host was not modified):')" >&2
+  for item in ${CONFLICT_PORTS[@]+"${CONFLICT_PORTS[@]}"}; do
+    printf '[cdnca-edge]   %s %s\n' "$(msg '端口占用' 'port in use')" "$item" >&2
+  done
+  for item in ${CONFLICT_OWN_UNITS[@]+"${CONFLICT_OWN_UNITS[@]}"}; do
+    printf '[cdnca-edge]   %s %s\n' "$(msg '已有 CDNCA 服务' 'existing CDNCA service')" "$item" >&2
+  done
+  for item in ${CONFLICT_OWN_PATHS[@]+"${CONFLICT_OWN_PATHS[@]}"}; do
+    printf '[cdnca-edge]   %s %s\n' "$(msg '已有 CDNCA 路径' 'existing CDNCA path')" "$item" >&2
+  done
+  for item in ${CONFLICT_FOREIGN_UNITS[@]+"${CONFLICT_FOREIGN_UNITS[@]}"}; do
+    printf '[cdnca-edge]   %s %s\n' "$(msg '非 CDNCA 服务' 'foreign service')" "$item" >&2
+  done
+  for item in ${CONFLICT_FOREIGN_PATHS[@]+"${CONFLICT_FOREIGN_PATHS[@]}"}; do
+    printf '[cdnca-edge]   %s %s\n' "$(msg '非 CDNCA 路径' 'foreign path')" "$item" >&2
+  done
+}
+
+
 assert_blank_host() {
   [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || fail 'native node first install requires Linux x86_64'
   case "$(preflight_os_tier node "$(preflight_os_release_value ID)" "$(preflight_os_release_value VERSION_ID)")" in
@@ -1768,25 +1887,20 @@ assert_blank_host() {
   exec 9>>"$lock"
   flock -n 9 || fail 'another node installation is running'
   if "$RESUME"; then install_state_check_resumable; fi
-  for path in "$INSTALL_STATE_DIR" "$NATIVE_ROOT" "$LEGACY_INSTALL_ROOT" "$CONFIG_DIR" "$STATE_ROOT" "$NODE_MONITORING_DIR" /var/lib/cdnca-edge-agent \
-    /var/lib/site-runtime /var/log/cdnca-edge-agent /usr/local/openresty /usr/local/share/cdnca /opt/cdnca/l4geo /usr/sbin/nginx \
-    "$PACKAGE_RELEASE_ROOT" "$PACKAGING_LIBEXEC" "$HELPER_BINARY" /var/lib/cdnca-edge-agent-backups \
-    /var/lib/cdnca-edge-agent-packaging /var/lib/cdnca-edge-agent-helper; do
-    if [ ! -e "$path" ] && [ ! -L "$path" ]; then continue; fi
-    if "$RESUME"; then resume_owned_path "$path" || fail "resume refused: ${path} was not left by this installer"; continue; fi
+  # Collect every conflict before refusing, so one run lists the whole
+  # cleanup (issue #20: reporting one path per run took five attempts).
+  conflict_collect
+  if conflict_any; then
     install_state_unfinished_hint
-    fail "first install refused: existing path ${path}"
-  done
-  # cdnca-openresty-native.service: a leftover would start a second OpenResty
-  # on the ports the dynamic routing runtime binds.
-  for unit in "$SERVICE_NAME.service" cdnca-openresty-native.service cdnca-openresty.service openresty.service nginx.service \
-    cdnca-edge-agent-helper.service cdnca-edge-agent-helper.socket; do
-    [ "$(systemctl show "$unit" --property=LoadState --value)" != not-found ] || continue
-    # Resume: only the Agent and helper units the packaging/helper steps installed.
-    if "$RESUME" && [[ "$unit" = "$SERVICE_NAME.service" || "$unit" = cdnca-edge-agent-helper.* ]]; then continue; fi
-    install_state_unfinished_hint
-    fail "first install refused: existing service ${unit}"
-  done
+    conflict_report
+    if "$RESUME"; then
+      fail "resume refused: ${CONFLICT_FOREIGN_PATHS[*]:-} ${CONFLICT_FOREIGN_UNITS[*]:-} was not left by this installer (see the summary above)"
+    fi
+    if [ "${#CONFLICT_FOREIGN_PATHS[@]}" -gt 0 ] || [ "${#CONFLICT_FOREIGN_UNITS[@]}" -gt 0 ]; then
+      fail "$(msg 'first install refused: 本机有非 CDNCA 的服务或路径（见上方汇总），请先手动停止/删除后重试；CDNCA 自家残留一并列在上方，清理方法见下' 'first install refused: foreign services or paths on this host (see the summary above); stop/remove them by hand and retry; CDNCA leftovers are listed there too, cleanup below')"
+    fi
+    fail "$(msg 'first install refused: 本机已装过 CDNCA 节点（冲突见上方汇总）。换主控/重装需先手动清理旧 agent：systemctl mask cdnca-edge-agent cdnca-edge-agent-helper cdnca-edge-agent-helper.socket，再 systemctl stop 上述服务、结束占用 80/443/18080/18443 的残留进程（ss -ltnp 查看），最后删除上方全部路径与 unit 文件后重试' 'first install refused: a CDNCA node is already installed here (conflicts in the summary above). To move it to a new control plane or reinstall, clean the old agent up by hand first: systemctl mask cdnca-edge-agent cdnca-edge-agent-helper cdnca-edge-agent-helper.socket, stop those services, end leftover processes holding 80/443/18080/18443 (see ss -ltnp), then delete every path and unit file listed above and retry')"
+  fi
   for path in /opt /usr/local /usr/local/share /etc/systemd/system /opt/cdnca; do
     if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then fail 'unsafe installation parent'; fi
   done
