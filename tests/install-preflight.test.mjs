@@ -272,6 +272,16 @@ test('a fully supported Ubuntu 24.04 control host passes every local check', () 
   assert.match(result.stderr, /全部通过/)
 })
 
+test('Ubuntu 26.04 is compatible for nodes only, 25.x stays unsupported', () => {
+  const tier = (role, version) => run(host(), `preflight_os_tier ${role} ubuntu ${version}`).stdout.trim()
+  assert.equal(tier('node', '26.04'), 'compatible')
+  assert.match(tier('control', '26.04'), /^unsupported:/)
+  for (const version of ['25.04', '25.10']) {
+    assert.match(tier('node', version), /^unsupported:/, `node ${version}`)
+    assert.match(tier('control', version), /^unsupported:/, `control ${version}`)
+  }
+})
+
 test('signed control helpers accept exactly the hosts the preflight admits for control', () => {
   const admitted = [['ubuntu', '24.04'], ['ubuntu', '22.04'], ['ubuntu', '20.04'], ['debian', '10'], ['debian', '11'], ['debian', '12'], ['debian', '13'],
     ...['rocky', 'almalinux', 'rhel'].flatMap((id) => [[id, '8'], [id, '9'], [id, '10']])]
