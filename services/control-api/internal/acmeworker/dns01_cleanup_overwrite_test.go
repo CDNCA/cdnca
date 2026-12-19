@@ -61,3 +61,21 @@ func TestRetryableFailureDeterministicKinds(t *testing.T) {
 		}
 	}
 }
+
+// #9 stock order: already in cleanup-retry state, cleanup itself fails with
+// credentials rejected. That is deterministic: terminal, not another retry,
+// and the public reason keeps the classified detail.
+func TestCleanupCredentialsFailureIsTerminal(t *testing.T) {
+	err := phaseFailure(CodeChallengeCleanupFailed, &fakePublishDetail{kind: "credentials"})
+	if retryableFailure(err) {
+		t.Fatal("cleanup credentials failure must not be retryable")
+	}
+	if got := PublicReason(err); got != "dns01|credentials|example.test|_acme-challenge.failure.example.test" {
+		t.Fatalf("PublicReason=%q", got)
+	}
+	for _, kind := range []string{"limited", "timeout", "unavailable"} {
+		if !retryableFailure(phaseFailure(CodeChallengeCleanupFailed, &fakePublishDetail{kind: kind})) {
+			t.Fatalf("cleanup kind %s must stay retryable", kind)
+		}
+	}
+}

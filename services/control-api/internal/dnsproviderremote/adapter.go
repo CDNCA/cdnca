@@ -169,6 +169,34 @@ func (e *dnsPublishFailure) ChallengeFailureDetail() (string, string, string) {
 	return e.kind, e.zone, strings.TrimSuffix(e.owner, ".")
 }
 
+// classifiedChallengeFailure attaches the safe kind/zone/owner detail to
+// provider errors from publish, recovery and cleanup alike, so callers can
+// tell deterministic failures (credentials/zone/quota) from retryable ones
+// on every path (#9).
+func classifiedChallengeFailure(err error, zone, owner string) error {
+	if err == nil {
+		return nil
+	}
+	var kind string
+	switch ErrorCodeOf(err) {
+	case CodeCredentialsRejected:
+		kind = "credentials"
+	case CodeZoneNotHosted:
+		kind = "zone"
+	case CodeRateLimited:
+		kind = "limited"
+	case CodeRecordLimitExceeded:
+		kind = "quota"
+	case CodeTimeout:
+		kind = "timeout"
+	case CodeUnavailable:
+		kind = "unavailable"
+	default:
+		return err
+	}
+	return &dnsPublishFailure{err, kind, zone, owner}
+}
+
 func (a *Adapter) PresentTXT(
 	ctx context.Context,
 	challenge acmeworker.ChallengeIdentity,
@@ -204,24 +232,7 @@ func (a *Adapter) PresentTXT(
 		if outcome != err { // A failed credential fence takes precedence.
 			return acmeworker.RemoteTXTHandle{}, outcome
 		}
-		var kind string
-		switch ErrorCodeOf(err) {
-		case CodeCredentialsRejected:
-			kind = "credentials"
-		case CodeZoneNotHosted:
-			kind = "zone"
-		case CodeRateLimited:
-			kind = "limited"
-		case CodeRecordLimitExceeded:
-			kind = "quota"
-		case CodeTimeout:
-			kind = "timeout"
-		case CodeUnavailable:
-			kind = "unavailable"
-		default:
-			return acmeworker.RemoteTXTHandle{}, err
-		}
-		return acmeworker.RemoteTXTHandle{}, &dnsPublishFailure{err, kind, config.ZoneName, owner}
+		return acmeworker.RemoteTXTHandle{}, classifiedChallengeFailure(err, config.ZoneName, owner)
 	}
 	handle, err := encodeHandle(challenge, config, created, a.keyring)
 	if outcome := lease.finish(ctx, a, config, owner, err); outcome != nil {
@@ -263,7 +274,7 @@ func (a *Adapter) RecoverTXT(
 	}
 	matches, err := provider.lookupTXT(ctx, config, owner, relative, challenge.ExactValue)
 	if err != nil {
-		return acmeworker.RemoteTXTHandle{}, false, lease.finish(ctx, a, config, owner, err)
+		return acmeworker.RemoteTXTHandle{}, false, lease.finish(ctx, a, config, owner, classifiedChallengeFailure(err, config.ZoneName, owner))
 	}
 	if len(matches) == 0 {
 		return acmeworker.RemoteTXTHandle{}, false, lease.finish(ctx, a, config, owner, nil)
@@ -301,7 +312,7 @@ func (a *Adapter) ObserveTXT(
 	}
 	record, exists, err := provider.get(ctx, config, decoded, challenge.ExactValue)
 	if err != nil {
-		return lease.finish(ctx, a, config, challenge.RecordName, err)
+		return lease.finish(ctx, a, config, challenge.RecordName, classifiedChallengeFailure(err, config.ZoneName, challenge.RecordName))
 	}
 	if !exists {
 		return lease.finish(ctx, a, config, challenge.RecordName, failure(CodeRecordNotFound, true))
@@ -345,7 +356,7 @@ func (a *Adapter) DeleteTXT(
 		if isCode(err, CodeRecordNotFound) {
 			return lease.finish(ctx, a, config, challenge.RecordName, nil)
 		}
-		return lease.finish(ctx, a, config, challenge.RecordName, err)
+		return lease.finish(ctx, a, config, challenge.RecordName, classifiedChallengeFailure(err, config.ZoneName, challenge.RecordName))
 	}
 	if !exists {
 		return lease.finish(ctx, a, config, challenge.RecordName, nil)
@@ -356,14 +367,14 @@ func (a *Adapter) DeleteTXT(
 	if deleteErr := provider.delete(ctx, config, decoded); deleteErr != nil {
 		var remoteErr *Error
 		if !errors.As(deleteErr, &remoteErr) || !remoteErr.Temporary || ctx.Err() != nil {
-			return lease.finish(ctx, a, config, challenge.RecordName, deleteErr)
+			return lease.finish(ctx, a, config, challenge.RecordName, classifiedChallengeFailure(deleteErr, config.ZoneName, challenge.RecordName))
 		}
 		record, exists, err = provider.get(ctx, config, decoded, challenge.ExactValue)
 		if err != nil {
 			if isCode(err, CodeRecordNotFound) {
 				return lease.finish(ctx, a, config, challenge.RecordName, nil)
 			}
-			return lease.finish(ctx, a, config, challenge.RecordName, err)
+			return lease.finish(ctx, a, config, challenge.RecordName, classifiedChallengeFailure(err, config.ZoneName, challenge.RecordName))
 		}
 		if !exists {
 			return lease.finish(ctx, a, config, challenge.RecordName, nil)
@@ -371,7 +382,7 @@ func (a *Adapter) DeleteTXT(
 		if !matchesRecord(record, decoded, challenge.ExactValue) {
 			return lease.finish(ctx, a, config, challenge.RecordName, failure(CodeRecordMismatch, false))
 		}
-		return lease.finish(ctx, a, config, challenge.RecordName, deleteErr)
+		return lease.finish(ctx, a, config, challenge.RecordName, classifiedChallengeFailure(deleteErr, config.ZoneName, challenge.RecordName))
 	}
 	if err := lease.fence(ctx, a, config, challenge.RecordName); err != nil {
 		return err
@@ -389,7 +400,7 @@ func (a *Adapter) DeleteTXT(
 		if isCode(err, CodeRecordNotFound) {
 			return lease.finish(ctx, a, config, challenge.RecordName, nil)
 		}
-		return lease.finish(ctx, a, config, challenge.RecordName, err)
+		return lease.finish(ctx, a, config, challenge.RecordName, classifiedChallengeFailure(err, config.ZoneName, challenge.RecordName))
 	}
 	if !exists {
 		return lease.finish(ctx, a, config, challenge.RecordName, nil)

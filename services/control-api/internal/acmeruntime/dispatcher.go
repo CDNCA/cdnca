@@ -574,6 +574,21 @@ func (d *Dispatcher) settleFailure(ctx context.Context, lease Lease, code, reaso
 		delay = d.config.RetryMaximum
 	}
 	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		// A cleanup failure on a later attempt must not overwrite the
+		// original failure the order displays (#9): keep the previous
+		// non-cleanup code/reason when this attempt only failed cleanup.
+		var prevCode, prevReason *string
+		if err := tx.QueryRow(ctx, `SELECT last_error_code,last_error_reason
+			FROM dns_acme_outbox WHERE id=$1 AND status='processing'
+			AND lease_token=$2 AND attempts=$3
+			AND lease_expires_at > statement_timestamp() FOR UPDATE`,
+			lease.OutboxID, lease.Token, lease.Attempt).Scan(&prevCode, &prevReason); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrLeaseLost
+			}
+			return err
+		}
+		code, reason = preserveOriginalFailure(prevCode, prevReason, code, reason)
 		command, err := tx.Exec(ctx, `UPDATE dns_acme_outbox SET
 			status='failed',last_error_code=$4,last_error_reason=NULLIF($6,''),
 			next_attempt_at=statement_timestamp()+($5 * interval '1 millisecond'),
@@ -633,6 +648,25 @@ func (d *Dispatcher) settleFailure(ctx context.Context, lease Lease, code, reaso
 		}
 		return certnotify.RenewFailedTx(ctx, tx, d.notices, lease.ScopeID, lease.OrderID, code)
 	})
+}
+
+// preserveOriginalFailure keeps the first non-cleanup failure code/reason
+// across retries: cleanup failures are secondary (#9). A cleanup failure
+// with no earlier original (stock orders) keeps its own code/reason.
+func preserveOriginalFailure(prevCode, prevReason *string, code, reason string) (string, string) {
+	if code != string(acmeworker.CodeChallengeCleanupFailed) {
+		return code, reason
+	}
+	if prevCode != nil && *prevCode != "" && *prevCode != code {
+		if prevReason != nil && *prevReason != "" {
+			return *prevCode, *prevReason
+		}
+		return *prevCode, reason
+	}
+	if reason == "" && prevReason != nil {
+		return code, *prevReason
+	}
+	return code, reason
 }
 
 func (d *Dispatcher) retryDelay(attempt int) time.Duration {
