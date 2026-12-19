@@ -10,7 +10,13 @@ import test from 'node:test'
 // each run reported one leftover (ports, then a path, then a service).
 // The installer now collects every conflict -- busy ports, services and
 // paths, own vs foreign -- and lists them all in one run, without
-// modifying the host. Cleanup/reinstall is a later step.
+// modifying the host. The summary labels ownership and what to check next;
+// it never suggests killing by port or deleting everything listed, because
+// a port/path alone cannot tell whether cleanup is safe (an online node
+// must be drained and have a recoverable copy first). On --resume, the
+// previous attempt's own listeners (identity kept, services started, only
+// the Gateway connection missing) must not block the resume, while a
+// foreign or unidentified listener still refuses it.
 const source = readFileSync(new URL('../scripts/install-node.sh', import.meta.url), 'utf8')
 const script = source.replace(/^main "\$@"\s*$/m, '')
 
@@ -90,8 +96,13 @@ test('issue #20: the gate lists every conflict in one run, refuses, and modifies
       'cdnca-edge-agent-helper.socket']) {
       assert.ok(result.stderr.includes(leftover), `leftover ${leftover} not listed:\n${result.stderr}`)
     }
-    // Manual cleanup guidance, no --reinstall flag in this step.
-    assert.match(result.stderr, /systemctl mask cdnca-edge-agent/)
+    // Ownership + next checks, no destructive cleanup guidance, and no
+    // --reinstall flag in this step.
+    assert.match(result.stderr, /归属：CDNCA|owner: CDNCA/)
+    assert.match(result.stderr, /下一步核对|next checks/)
+    assert.match(result.stderr, /排流.*可恢复副本|drained.*recoverable copy/)
+    assert.match(result.stderr, /仅凭端口\/路径不能判断能否清理|port or path alone cannot tell/)
+    assert.doesNotMatch(result.stderr, /systemctl mask|systemctl stop|结束占用|删除上方全部|手动停止\/删除|delete every|end leftover/)
     assert.doesNotMatch(source, /--reinstall/)
     // Read-only: nothing removed, systemctl only queried.
     assert.ok(existsSync(join(value.root, 'var/lib/cdnca-node-install')))
@@ -108,10 +119,13 @@ test('issue #20: busy ports still show service and path conflicts, with owners',
     const stubs = hostStubs.replace('preflight_listening_ports() { :; }',
       `preflight_listening_ports() { printf '80\\n443\\n18080\\n'; }
 ss() { printf 'LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("openresty",pid=4242,fd=7))\\nLISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:(("openresty",pid=4242,fd=17))\\n'; }`)
-    const result = value.run(`${stubs}\nconflict_collect\nconflict_report`)
+    const result = value.run(`${stubs}\nCDNCA_PROC_ROOT="$ROOT/proc"\nconflict_collect\nconflict_report`)
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stderr, /80/)
     assert.match(result.stderr, /openresty\(pid=4242\)/)
+    // No /proc evidence for the owner in this fixture: labelled unconfirmed,
+    // not guessed from the process name.
+    assert.match(result.stderr, /归属：未能确认|owner: unconfirmed/)
     assert.match(result.stderr, /18080/)
     // The port conflict does not hide the rest of the summary.
     assert.ok(result.stderr.includes('cdnca-edge-agent.service'), result.stderr)
@@ -137,7 +151,7 @@ test('issue #20: foreign services and paths are listed separately from own lefto
     const result = value.run(`${hostStubs}\nassert_blank_host`)
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, /first install refused/)
-    assert.match(result.stderr, /非 CDNCA 服务 nginx\.service|foreign service nginx\.service/)
+    assert.match(result.stderr, /服务 \[归属：非 CDNCA\] nginx\.service|service \[owner: not CDNCA\] nginx\.service/)
     assert.ok(result.stderr.includes('site-runtime'), result.stderr)
     // Own leftovers are still listed alongside, and nothing was touched.
     assert.ok(result.stderr.includes('cdnca-node-install'), result.stderr)
@@ -155,6 +169,79 @@ test('issue #20: a native link that no longer points into the native root is for
     const result = value.run(`${hostStubs}\nassert_blank_host`)
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, /first install refused/)
-    assert.match(result.stderr, /非 CDNCA 路径 .*usr\/local\/openresty|foreign path .*usr\/local\/openresty/)
+    assert.match(result.stderr, /路径 \[归属：非 CDNCA\] .*usr\/local\/openresty|path \[owner: not CDNCA\] .*usr\/local\/openresty/)
+  } finally { rmSync(value.root, { recursive: true, force: true }) }
+})
+
+// A half install that already enrolled and started its services, missing
+// only the Gateway connection: install record unfinished, identity kept.
+function resumableInstalled(value) {
+  previouslyInstalled(value)
+  value.file('var/lib/cdnca-node-install/state', 'schema=cdnca.node-install-state/v1\nstep=packaged\n')
+  value.file('etc/cdnca-edge-agent/identity/identity.json', '{"version":1,"node_id":"n"}')
+}
+// Fake /proc/<pid>/{exe,cgroup} under the fixture root (CDNCA_PROC_ROOT).
+function fakeProc(value, pid, exe, cgroup) {
+  mkdirSync(join(value.root, 'proc', String(pid)), { recursive: true })
+  symlinkSync(exe, join(value.root, 'proc', String(pid), 'exe'))
+  writeFileSync(join(value.root, 'proc', String(pid), 'cgroup'), cgroup)
+}
+function listeningStubs(ports, ssLines) {
+  return hostStubs.replace('preflight_listening_ports() { :; }',
+    `preflight_listening_ports() { printf '${ports.map((port) => `${port}\\n`).join('')}'; }\n` +
+    `ss() { printf '${ssLines.map((line) => `${line}\\n`).join('')}'; }`)
+}
+const ssLine = (port, name, pid) =>
+  `LISTEN 0 511 0.0.0.0:${port} 0.0.0.0:* users:(("${name}",pid=${pid},fd=7))`
+
+test('PR #24 review: --resume with kept identity is not blocked by its own listeners', () => {
+  const value = hostFixture()
+  try {
+    resumableInstalled(value)
+    // OpenResty (owned by the Agent) on 80/443/18080, the Agent itself on
+    // 18443: executables under the native/package roots, Agent cgroup.
+    fakeProc(value, 4242, join(value.root, 'opt/cdnca-node/current/runtime/openresty/nginx/sbin/nginx'),
+      '0::/system.slice/cdnca-edge-agent.service\n')
+    fakeProc(value, 4243, join(value.root, 'usr/lib/cdnca-edge-agent/current/edge-agent'),
+      '0::/system.slice/cdnca-edge-agent.service\n')
+    const stubs = listeningStubs([80, 443, 18080, 18443],
+      [ssLine(80, 'openresty', 4242), ssLine(443, 'openresty', 4242),
+        ssLine(18080, 'openresty', 4242), ssLine(18443, 'edge-agent', 4243)])
+    const result = value.run(`${stubs}\nCDNCA_PROC_ROOT="$ROOT/proc"\nRESUME=true\nassert_blank_host\nprintf passed`)
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /passed$/)
+    // The kept identity is untouched.
+    assert.equal(readFileSync(join(value.root, 'etc/cdnca-edge-agent/identity/identity.json'), 'utf8'),
+      '{"version":1,"node_id":"n"}')
+  } finally { rmSync(value.root, { recursive: true, force: true }) }
+})
+
+test('PR #24 review: --resume still refuses a foreign listener, identity kept', () => {
+  const value = hostFixture()
+  try {
+    resumableInstalled(value)
+    fakeProc(value, 4242, join(value.root, 'opt/cdnca-node/current/runtime/openresty/nginx/sbin/nginx'),
+      '0::/system.slice/cdnca-edge-agent.service\n')
+    // A third-party nginx holds 80 while this node's own OpenResty holds 443.
+    fakeProc(value, 9999, '/usr/sbin/nginx', '0::/system.slice/nginx.service\n')
+    const stubs = listeningStubs([80, 443], [ssLine(80, 'nginx', 9999), ssLine(443, 'openresty', 4242)])
+    const result = value.run(`${stubs}\nCDNCA_PROC_ROOT="$ROOT/proc"\nRESUME=true\nassert_blank_host`)
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /resume refused/)
+    assert.match(result.stderr, /端口占用 80.*归属：非 CDNCA.*nginx\(pid=9999\)|port in use 80.*owner: not CDNCA.*nginx\(pid=9999\)/)
+    assert.ok(existsSync(join(value.root, 'etc/cdnca-edge-agent/identity/identity.json')))
+  } finally { rmSync(value.root, { recursive: true, force: true }) }
+})
+
+test('PR #24 review: --resume refuses a listener whose owner cannot be confirmed', () => {
+  const value = hostFixture()
+  try {
+    resumableInstalled(value)
+    const stubs = listeningStubs([80], ['LISTEN 0 511 0.0.0.0:80 0.0.0.0:*'])
+    const result = value.run(`${stubs}\nCDNCA_PROC_ROOT="$ROOT/proc"\nRESUME=true\nassert_blank_host`)
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /resume refused/)
+    assert.match(result.stderr, /归属：未能确认|owner: unconfirmed/)
+    assert.ok(existsSync(join(value.root, 'etc/cdnca-edge-agent/identity/identity.json')))
   } finally { rmSync(value.root, { recursive: true, force: true }) }
 })
