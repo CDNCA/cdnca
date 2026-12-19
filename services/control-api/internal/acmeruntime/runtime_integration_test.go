@@ -372,6 +372,79 @@ func TestACMERuntimePostgreSQL17(t *testing.T) {
 		}
 	})
 
+	// #9: a later attempt that only fails cleanup must not overwrite the
+	// original publish failure, and an expired lease must not rewrite the
+	// outbox or the order at all.
+	run("cleanup failure keeps original reason and expired lease cannot settle", func(t *testing.T) {
+		fixture := seedRuntimeOrder(t, pool, "dns-01", providerVerified, payloadValid)
+		dispatcher, _ := newRuntimeDispatcher(t, pool, &scriptedIssuer{}, 3, 20*time.Millisecond)
+		publish := string(acmeworker.CodeChallengePublishFailed)
+		cleanup := string(acmeworker.CodeChallengeCleanupFailed)
+		detail := "dns01|credentials|example.test|_acme-challenge.example.test"
+
+		first, found, err := dispatcher.claim(t.Context())
+		if err != nil || !found || first.OutboxID != fixture.outboxID || first.Attempt != 1 {
+			t.Fatalf("first claim=%+v found=%t error=%v", first, found, err)
+		}
+		if err := dispatcher.settleFailure(t.Context(), first, publish, detail, 0, false); err != nil {
+			t.Fatal(err)
+		}
+		assertOutbox(t, pool, fixture.outboxID, "failed", 1, publish)
+		time.Sleep(150 * time.Millisecond)
+		second, found, err := dispatcher.claim(t.Context())
+		if err != nil || !found || second.OutboxID != fixture.outboxID || second.Attempt != 2 ||
+			second.PreviousErrorCode != publish || second.PreviousErrorReason != detail {
+			t.Fatalf("second claim=%+v found=%t error=%v", second, found, err)
+		}
+		// This attempt only fails cleanup: the order keeps the original
+		// publish code and classified reason.
+		if err := dispatcher.settleFailure(t.Context(), second, cleanup, detail, 0, true); err != nil {
+			t.Fatal(err)
+		}
+		assertOutbox(t, pool, fixture.outboxID, "failed", 2, publish)
+		assertRuntimeOrder(t, pool, fixture.orderID, "failed", 2)
+		var failureCode, failureReason *string
+		if err := pool.QueryRow(t.Context(), `SELECT failure_code,failure_reason
+			FROM certificate_orders WHERE id=$1`, fixture.orderID).Scan(&failureCode, &failureReason); err != nil {
+			t.Fatal(err)
+		}
+		if failureCode == nil || *failureCode != publish || failureReason == nil || *failureReason != detail {
+			t.Fatalf("order failure=%v %v", failureCode, failureReason)
+		}
+
+		// Expired lease: settling must change nothing, and the takeover
+		// attempt (a stock cleanup-only order) keeps its own code/reason.
+		stock := seedRuntimeOrder(t, pool, "dns-01", providerVerified, payloadValid)
+		dispatcher.config.LeaseDuration = 80 * time.Millisecond
+		lease, found, err := dispatcher.claim(t.Context())
+		if err != nil || !found || lease.OutboxID != stock.outboxID || lease.Attempt != 1 {
+			t.Fatalf("stock claim=%+v found=%t error=%v", lease, found, err)
+		}
+		time.Sleep(120 * time.Millisecond)
+		if err := dispatcher.settleFailure(t.Context(), lease, cleanup, detail, 0, true); !errors.Is(err, ErrLeaseLost) {
+			t.Fatalf("expired lease settle error=%v", err)
+		}
+		assertOutbox(t, pool, stock.outboxID, "processing", 1, "")
+		assertRuntimeOrder(t, pool, stock.orderID, "pending", 1)
+		dispatcher.config.LeaseDuration = time.Second
+		takeover, found, err := dispatcher.claim(t.Context())
+		if err != nil || !found || takeover.OutboxID != stock.outboxID || takeover.Attempt != 2 {
+			t.Fatalf("takeover claim=%+v found=%t error=%v", takeover, found, err)
+		}
+		if err := dispatcher.settleFailure(t.Context(), takeover, cleanup, detail, 0, true); err != nil {
+			t.Fatal(err)
+		}
+		assertOutbox(t, pool, stock.outboxID, "failed", 2, cleanup)
+		assertRuntimeOrder(t, pool, stock.orderID, "failed", 2)
+		if err := pool.QueryRow(t.Context(), `SELECT failure_code,failure_reason
+			FROM certificate_orders WHERE id=$1`, stock.orderID).Scan(&failureCode, &failureReason); err != nil {
+			t.Fatal(err)
+		}
+		if failureCode == nil || *failureCode != cleanup || failureReason == nil || *failureReason != detail {
+			t.Fatalf("stock order failure=%v %v", failureCode, failureReason)
+		}
+	})
+
 	// DNS API 下没有覆盖订单域名的解析域，首次即把订单置 failed，
 	// 原因写明域名与下一步，不调 CA，不再按退避重试。
 	run("dns zone unavailable fails the order on the first attempt", func(t *testing.T) {

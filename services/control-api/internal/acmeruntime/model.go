@@ -48,6 +48,13 @@ type Lease struct {
 	Attempt   int
 	ExpiresAt time.Time
 	Payload   json.RawMessage
+	// PreviousErrorCode/Reason are the failure the previous attempt settled
+	// with, captured by claim before it clears the outbox columns (the
+	// outbox trigger requires them NULL while processing). settleFailure
+	// uses them so a cleanup-only failure does not overwrite the original
+	// failure the order displays (#9).
+	PreviousErrorCode   string
+	PreviousErrorReason string
 }
 
 type DispatchOutcome string

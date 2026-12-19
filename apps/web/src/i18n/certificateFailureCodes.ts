@@ -58,6 +58,12 @@ const zhCN = {
   txt_quota: 'DNS 记录数已达上限，请检查服务商配额',
   txt_timeout: 'DNS 请求超时，TXT 写入结果待核对，请勿重复添加',
   txt_unavailable: 'DNS 服务暂不可用，请核对 TXT 记录是否已写入',
+  txt_cleanup_credentials: 'DNS 服务商拒绝了清理请求，请核对账号凭据和解析区删除权限',
+  txt_cleanup_zone: '无法确认解析区，请核对托管账号和授权范围',
+  txt_cleanup_limited: 'DNS 服务商限制了请求频率，请稍后再试',
+  txt_cleanup_quota: 'DNS 服务商拒绝了清理请求，请检查服务商配额',
+  txt_cleanup_timeout: 'DNS 请求超时，TXT 清理结果待核对，请核对 TXT 记录是否已删除',
+  txt_cleanup_unavailable: 'DNS 服务暂不可用，请核对 TXT 记录是否已删除',
   txtRecord: '解析区 {{zone}} · TXT 记录 {{record}}',
   unknown: '证书申请失败',
   retrying: '重试中：{{reason}}',
@@ -121,6 +127,12 @@ const enUS: Messages = {
   txt_quota: 'The DNS record limit was reached. Check the provider quota.',
   txt_timeout: 'The DNS request timed out. Check the TXT record before adding it again.',
   txt_unavailable: 'DNS service is unavailable. Check whether the TXT record was created.',
+  txt_cleanup_credentials: 'The DNS provider rejected the cleanup request. Check the credentials and zone delete permissions.',
+  txt_cleanup_zone: 'The zone could not be verified. Check the hosting account and its access to this zone.',
+  txt_cleanup_limited: 'The DNS provider rate limited the request. Try again later.',
+  txt_cleanup_quota: 'The DNS provider rejected the cleanup request. Check the provider quota.',
+  txt_cleanup_timeout: 'The DNS request timed out. Check whether the TXT record was deleted.',
+  txt_cleanup_unavailable: 'DNS service is unavailable. Check whether the TXT record was deleted.',
   txtRecord: 'Zone {{zone}} · TXT record {{record}}',
   unknown: 'Certificate request failed',
   retrying: 'Retrying: {{reason}}',
@@ -160,18 +172,28 @@ export function certificateOrderFailureText(
   if (!code) return {}
   let category = certificateFailureMessage(code, t)
   let reason = (retry ? order.retry_error_reason : order.failure_reason) || undefined
-  if (code === 'acme_challenge_publish_failed' || (code === 'acme_timeout' && reason?.startsWith('dns01|'))) {
+  // Cleanup failures carry the same classified dns01 detail as publish
+  // failures (stock orders may have only the cleanup error left, #9): parse
+  // it the same way, with the same zone/record ownership checks, and never
+  // show the structured detail itself.
+  if (code === 'acme_challenge_publish_failed' || code === 'acme_challenge_cleanup_failed'
+    || (code === 'acme_timeout' && reason?.startsWith('dns01|'))) {
     const detail = reason
     reason = undefined
-    if (order.challenge_type === 'http-01' && detail === 'http01|unconfirmed') {
+    if (code === 'acme_challenge_publish_failed' && order.challenge_type === 'http-01' && detail === 'http01|unconfirmed') {
       category = t('deliveryUnconfirmed')
     } else if (order.challenge_type === 'dns-01' && detail) {
       const match = /^dns01\|(credentials|zone|limited|quota|timeout|unavailable)\|([a-z0-9.-]+)\|_acme-challenge\.([a-z0-9.-]+)$/.exec(detail)
       if (match && (code !== 'acme_timeout' || match[1] === 'timeout')) {
         const [, kind, zone, name] = match
         if ((name === zone || name.endsWith(`.${zone}`)) && order.domains.some((domain) => domain === name || domain === `*.${name}`)) {
-          category = t(`txt_${kind}` as keyof Messages)
-          reason = t('txtRecord', { zone, record: `_acme-challenge.${name}` })
+          const record = t('txtRecord', { zone, record: `_acme-challenge.${name}` })
+          if (code === 'acme_challenge_cleanup_failed') {
+            reason = `${t(`txt_cleanup_${kind}` as keyof Messages)}（${record}）`
+          } else {
+            category = t(`txt_${kind}` as keyof Messages)
+            reason = record
+          }
         }
       }
     }
