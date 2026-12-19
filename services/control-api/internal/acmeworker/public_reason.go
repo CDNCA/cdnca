@@ -28,7 +28,7 @@ func PublicReason(err error) string {
 	var workerErr *Error
 	if errors.As(err, &workerErr) {
 		err = workerErr.cause
-		if workerErr.Code == CodeChallengePublishFailed || workerErr.Code == CodeTimeout {
+		if workerErr.Code == CodeChallengePublishFailed || workerErr.Code == CodeChallengeCleanupFailed || workerErr.Code == CodeTimeout {
 			var detail interface {
 				ChallengeFailureDetail() (string, string, string)
 			}

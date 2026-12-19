@@ -176,15 +176,21 @@ func sameCanonicalDNSNameSet(left, right []string) bool {
 	return slices.Equal(left, right)
 }
 
+// claim captures the previous attempt's last_error_code/reason into the
+// lease before clearing them (the outbox trigger requires them NULL while
+// processing): settleFailure needs the original failure when this attempt
+// only fails cleanup (#9). Returning them from the claim update costs no
+// extra query.
 func (d *Dispatcher) claim(ctx context.Context) (Lease, bool, error) {
 	var lease Lease
+	var previousCode, previousReason *string
 	token, err := uuid.NewRandom()
 	if err != nil {
 		return Lease{}, false, err
 	}
 	leaseMilliseconds := d.config.LeaseDuration.Milliseconds()
 	err = d.pool.QueryRow(ctx, `WITH candidate AS (
-		SELECT id FROM dns_acme_outbox
+		SELECT id,last_error_code,last_error_reason FROM dns_acme_outbox
 		WHERE attempts < $1 AND (
 			(status IN ('pending','failed') AND next_attempt_at <= statement_timestamp())
 			OR (status='processing' AND lease_expires_at <= statement_timestamp())
@@ -200,15 +206,23 @@ func (d *Dispatcher) claim(ctx context.Context) (Lease, bool, error) {
 		last_error_code=NULL,last_error_reason=NULL,updated_at=statement_timestamp()
 	FROM candidate WHERE outbox.id=candidate.id
 	RETURNING outbox.id,outbox.scope_id,outbox.aggregate_id,outbox.lease_token,
-		outbox.attempts,outbox.lease_expires_at,outbox.payload`,
+		outbox.attempts,outbox.lease_expires_at,outbox.payload,
+		candidate.last_error_code,candidate.last_error_reason`,
 		d.config.MaxAttempts, token, leaseMilliseconds).Scan(
 		&lease.OutboxID, &lease.ScopeID, &lease.OrderID, &lease.Token,
-		&lease.Attempt, &lease.ExpiresAt, &lease.Payload)
+		&lease.Attempt, &lease.ExpiresAt, &lease.Payload,
+		&previousCode, &previousReason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Lease{}, false, nil
 	}
 	if err != nil {
 		return Lease{}, false, err
+	}
+	if previousCode != nil {
+		lease.PreviousErrorCode = *previousCode
+	}
+	if previousReason != nil {
+		lease.PreviousErrorReason = *previousReason
 	}
 	return lease, true, nil
 }
@@ -574,18 +588,40 @@ func (d *Dispatcher) settleFailure(ctx context.Context, lease Lease, code, reaso
 		delay = d.config.RetryMaximum
 	}
 	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		command, err := tx.Exec(ctx, `UPDATE dns_acme_outbox SET
-			status='failed',last_error_code=$4,last_error_reason=NULLIF($6,''),
+		// A cleanup failure on a later attempt must not overwrite the
+		// original failure the order displays (#9): the conditional update
+		// keeps the previous attempt's non-cleanup code/reason (captured by
+		// claim into the lease) in that case and returns the final pair, so
+		// no extra SELECT ... FOR UPDATE is needed on any path. A cleanup
+		// failure with no earlier original (stock orders) keeps its own
+		// code, and the previous reason when this attempt produced none.
+		// The lease token, attempt count and unexpired lease are still
+		// checked in the same update, so an expired lease cannot rewrite
+		// the outbox or the order.
+		cleanup := string(acmeworker.CodeChallengeCleanupFailed)
+		if err := tx.QueryRow(ctx, `UPDATE dns_acme_outbox SET
+			status='failed',
+			last_error_code=CASE
+				WHEN $4=$7 AND $8 NOT IN ('',$7)
+				THEN $8 ELSE $4 END,
+			last_error_reason=CASE
+				WHEN $4=$7 AND $8 NOT IN ('',$7) AND $9<>''
+				THEN $9
+				WHEN $4=$7 AND $6=''
+				THEN NULLIF($9,'')
+				ELSE NULLIF($6,'') END,
 			next_attempt_at=statement_timestamp()+($5 * interval '1 millisecond'),
 			updated_at=statement_timestamp()
 			WHERE id=$1 AND status='processing' AND lease_token=$2 AND attempts=$3
-			 AND lease_expires_at > statement_timestamp()`,
-			lease.OutboxID, lease.Token, lease.Attempt, code, delay.Milliseconds(), reason)
-		if err != nil {
+			 AND lease_expires_at > statement_timestamp()
+			RETURNING last_error_code,COALESCE(last_error_reason,'')`,
+			lease.OutboxID, lease.Token, lease.Attempt, code, delay.Milliseconds(), reason, cleanup,
+			lease.PreviousErrorCode, lease.PreviousErrorReason).
+			Scan(&code, &reason); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrLeaseLost
+			}
 			return err
-		}
-		if command.RowsAffected() != 1 {
-			return ErrLeaseLost
 		}
 		// A terminal failure fails the order now (FX05③); claim skips outbox
 		// rows whose order already failed, so it is not retried.

@@ -1432,7 +1432,7 @@ func assertCleanupRetryOperation(
 	defer operations.mu.Unlock()
 	item := operations.items[operationKey(request.ScopeID, request.OperationID)]
 	if item == nil || item.lease.State.Status != OperationRetryWait ||
-		item.lease.State.FailureCode != CodeChallengeCleanupFailed ||
+		item.lease.State.FailureCode != wantResultCode ||
 		item.lease.Token != uuid.Nil || item.nextReconcile.IsZero() {
 		t.Fatalf("cleanup retry operation = %+v", item)
 	}

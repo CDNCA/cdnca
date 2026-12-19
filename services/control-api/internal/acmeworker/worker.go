@@ -215,9 +215,15 @@ func (w *Worker) Issue(ctx context.Context, request IssueRequest) (IssueResult, 
 	settleCode := ErrorCodeOf(originalErr)
 	retry := retryableFailure(originalErr)
 	if cleanupErr := w.cleanupOutstanding(context.WithoutCancel(issueCtx), claim.Lease); cleanupErr != nil {
+		// Cleanup failure is secondary: it must not overwrite the original
+		// failure code the order displays (#9). Keep retrying only to
+		// remove the artifact, unless the original failure is
+		// deterministic (credentials/zone/quota): retrying cannot change
+		// it, and the terminal cleanup runner owns any leftover artifact.
 		issueErr = errors.Join(originalErr, cleanupErr)
-		settleCode = CodeChallengeCleanupFailed
-		retry = true
+		if !deterministicChallengeFailure(originalErr) {
+			retry = true
+		}
 	}
 	settleCtx, settleCancel := context.WithTimeout(context.WithoutCancel(issueCtx), w.config.CleanupTimeout)
 	defer settleCancel()
@@ -1363,7 +1369,33 @@ func phaseFailure(code ErrorCode, cause error) error {
 	return failure(code, cause)
 }
 
+// deterministicChallengeFailure reports DNS-01 publish failures a retry
+// cannot change until the user fixes the DNS account: credentials or
+// permission rejected, zone not hosted, record quota exceeded (#9).
+func deterministicChallengeFailure(err error) bool {
+	// Error has no Unwrap; the classified cause sits in its cause field.
+	var workerErr *Error
+	if errors.As(err, &workerErr) {
+		err = workerErr.cause
+	}
+	var detail interface {
+		ChallengeFailureDetail() (string, string, string)
+	}
+	if !errors.As(err, &detail) {
+		return false
+	}
+	kind, _, _ := detail.ChallengeFailureDetail()
+	switch kind {
+	case "credentials", "zone", "quota":
+		return true
+	}
+	return false
+}
+
 func retryableFailure(err error) bool {
+	if deterministicChallengeFailure(err) {
+		return false
+	}
 	var workerError *Error
 	if errors.As(err, &workerError) {
 		if workerError.Temporary {
