@@ -330,8 +330,13 @@ test('management nginx sandboxes only /site/t/ page bundles and keeps the built-
   const website = config.match(/location @website \{([\s\S]*?)\n {8}\}/)?.[1]
   assert.ok(website.includes('if (-f ${DATA_DIR}/site-themes/current.html) { rewrite ^ /site/t/current.html last; }'))
   assert.ok(website.includes('try_files /site/index.html /index.html;'))
-  // Only these two lines reach the bundle directory.
-  assert.equal(config.split('\n').filter((line) => !line.trim().startsWith('#') && line.includes('site-themes')).length, 2)
+  // The root without a site bundle redirects to the console instead of
+  // serving the SPA shell at / (React Router basename /dashboard: blank).
+  assert.ok(config.includes('location = / {'))
+  assert.ok(config.includes('try_files /site/index.html @console_entry;'))
+  assert.ok(config.includes('rewrite ^ /dashboard/ redirect;'))
+  // Only these three lines reach the bundle directory.
+  assert.equal(config.split('\n').filter((line) => !line.trim().startsWith('#') && line.includes('site-themes')).length, 3)
   assert.deepEqual(config.match(/location [^{]*\/site\/[^{]*\{/g), ['location ^~ /site/t/ {', 'location ~ ^/site/t/(?:.*/)?\\. {', 'location = /site/t/.error {'])
 })
 

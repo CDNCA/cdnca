@@ -77,6 +77,8 @@ record 'proxy temp data uses Helm writable cache volume' contains "$NGINX_CONFIG
   'proxy_temp_path /var/cache/nginx/proxy_temp;'
 record 'static document root is explicit' contains "$NGINX_CONFIG" 'root /usr/share/nginx/html;'
 record 'SPA fallback is enabled' contains "$NGINX_CONFIG" 'try_files $uri $uri/ /index.html;'
+record 'root redirects to the console' contains "$NGINX_CONFIG" \
+  'rewrite ^ /dashboard/ redirect;'
 record 'missing assets do not fall back to the SPA' contains "$NGINX_CONFIG" 'try_files $uri =404;'
 record 'index and non-hashed routes are no-store' contains "$NGINX_CONFIG" 'default "no-store";'
 record 'hashed assets receive immutable caching' contains "$NGINX_CONFIG" \

@@ -5387,6 +5387,17 @@ http {
                 return 200 "error\\n";
             }
         }
+        # The root is the website entry when a site bundle exists; without
+        # one it must redirect to the console: the SPA is mounted under
+        # /dashboard (React Router basename), so index.html at / is blank.
+        location = / {
+            if (-f ${DATA_DIR}/site-themes/current.html) { rewrite ^ /site/t/current.html last; }
+            try_files /site/index.html @console_entry;
+        }
+        location @console_entry {
+            absolute_redirect off;
+            rewrite ^ /dashboard/ redirect;
+        }
         # The website answers every path outside the console.
         location / {
             try_files \$uri @website;
