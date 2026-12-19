@@ -735,6 +735,20 @@
 }
 
 /* CERT-04 统一添加证书弹窗：单个/批量申请 + 证书类型卡片 */
+/* 校验错误与上方控件、下一表单项拉开间距，避免红字紧贴选择框（实机截图）。
+   实测（scripts/certificate-form-error-spacing-layout.mjs 真实 Chrome 渲染）：
+   identity-modal 把选择框 min-height 撑到 36px、控件容器只有 32px，选择框
+   向下溢出 4px，所以 margin-top 要 10px 才有 6px 的实际间距；antd 又用
+   margin-offset 把表单项 margin-bottom 抵消掉（错误提示占进项间距里），
+   给 .ant-form-item-with-help 加 margin-bottom 不产生实际间距，下方间距
+   只能加在提示自身的 margin-bottom 上（实测 12px 即实际 12px，与无错误时
+   选择框到下一项标签的实际间距一致）。 */
+.certificate-add-modal .ant-form-item-explain {
+  margin-top: 10px;
+  margin-bottom: 12px;
+  line-height: 1.5;
+}
+
 .certificate-add-modal .certificate-add-tabs {
   margin: 0 0 16px;
   padding-top: 0;
