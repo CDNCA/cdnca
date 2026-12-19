@@ -12,6 +12,9 @@ const library = new URL('../scripts/lib/install-preflight.sh', import.meta.url).
 const repository = new URL('..', import.meta.url).pathname
 
 const osRelease = {
+  ubuntu2604: 'ID=ubuntu\nVERSION_ID="26.04"\nPRETTY_NAME="Ubuntu 26.04.1 LTS"\n',
+  ubuntu2510: 'ID=ubuntu\nVERSION_ID="25.10"\nPRETTY_NAME="Ubuntu 25.10"\n',
+  ubuntu2504: 'ID=ubuntu\nVERSION_ID="25.04"\nPRETTY_NAME="Ubuntu 25.04"\n',
   ubuntu2404: 'ID=ubuntu\nVERSION_ID="24.04"\nPRETTY_NAME="Ubuntu 24.04.3 LTS"\n',
   ubuntu2204: 'ID=ubuntu\nVERSION_ID="22.04"\nPRETTY_NAME="Ubuntu 22.04.5 LTS"\n',
   ubuntu1604: 'ID=ubuntu\nVERSION_ID="16.04"\nPRETTY_NAME="Ubuntu 16.04.7 LTS"\n',
@@ -272,10 +275,40 @@ test('a fully supported Ubuntu 24.04 control host passes every local check', () 
   assert.match(result.stderr, /全部通过/)
 })
 
+test('Ubuntu 26.04 is compatible for nodes only, 25.x stays unsupported', () => {
+  const tier = (role, version) => run(host(), `preflight_os_tier ${role} ubuntu ${version}`).stdout.trim()
+  assert.equal(tier('node', '26.04'), 'compatible')
+  assert.match(tier('control', '26.04'), /^unsupported:/)
+  for (const version of ['25.04', '25.10']) {
+    assert.match(tier('node', version), /^unsupported:/, `node ${version}`)
+    assert.match(tier('control', version), /^unsupported:/, `control ${version}`)
+  }
+  // Same verdicts through a simulated host's /etc/os-release, as the
+  // installers see them: node 26.04 warns (compatible), control 26.04 and
+  // every 25.x host fail before any mutation.
+  const node2604 = run(host({ os: 'ubuntu2604', systemd: '259' }), report('preflight_check_os node; preflight_check_systemd'))
+  assert.equal(statusOf(node2604, '操作系统'), '警告', node2604.stderr)
+  assert.equal(statusOf(node2604, 'systemd'), '通过', node2604.stderr)
+  const oldSystemd = run(host({ os: 'ubuntu2604', systemd: '258' }), report('preflight_check_os node; preflight_check_systemd'))
+  assert.equal(statusOf(oldSystemd, 'systemd'), '警告', oldSystemd.stderr)
+  assert.match(oldSystemd.stderr, /低于 259/)
+  const control2604 = run(host({ os: 'ubuntu2604', systemd: '259' }), report('preflight_check_os control'))
+  assert.equal(statusOf(control2604, '操作系统'), '不通过', control2604.stderr)
+  assert.match(control2604.stderr, /主控暂不支持 Ubuntu 26\.04/)
+  assert.doesNotMatch(control2604.stderr, /26\.04\/22\.04/)
+  for (const os of ['ubuntu2504', 'ubuntu2510']) {
+    for (const role of ['node', 'control']) {
+      const result = run(host({ os }), report(`preflight_check_os ${role}`))
+      assert.equal(statusOf(result, '操作系统'), '不通过', `${os} ${role}: ${result.stderr}`)
+    }
+  }
+})
+
 test('signed control helpers accept exactly the hosts the preflight admits for control', () => {
   const admitted = [['ubuntu', '24.04'], ['ubuntu', '22.04'], ['ubuntu', '20.04'], ['debian', '10'], ['debian', '11'], ['debian', '12'], ['debian', '13'],
     ...['rocky', 'almalinux', 'rhel'].flatMap((id) => [[id, '8'], [id, '9'], [id, '10']])]
-  for (const [id, version] of [...admitted, ['ubuntu', '18.04'], ['ubuntu', '16.04'], ['debian', '9'], ['centos', '7']]) {
+  for (const [id, version] of [...admitted, ['ubuntu', '26.04'], ['ubuntu', '25.04'], ['ubuntu', '25.10'],
+    ['ubuntu', '18.04'], ['ubuntu', '16.04'], ['debian', '9'], ['centos', '7']]) {
     const tier = run(host(), `preflight_os_tier control ${id} ${version}`).stdout.trim()
     const expected = admitted.some(([i, v]) => i === id && v === version)
     assert.equal(tier === 'official' || tier === 'compatible', expected, `${id} ${version}: ${tier}`)
