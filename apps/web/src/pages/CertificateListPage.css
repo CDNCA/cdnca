@@ -735,6 +735,16 @@
 }
 
 /* CERT-04 统一添加证书弹窗：单个/批量申请 + 证书类型卡片 */
+/* 校验错误与上方控件、下一表单项拉开间距，避免红字紧贴选择框（实机截图） */
+.certificate-add-modal .ant-form-item-explain {
+  margin-top: 6px;
+  line-height: 1.5;
+}
+
+.certificate-add-modal .ant-form-item-with-help {
+  margin-bottom: 20px;
+}
+
 .certificate-add-modal .certificate-add-tabs {
   margin: 0 0 16px;
   padding-top: 0;
