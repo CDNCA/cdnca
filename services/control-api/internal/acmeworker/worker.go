@@ -212,9 +212,7 @@ func (w *Worker) Issue(ctx context.Context, request IssueRequest) (IssueResult, 
 		return result, nil
 	}
 	originalErr := issueErr
-	cleanupErr := w.cleanupOutstanding(context.WithoutCancel(issueCtx), claim.Lease)
-	// A second cleanup claim can report only a lease conflict. Prefer the
-	// provider failure from the attempt that actually tried the deletion.
+	var cleanupErr error
 	if joined, ok := issueErr.(interface{ Unwrap() []error }); ok {
 		if parts := joined.Unwrap(); len(parts) == 2 && ErrorCodeOf(parts[1]) == CodeChallengeCleanupFailed {
 			originalErr, cleanupErr = parts[0], parts[1]
@@ -222,16 +220,18 @@ func (w *Worker) Issue(ctx context.Context, request IssueRequest) (IssueResult, 
 	}
 	settleCode := ErrorCodeOf(originalErr)
 	retry := retryableFailure(originalErr)
-	if cleanupErr != nil {
-		// Cleanup failure is secondary: it must not overwrite the original
-		// failure code the order displays (#9). Keep retrying only to
-		// remove the artifact, unless the original failure is
-		// deterministic (credentials/zone/quota): retrying cannot change
-		// it, and the terminal cleanup runner owns any leftover artifact.
-		issueErr = errors.Join(originalErr, cleanupErr)
-		if !deterministicChallengeFailure(originalErr) {
-			retry = true
+	// An attempted cleanup already has a result. Reclaiming it can mask
+	// the provider failure or repeat an unsuccessful recovery lookup.
+	if cleanupErr == nil && settleCode != CodeChallengeCleanupFailed {
+		cleanupErr = w.cleanupOutstanding(context.WithoutCancel(issueCtx), claim.Lease)
+		if cleanupErr != nil {
+			issueErr = errors.Join(originalErr, cleanupErr)
 		}
+	}
+	// A deterministic failure leaves any artifact to the terminal cleanup
+	// runner. Otherwise retry cleanup without replacing the original code.
+	if cleanupErr != nil && !deterministicChallengeFailure(originalErr) {
+		retry = true
 	}
 	settleCtx, settleCancel := context.WithTimeout(context.WithoutCancel(issueCtx), w.config.CleanupTimeout)
 	defer settleCancel()

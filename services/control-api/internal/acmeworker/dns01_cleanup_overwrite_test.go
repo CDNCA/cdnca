@@ -91,6 +91,22 @@ func TestPermanentDNSCleanupIsNotRepeatedDuringSettlement(t *testing.T) {
 	}
 }
 
+func TestRejectedDNSRecoveryRunsOnceWhenPublishReturnedNoHandle(t *testing.T) {
+	protocol := newProtocolServer(t, testNow, protocolOptions{})
+	records := &recoverableChallengeRecords{
+		challengeRecords: &challengeRecords{
+			presentError:  &fakePublishDetail{kind: "credentials"},
+			presentHandle: &RemoteTXTHandle{},
+		},
+		recoverError: &fakePublishDetail{kind: "credentials"},
+	}
+	worker := newTestWorker(t, protocol, nil, records, &memoryCertificates{items: make(map[string]IssuedCertificate)}, nil)
+	_, err := worker.Issue(t.Context(), validIssueRequest(ChallengeDNS01, "failure.example.test"))
+	if ErrorCodeOf(err) != CodeChallengePublishFailed || !IsTerminal(err) || len(records.recovered) != 1 || len(records.deleted) != 0 {
+		t.Fatalf("publish error=%v terminal=%t recoveries=%d deletes=%d", err, IsTerminal(err), len(records.recovered), len(records.deleted))
+	}
+}
+
 func TestRetryableFailureDeterministicKinds(t *testing.T) {
 	for _, kind := range []string{"credentials", "zone", "quota"} {
 		err := phaseFailure(CodeChallengePublishFailed, &fakePublishDetail{kind: kind})
