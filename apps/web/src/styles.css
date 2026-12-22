@@ -5119,8 +5119,19 @@ body.i-theme-dark {
   .site-subnav > .site-subnav-arrow {
     z-index: 1;
     display: grid;
-    min-width: 32px;
     background: var(--cdnca-color-bg-container, #fff);
+  }
+
+  .site-list-page > .site-subnav > .site-subnav-arrow {
+    color: var(--cdnca-color-text-secondary);
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .site-list-page > .site-subnav > .site-subnav-arrow:is(:hover, :focus-visible) {
+    color: var(--cdnca-color-primary);
+    background: var(--cdnca-color-primary-bg, #eaf4ff);
   }
 
   .site-toolbar {
