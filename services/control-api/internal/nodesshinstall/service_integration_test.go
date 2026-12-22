@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -265,7 +266,7 @@ func TestSSHInstallAgainstRealSSHD(t *testing.T) {
 	if done.State != StateSucceeded || secretStored(job.ID) {
 		t.Fatalf("root password job = %+v", done)
 	}
-	if strings.Join(done.Progress, "|") != "[cdnca-edge] preflight passed|[cdnca-edge] edge-agent installed and enrolled" {
+	if strings.Join(done.Progress, "|") != "[cdnca-edge] event: installed" {
 		t.Fatalf("progress = %q", done.Progress)
 	}
 	args := container.read(t, "/tmp/install-args")
@@ -322,7 +323,7 @@ func TestSSHInstallAgainstRealSSHD(t *testing.T) {
 	container.exec(t, "touch", "/tmp/install-fail")
 	job = create(Credential{Username: "root", Password: "root-test-password"})
 	if done = run(job, job.HostKeySHA256); done.State != StateFailed || done.FailureCode != FailInstall ||
-		!strings.Contains(strings.Join(done.Progress, "|"), "simulated failure") {
+		strings.Join(done.Progress, "|") != "[cdnca-edge] event: install_failed" {
 		t.Fatalf("failing installer job = %+v", done)
 	}
 	container.exec(t, "rm", "-f", "/tmp/install-fail")
@@ -346,4 +347,89 @@ func TestSSHInstallAgainstRealSSHD(t *testing.T) {
 	if cancelled, err := service.Cancel(ctx, actor, job.ID); err != nil || cancelled.State != StateCancelled || secretStored(job.ID) {
 		t.Fatalf("cancel = %+v %v", cancelled, err)
 	}
+
+	assertFailure := func(done Job, code string, events ...string) {
+		t.Helper()
+		var stored []string
+		if err := pool.QueryRow(ctx, `SELECT progress FROM node_ssh_install_jobs WHERE id=$1`, done.ID).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		for i := range events {
+			events[i] = eventPrefix + events[i]
+		}
+		if done.State != StateFailed || done.Attempts != 1 || done.FailureCode != code || secretStored(done.ID) ||
+			!slices.Equal(stored, events) || !slices.Equal(done.Progress, events) {
+			t.Errorf("failure %s: state=%s, attempts=%d, code=%s, stored=%d, returned=%d; expected only %v",
+				code, done.State, done.Attempts, done.FailureCode, len(stored), len(done.Progress), events)
+		}
+	}
+	for _, test := range []struct {
+		flag   string
+		events []string
+	}{
+		{"script-fail", []string{"script_download_failed"}},
+		{"package-fail", []string{"stage:4", "downloading", "download_failed"}},
+	} {
+		container.exec(t, "touch", "/tmp/"+test.flag)
+		job = create(Credential{Username: "root", Password: "root-test-password"})
+		assertFailure(run(job, job.HostKeySHA256), FailInstall, test.events...)
+		container.exec(t, "rm", "-f", "/tmp/"+test.flag)
+	}
+
+	// A key login succeeds but sudo still requires a password. Use a new
+	// session and drop any cached sudo ticket from the password test.
+	container.exec(t, "cp", "-R", "/root/.ssh", "/home/deploy/.ssh")
+	container.exec(t, "chown", "-R", "deploy:deploy", "/home/deploy/.ssh")
+	container.exec(t, "su", "-", "deploy", "-c", "sudo -K")
+	job = create(Credential{Username: "deploy", PrivateKey: privatePEM})
+	assertFailure(run(job, job.HostKeySHA256), FailInstall, "permission_denied")
+
+	// SSH login succeeds, but the admin revoked sudo access.
+	container.exec(t, "rm", "/etc/sudoers.d/deploy")
+	job = create(Credential{Username: "deploy", Password: "deploy-test-password"})
+	assertFailure(run(job, job.HostKeySHA256), FailInstall, "permission_denied")
+
+	// Exercise the same worker and socket deadline as production, with a
+	// shorter budget. Keep the parent context alive to persist the result.
+	container.exec(t, "touch", "/tmp/install-wait")
+	job = create(Credential{Username: "root", Password: "root-test-password"})
+	if _, err := service.ConfirmHostKey(ctx, actor, job.ID, job.HostKeySHA256); err != nil {
+		t.Fatal(err)
+	}
+	claimedJob, ok, err := service.claim(ctx)
+	if err != nil || !ok || claimedJob.id != job.ID {
+		t.Fatalf("claim: ok=%v, err=%v", ok, err)
+	}
+	service.execute(ctx, claimedJob, 3*time.Second)
+	if done, err = service.Get(ctx, actor, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertFailure(done, FailTimeout, "stage:6")
+
+	// Lose the real SSH connection while the target is registering. Never
+	// run the install a second time when the first outcome is unknown.
+	container.exec(t, "rm", "-f", "/tmp/install-connected")
+	job = create(Credential{Username: "root", Password: "root-test-password"})
+	if _, err := service.ConfirmHostKey(ctx, actor, job.ID, job.HostKeySHA256); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan error, 1)
+	go func() { finished <- service.RunOnce(ctx) }()
+	deadline := time.Now().Add(15 * time.Second)
+	for strings.TrimSpace(container.read(t, "/tmp/install-connected")) != "ready" {
+		if time.Now().After(deadline) {
+			t.Fatal("installer did not reach registration")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := exec.Command("docker", "rm", "-f", container.name).Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+	if done, err = service.Get(ctx, actor, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertFailure(done, FailInstall, "stage:6", "ssh_disconnected")
 }

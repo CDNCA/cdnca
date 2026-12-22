@@ -12,7 +12,7 @@ import {
 } from '../api/nodeSSHInstall'
 import NodeSSHInstall, { RestrictAllowField, SSHInstallJobsTable } from './NodeSSHInstall'
 import type { TerminalLogin, TerminalStatus } from './NodeSSHTerminal'
-import './NodeSSHPanel.locale'
+import { nodeSSHPanelMessages } from './NodeSSHPanel.locale'
 
 // xterm.js only loads when a terminal opens.
 const NodeSSHTerminal = lazy(() => import('./NodeSSHTerminal'))
@@ -79,7 +79,7 @@ function TerminalCard({ getAccessToken, canManage, errorText }: Omit<PanelProps,
   const [endpoint, setEndpoint] = useState<NodeSSHEndpoint | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [session, setSession] = useState<{ key: number; login: TerminalLogin; token: string; socket: string } | null>(null)
+  const [session, setSession] = useState<{ key: number; takeLogin: () => TerminalLogin | null; socket: string } | null>(null)
   const [status, setStatus] = useState<{ value: TerminalStatus; code?: string } | null>(null)
   const nodeID = Form.useWatch('node_id', form)
   const auth = Form.useWatch('auth', form) ?? 'password'
@@ -126,19 +126,24 @@ function TerminalCard({ getAccessToken, canManage, errorText }: Omit<PanelProps,
     setError(null)
     setNotice(null)
     const saved = values.auth === 'saved' && endpoint?.saved
-    const login: TerminalLogin = saved
-      ? { port: endpoint.saved!.port, use_saved: true, remember: false }
-      : { port: values.port, username: values.username.trim(), use_saved: false, remember: values.remember === true,
+    let login: TerminalLogin | null = saved
+      ? { access_token: token, port: endpoint.saved!.port, use_saved: true, remember: false }
+      : { access_token: token, port: values.port, username: values.username.trim(), use_saved: false, remember: values.remember === true,
         ...(values.auth === 'password' ? { password: values.password } : { private_key: values.private_key }) }
     pending.current = !saved && values.remember === true && values.auth !== 'saved'
       ? { nodeID: values.node_id, remember: true, port: values.port, username: values.username.trim(), auth: values.auth }
       : null
-    setSession({ key: Date.now(), login, token, socket: nodeSSHTerminalApi.socketURL(values.node_id) })
+    setStatus({ value: 'connecting' })
+    setSession({ key: Date.now(), socket: nodeSSHTerminalApi.socketURL(values.node_id), takeLogin: () => {
+      const value = login
+      login = null
+      return value
+    } })
     form.setFieldsValue({ password: undefined, private_key: undefined })
   }
 
   const onStatus = (value: TerminalStatus, code?: string, opened?: { remembered: boolean }) => {
-    setStatus({ value, code })
+    setStatus({ value, code: code && !Object.hasOwn(nodeSSHPanelMessages['zh-CN'].codes, code) ? 'unavailable' : code })
     const remembered = pending.current
     if (value !== 'open' || !remembered) return
     pending.current = null
@@ -231,9 +236,9 @@ function TerminalCard({ getAccessToken, canManage, errorText }: Omit<PanelProps,
           {t(`status.${status.value}`)}</Tag> : null}
       </div>
       {status && (status.value === 'error' || status.value === 'closed') && status.code
-        ? <p className="node-ssh-help" role="status">{t(`codes.${status.code}`, { defaultValue: status.code })}</p> : null}
+        ? <p className="node-ssh-help" role="status">{t(`codes.${status.code}`)}</p> : null}
       {session ? <Suspense fallback={<div className="node-ssh-terminal-placeholder">{t('loading')}</div>}>
-        <NodeSSHTerminal key={session.key} socketURL={session.socket} accessToken={session.token} login={session.login}
+        <NodeSSHTerminal key={session.key} socketURL={session.socket} takeLogin={session.takeLogin}
           label={t('terminal.screenLabel')} onStatus={onStatus} />
       </Suspense> : <div className="node-ssh-terminal-placeholder">{t('terminal.placeholder')}</div>}
       <p className="node-ssh-help">{t('terminal.limits')}</p>
