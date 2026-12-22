@@ -2630,9 +2630,9 @@ describe('CertificateListPage', () => {
     let dialog = await findDialog('申请证书')
     await waitFor(() => expect(list).toHaveBeenCalled())
     // 默认 HTTP-01，切到 DNS-01 才出现 DNS 服务商选择
-    const user0 = userEvent.setup()
-    await chooseDNS01(user0, dialog)
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await chooseDNS01(user, dialog)
+    await user.click(within(dialog).getByLabelText('DNS 服务商'))
+    expect(await screen.findByText('Aliyun backup', { selector: '.ant-select-item-option-content' })).toBeInTheDocument()
     expect(within(dialog).queryByText('Cloudflare primary')).not.toBeInTheDocument()
     expect(within(dialog).getByText('选择已配置的 DNS 服务商')).toBeInTheDocument()
     view.unmount()
@@ -3797,7 +3797,8 @@ describe('CertificateListPage E5 visibility', () => {
 // 轮询不让整表闪加载中；受理只弹一次 toast。
 describe('CertificateListPage request status', () => {
   beforeEach(() => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+    // Only the query polling interval and order age use virtual time. UI events keep their own timers.
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
     vi.spyOn(certificatesApi, 'listAssetBindings').mockResolvedValue({ items: [] })
     vi.spyOn(certificatesApi, 'getAsset').mockResolvedValue(issuedDetail)
     vi.spyOn(dnsApi, 'list').mockResolvedValue({ items: [] })
@@ -3871,7 +3872,7 @@ describe('CertificateListPage request status', () => {
     const poll = deferred<{ items: CertificateOrder[] }>()
     const list = vi.spyOn(certificatesApi, 'list').mockResolvedValueOnce({ items: [order] }).mockReturnValueOnce(poll.promise)
     vi.spyOn(certificatesApi, 'listAssets').mockResolvedValue(noAssets)
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const user = userEvent.setup()
     renderWithProviders(<CertificateListPage />, ['/site/cert'])
     await openOrderHistory(user)
     expect(await within(scroll()).findByText('example.com')).toBeInTheDocument()
@@ -3898,7 +3899,7 @@ describe('CertificateListPage request status', () => {
     const order = pendingOrder('2026-07-22T12:00:00Z')
     vi.spyOn(certificatesApi, 'list').mockResolvedValueOnce({ items: [order] }).mockResolvedValue({ items: [issuedOrder(order)] })
     const listAssets = vi.spyOn(certificatesApi, 'listAssets').mockResolvedValue(noAssets)
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const user = userEvent.setup()
     renderWithProviders(<CertificateListPage />, ['/site/cert'])
     await openOrderHistory(user)
     expect(await within(scroll()).findByText('待处理')).toBeInTheDocument()
@@ -3915,7 +3916,7 @@ describe('CertificateListPage request status', () => {
     vi.spyOn(certificatesApi, 'list').mockResolvedValueOnce({ items: [] }).mockResolvedValue({ items: [issuedOrder(receipt)] })
     const listAssets = vi.spyOn(certificatesApi, 'listAssets').mockResolvedValueOnce(noAssets).mockResolvedValue(oneAsset)
     const create = vi.spyOn(certificatesApi, 'create').mockResolvedValue(receipt)
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const user = userEvent.setup()
     renderWithProviders(<CertificateListPage />, ['/site/cert'])
     await openOrderHistory(user)
     await screen.findByText('暂无证书申请')
@@ -3946,7 +3947,7 @@ describe('CertificateListPage request status', () => {
     authenticate()
     vi.spyOn(certificatesApi, 'list').mockResolvedValue({ items: [] })
     vi.spyOn(certificatesApi, 'listAssets').mockResolvedValue(noAssets)
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const user = userEvent.setup()
     renderWithProviders(<CertificateListPage />, ['/site/cert'])
     await user.click(await screen.findByRole('button', { name: '添加证书' }))
     const dialog = await findDialog('添加证书')
