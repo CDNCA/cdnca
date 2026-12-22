@@ -1721,9 +1721,10 @@ body.i-theme-dark {
   margin-left: 16px;
 }
 
-.site-quick-search .ant-select {
-  width: 60px;
-  flex: 0 0 60px;
+.site-quick-search > .ant-select:first-child {
+  width: max-content;
+  max-width: 60%;
+  flex: 0 0 auto;
 }
 
 .site-quick-search .ant-select-selector,
@@ -1755,7 +1756,7 @@ body.i-theme-dark {
 }
 
 .site-quick-field-popup.ant-select-dropdown {
-  width: 143px !important;
+  width: max-content !important;
   min-width: 143px !important;
   padding: 5px 0;
   border-radius: 4px;
