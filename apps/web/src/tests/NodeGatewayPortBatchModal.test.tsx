@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
@@ -14,6 +15,25 @@ const nodes = [
 // FX39: 更换通讯端口 for several nodes at once — one transition per node,
 // each with that node's revision, and a per-node result.
 describe('NodeGatewayPortBatchModal', () => {
+  it('unmounts the closed form and reopens without the previous address', async () => {
+    function BatchDialog() {
+      const [open, setOpen] = useState(true)
+      return <>
+        <button onClick={() => setOpen(true)}>重新打开</button>
+        <NodeGatewayPortBatchModal open={open} accessToken="token" nodes={nodes} onClose={() => setOpen(false)} />
+      </>
+    }
+    const user = userEvent.setup()
+    renderWithProviders(<BatchDialog />)
+    const address = await screen.findByLabelText('旧公开地址')
+    await user.type(address, 'old.example:7443')
+    await user.click(screen.getByRole('button', { name: /取\s*消/ }))
+    await waitFor(() => expect(address).not.toBeInTheDocument())
+    expect(screen.queryByLabelText('旧公开地址')).not.toBeInTheDocument()
+    await user.click(screen.getByText('重新打开'))
+    expect(await screen.findByLabelText('旧公开地址')).toHaveValue('')
+  })
+
   it('creates one transition per selected node and reports each result', async () => {
     const create = vi.spyOn(nodesApi, 'createGatewayPortTransition')
       .mockResolvedValueOnce({} as never)

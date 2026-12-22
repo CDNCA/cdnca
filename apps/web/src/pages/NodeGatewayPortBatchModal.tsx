@@ -99,7 +99,7 @@ export function NodeGatewayPortBatchModal({ open, accessToken, nodes, onClose }:
       onCancel={close}
       onOk={() => (results ? close() : void form.submit())}
       cancelButtonProps={results ? { style: { display: 'none' } } : undefined}
-      destroyOnClose
+      destroyOnHidden
     >
       {results ? (
         <>

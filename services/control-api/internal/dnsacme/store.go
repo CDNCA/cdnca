@@ -904,6 +904,11 @@ func (s *Store) CreateOrder(
 	var denial error
 	var lookup certificateZoneLookup
 	create := func(tx pgx.Tx) error {
+		if request.CheckSiteTask != nil {
+			if err := request.CheckSiteTask(ctx, tx); err != nil {
+				return err
+			}
+		}
 		if lookup.apex != "" {
 			// A competing request may have finished during discovery. Check
 			// the caller before returning its result or reserving a new write.
@@ -961,7 +966,7 @@ func (s *Store) CreateOrder(
 		if err := refuseOrderInFlight(ctx, tx, func(tx pgx.Tx, orderID uuid.UUID, payload map[string]any) error {
 			return s.appendAudit(ctx, tx, actor, request.TargetScopeID, request.RequestID,
 				"certificate.order.transition", "certificate_order", orderID, payload)
-		}, request.TargetScopeID, request.Domains); err != nil {
+		}, request.TargetScopeID, request.Domains, request.CheckSiteTask != nil); err != nil {
 			return err
 		}
 		issuer, err := s.resolveOrderIssuer(ctx, tx, actor, request.TargetScopeID, request.Issuer)

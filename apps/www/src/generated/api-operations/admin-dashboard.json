@@ -11,7 +11,7 @@
    "auth": [
     "bearer"
    ],
-   "description": "Requires a live platform session and platform.admin. The calendar window is constructed in timezone, converted to a left-closed, right-open UTC window, and must remain hour aligned and no longer than 31 local calendar days (745 elapsed hours across a fall-back). Every query parameter is required, single-valued, and strict; unknown parameters and tenant_id are rejected.",
+   "description": "Requires a live platform session and platform.admin. The calendar window is constructed in timezone, converted to a left-closed, right-open UTC window, and must remain hour aligned and no longer than 31 local calendar days (745 elapsed hours across a fall-back). Range and timezone are required. All parameters are single-valued. Unknown parameters and tenant_id are rejected. With view=home, the operating window and meta remain unchanged and analytics_range is always today, even when the analytics dependency is unavailable. Only this view may include home_details. Its metrics use the same business day, and its rankings cover the 30 minutes ending at the server snapshot rounded down to a minute. Omitted dimensions or metrics can be read independently. An empty list is a successful read.",
    "permissions": [
     "platform.admin"
    ],
@@ -22,6 +22,12 @@
      "type": "string: seven_days / thirty_days / previous_month",
      "required": true,
      "description": "Platform calendar range in the requested timezone."
+    },
+    {
+     "name": "view",
+     "in": "query",
+     "type": "string: home",
+     "description": "Omit for full analytics covering range. The platform-only home view reads summary and hourly trend for the entire local calendar day containing meta.generated_at, using the same meta.snapshot_at cutoff and site/node filters. It returns an empty top array and omits top_extended, peak_bandwidth_bps and blocked_ip_count."
     },
     {
      "name": "timezone",
@@ -94,6 +100,10 @@
        "type": "object | UnavailableSection"
       },
       {
+       "name": "profile",
+       "type": "object | UnavailableSection"
+      },
+      {
        "name": "entitlement",
        "type": "object | UnavailableSection",
        "required": true
@@ -119,8 +129,17 @@
        "required": true
       },
       {
+       "name": "analytics_range",
+       "type": "string",
+       "description": "Present exactly when view=home, including degraded responses."
+      },
+      {
+       "name": "home_details",
+       "type": "AdminHomeDetails"
+      },
+      {
        "name": "analytics",
-       "type": "object | UnavailableSection",
+       "type": "object",
        "required": true
       }
      ]

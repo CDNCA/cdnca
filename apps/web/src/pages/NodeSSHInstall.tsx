@@ -6,7 +6,7 @@ import { nodeSSHInstallApi, parseHosts, restrictAllowOf, restrictErrorText, type
 import { userLocales } from '../i18n'
 import { nodeSSHInstallMessages } from './NodeSSHInstall.locale'
 import './NodeSSHInstall.css'
-import { FeedbackWhen, Table } from '@cdnca/ui'
+import { FeedbackWhen, Table, useFeedbackMessage } from '@cdnca/ui'
 
 interface FormValues {
   hosts: string
@@ -199,28 +199,86 @@ export function RestrictAllowField({ id, value, onChange }: { id: string; value:
 }
 
 // Installer output is remote input. Only translate known events, never render the line itself.
-function installerProgress(lines: string[]) {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const stage = /^\[cdnca-edge\] (?:[✓✗!] )?\[([1-8])\/8\] /.exec(lines[i])
-    if (stage) return `details.stages.${stage[1]}`
-    if (/^\[cdnca-edge\] downloading(?: signed native node release)?$/.test(lines[i])) return 'details.downloading'
-  }
+type Failure = [reason: string, next: string, command: keyof typeof nodeSSHInstallMessages['zh-CN']['details']['commands']]
+const failureCodes: Record<string, Failure> = {
+  host_key_mismatch: ['details.hostKeyMismatch', 'details.hostKeyMismatchNext', 'ssh'],
+  ssh_unreachable: ['details.sshUnreachable', 'details.sshUnreachableNext', 'ssh'],
+  ssh_auth_failed: ['details.sshAuthFailed', 'details.sshAuthFailedNext', 'ssh'],
+  install_timeout: ['details.installTimeout', 'details.installTimeoutNext', 'install'],
+  credential_unavailable: ['details.credentialUnavailable', 'details.credentialUnavailableNext', 'credentials'],
+  registration_unavailable: ['details.registrationUnavailable', 'details.registrationUnavailableNext', 'credentials'],
+}
+const failureEvents: Record<string, Failure> = {
+  existing_cdnca: ['details.existingCdnca', 'details.existingCdncaNext', 'preflight'],
+  existing_path: ['details.existingPath', 'details.existingPathNext', 'preflight'],
+  third_party_service: ['details.service', 'details.serviceNext', 'preflight'],
+  unknown_service: ['details.unknownService', 'details.serviceNext', 'preflight'],
+  nginx_service: ['details.nginx', 'details.serviceNext', 'preflight'],
+  port_conflict: ['details.ports', 'details.portsNext', 'preflight'],
+  unsupported_os: ['details.os', 'details.osNext', 'preflight'],
+  permission_denied: ['details.permissionDenied', 'details.permissionDeniedNext', 'sudo'],
+  ssh_disconnected: ['details.disconnected', 'details.disconnectedNext', 'ssh'],
+  script_download_failed: ['details.scriptDownloadFailed', 'details.downloadFailedNext', 'script'],
+  download_failed: ['details.downloadFailed', 'details.downloadFailedNext', 'download'],
+  package_rejected: ['details.packageRejected', 'details.packageRejectedNext', 'verify'],
+  preflight_failed: ['details.preflight', 'details.logs', 'preflight'],
+  install_failed: ['failures.install_failed', 'details.logs', 'install'],
 }
 
-function installerFailure(lines: string[]) {
-  // The final line often only reports the failed step; preflight can fail without an error line.
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]
-    if (line === '[cdnca-edge] error: first install refused: existing service nginx.service') return ['details.nginx', 'details.serviceNext']
-    if (line.startsWith('[cdnca-edge] error: first install refused: existing service ')) return ['details.service', 'details.serviceNext']
-    if (/^\[cdnca-edge\] +\[(?:不通过|FAIL)\] (?:操作系统：|Operating system: ).*(?:未适配的发行版|unsupported distribution)/.test(line)) return ['details.os', 'details.osNext']
-    if (/^\[cdnca-edge\] +\[(?:不通过|FAIL)\] (?:端口占用：|Ports: )/.test(line)) return ['details.ports', 'details.portsNext']
+function installerEvent(line: string) {
+  if (!line.startsWith('[cdnca-edge] ')) return
+  const body = line.slice('[cdnca-edge] '.length).trimStart()
+  const event = /^event: (stage:[1-8]|[a-z_]+)$/.exec(body)?.[1]
+  if (event && (event.startsWith('stage:') || Object.hasOwn(nodeSSHInstallMessages['zh-CN'].details.events, event))) return event
+  // During a rolling update the previous API can still send raw progress.
+  const stage = /^(?:[✓✗!] )?\[([1-8])\/8\] /.exec(body)?.[1]
+  if (stage) return `stage:${stage}`
+  if (/^\[NODE_CONFLICT_CDNCA_(?:UNIT|PATH)\] /.test(body)) return 'existing_cdnca'
+  if (body.startsWith('[NODE_CONFLICT_PORT] ')) return 'port_conflict'
+  if (body.startsWith('[NODE_CONFLICT_UNKNOWN_UNIT] ')) return 'unknown_service'
+  if (body.startsWith('[NODE_CONFLICT_OTHER_UNIT] ')) return 'third_party_service'
+  if (body.startsWith('[NODE_CONFLICT_OTHER_PATH] ')) return 'existing_path'
+  if (body === 'downloading' || body === 'downloading signed native node release') return 'downloading'
+  const pathPrefix = 'error: first install refused: existing path '
+  if (body.startsWith(pathPrefix)) {
+    const path = body.slice(pathPrefix.length).split(/\s/, 1)[0]
+    const roots = ['/etc/cdnca', '/etc/cdnca-edge-agent', '/opt/cdnca', '/opt/cdnca-node',
+      '/usr/lib/cdnca-edge-agent', '/usr/local/bin/cdnca', '/usr/local/share/cdnca', '/usr/sbin/cdnca',
+      '/var/lib/cdnca-edge', '/var/lib/cdnca-edge-agent',
+      '/var/lib/cdnca-edge-agent-backups', '/var/lib/cdnca-edge-agent-helper', '/var/lib/cdnca-edge-agent-packaging',
+      '/var/lib/cdnca-node-monitoring', '/var/lib/site-runtime', '/var/log/cdnca-edge-agent']
+    return roots.some((root) => path === root || path.startsWith(`${root}/`)) ? 'existing_cdnca' : 'existing_path'
   }
-  const preflight = lines.some((line) => /^\[cdnca-edge\] +\[(?:不通过|FAIL)\] /.test(line))
-  return [preflight ? 'details.preflight' : 'failures.install_failed', 'details.logs']
+  if (body === 'error: first install refused: existing service nginx.service') return 'nginx_service'
+  if (body.startsWith('error: first install refused: existing service ')) return body.includes('service cdnca-') ? 'existing_cdnca' : 'third_party_service'
+  if (/^\[(?:不通过|FAIL)\] (?:操作系统：|Operating system: ).*(?:未适配的发行版|unsupported distribution)/.test(body)) return 'unsupported_os'
+  if (/^\[(?:不通过|FAIL)\] (?:端口占用：|Ports: )/.test(body)) return 'port_conflict'
+  if (/^\[(?:不通过|FAIL)\] /.test(body)) return 'preflight_failed'
+  if (body.startsWith('error: unable to download a valid native node release') || body.startsWith('error: cannot download the Ed25519 tool matching this installer')) return 'download_failed'
+  if (body.startsWith('error: native node signature or package validation failed')) return 'package_rejected'
 }
 
-const hasDetails = (job: SSHInstallJob) => job.state === 'failed' && job.failure_code === 'install_failed' && job.progress.length > 0
+function installerDetails(job: SSHInstallJob, withLog = false) {
+  let failure = Object.hasOwn(failureCodes, job.failure_code) ? failureCodes[job.failure_code] : undefined
+  let stage: string | undefined
+  const log: string[] = []
+  let preflight = false
+  let existingNode = false
+  for (let i = job.progress.length - 1; i >= 0; i--) {
+    if (!withLog && (job.state === 'failed' ? failure : stage)) break
+    const event = installerEvent(job.progress[i])
+    if (!event) continue
+    if (event === 'existing_cdnca') existingNode = true
+    if (withLog && log.length < 8 && log[0] !== event) log.unshift(event)
+    if (event.startsWith('stage:')) stage ??= `details.stages.${event.slice(6)}`
+    else if (event === 'downloading') stage ??= 'details.downloading'
+    else if (event === 'preflight_failed') preflight = true
+    else if (event !== 'install_failed' && Object.hasOwn(failureEvents, event)) failure ??= failureEvents[event]
+  }
+  return { stage, log, existingNode, failure: failure ?? failureEvents[preflight ? 'preflight_failed' : 'install_failed'] }
+}
+
+const hasDetails = (job: SSHInstallJob) => job.state === 'failed'
 
 // SSHInstallJobsTable lists install jobs with their host key and progress;
 // extraAction adds a per-row action (batch retry).
@@ -232,11 +290,25 @@ export function SSHInstallJobsTable({ jobs, acting, onAct, extraAction }: {
 }) {
   const { t } = useTranslation('nodeSSHInstall')
   const [selectedID, setSelectedID] = useState<string | null>(null)
+  const [message, messageContext] = useFeedbackMessage()
   const selected = jobs.find((job) => job.id === selectedID && hasDetails(job))
-  const stage = selected && installerProgress(selected.progress)
-  const failure = selected && installerFailure(selected.progress)
+  const details = selected && installerDetails(selected, true)
+  const log = details?.log.map(event => event.startsWith('stage:') ? t(`details.stages.${event.slice(6)}`) : t(`details.events.${event}`)) ?? []
+  const copy = async () => {
+    if (!details) return
+    // Keep host, login, fingerprints, raw output and shell commands out of the clipboard.
+    const lines = [t(`details.commands.${details.failure[2]}`), t(details.failure[0]), t(details.failure[1]), ...log]
+    if (details.stage && !log.includes(t(details.stage))) lines.unshift(t(details.stage))
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'))
+      message.success(t('details.copied'))
+    } catch {
+      message.error(t('details.copyFailed'))
+    }
+  }
   const close = () => setSelectedID(null)
   return <div className="node-ssh-jobs">
+    {messageContext}
     <Table<SSHInstallJob> rowKey="id" size="small" pagination={false} dataSource={jobs} scroll={{ x: 720 }} columns={[
         { title: t('columns.host'), width: 150, render: (_, job) => `${job.host}:${job.port}` },
         { title: t('columns.state'), width: 110, render: (_, job) => notServing(job)
@@ -244,10 +316,9 @@ export function SSHInstallJobsTable({ jobs, acting, onAct, extraAction }: {
           : <Tag color={stateColors[job.state]}>{t(`states.${job.state}`)}</Tag> },
         { title: t('columns.hostKey'), width: 220, render: (_, job) => <code>{job.host_key_sha256 || '-'}</code> },
         { title: t('columns.detail'), render: (_, job) => {
-          if (hasDetails(job)) return t(installerFailure(job.progress)[0])
-          if (job.failure_code && Object.hasOwn(nodeSSHInstallMessages['zh-CN'].failures, job.failure_code)) return t(`failures.${job.failure_code}`)
-          if (job.state === 'failed') return t('failures.install_failed')
-          const progress = installerProgress(job.progress)
+          if (job.failure_code !== 'install_failed' && Object.hasOwn(nodeSSHInstallMessages['zh-CN'].failures, job.failure_code)) return t(`failures.${job.failure_code}`)
+          if (hasDetails(job)) return t(installerDetails(job).failure[0])
+          const progress = installerDetails(job).stage
           return progress ? t(progress) : null
         } },
         { title: t('columns.actions'), width: 190, fixed: 'right', render: (_, job) => <Space wrap>
@@ -260,12 +331,21 @@ export function SSHInstallJobsTable({ jobs, acting, onAct, extraAction }: {
         </Space> },
       ]} />
     <Modal centered open={!!selected} title={t('details.title')} onCancel={close} destroyOnHidden
-      footer={<Button type="primary" onClick={close}>{t('details.close')}</Button>}>
-      {selected && failure ? <dl className="node-ssh-install-details">
+      classNames={{ body: 'node-ssh-install-details-body' }}
+      footer={<Space wrap><Button onClick={copy}>{t('details.copy')}</Button><Button type="primary" onClick={close}>{t('details.close')}</Button></Space>}>
+      {selected && details ? <dl className="node-ssh-install-details">
         <dt>{t('columns.host')}</dt><dd>{selected.host}:{selected.port}</dd>
-        {stage ? <><dt>{t('details.stage')}</dt><dd>{t(stage)}</dd></> : null}
-        <dt>{t('details.reason')}</dt><dd><strong>{t(failure[0])}</strong></dd>
-        <dt>{t('details.next')}</dt><dd>{t(failure[1])}</dd>
+        {details.stage ? <><dt>{t('details.stage')}</dt><dd>{t(details.stage)}</dd></> : null}
+        <dt>{t('details.command')}</dt><dd>{t(`details.commands.${details.failure[2]}`)}</dd>
+        <dt>{t('details.reason')}</dt><dd><strong>{t(details.failure[0])}</strong></dd>
+        <dt>{t('details.next')}</dt><dd>{t(details.failure[1])}</dd>
+        {details.existingNode ? <><dt>{t('details.migration')}</dt><dd>
+          <div>{t('details.check')}</div>
+          <div>{t('details.reinstall')}</div>
+          <div>{t('details.migrationNext')}</div>
+          <details><summary>{t('details.uninstall')}</summary>{t('details.uninstallNote')} <code>sudo /usr/libexec/cdnca-edge-agent/uninstall.sh</code></details>
+        </dd></> : null}
+        {log.length ? <><dt>{t('details.log')}</dt><dd><ul>{log.map((line, index) => <li key={index}>{line}</li>)}</ul></dd></> : null}
       </dl> : null}
     </Modal>
   </div>

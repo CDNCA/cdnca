@@ -8,7 +8,8 @@
 // The host key is fetched first and must be confirmed before credentials are
 // ever sent; the SSH secret is encrypted with the DNS credential keyring
 // (AES-GCM, bound to the job row) and wiped when the job ends; progress keeps
-// only the installer's own log lines, never the command or the secret.
+// only fixed installer diagnostics and allowlisted install states, never
+// remote output, the command or the secret.
 package nodesshinstall
 
 import (
@@ -34,7 +35,6 @@ const (
 	MaxBatch = 100
 	// MaxProgressLines kept per job (the newest).
 	MaxProgressLines = 200
-	maxProgressBytes = 512
 	maxAttempts      = 3
 )
 

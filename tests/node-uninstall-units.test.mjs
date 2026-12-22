@@ -16,6 +16,9 @@ const listOf = (name) => {
   assert.ok(m, `uninstall.sh --purge has no ${name} list`)
   return m[1].split(' ')
 }
+const gate = installer.match(/^conflict_collect\(\) \{[^]*?^\}/m)[0]
+const gateItems = (name) => gate.match(new RegExp(`for ${name} in ([^;]+); do`))[1]
+  .replace(/\\\n|"/g, '').trim().split(/\s+/).map(expand)
 
 test('purge removes every unit the installer writes under /usr/lib/systemd/system', () => {
   const body = installer.slice(installer.indexOf('start_packaging_helper() {'), installer.indexOf('probe_packaging_helper() {'))
@@ -25,9 +28,12 @@ test('purge removes every unit the installer writes under /usr/lib/systemd/syste
   assert.deepEqual([...installed].sort(), [...listOf('helper_units')].sort())
   // The Agent unit itself comes from the packaging transaction and is removed by the default uninstall.
   assert.match(uninstall, /^  \/usr\/lib\/systemd\/system\/cdnca-edge-agent\.service \\$/m)
-  // Units the installer enables leave a wants link; the socket is the only one enabled outside the packaging driver.
+  // The distribution owns the time service. Purging a node must not remove it.
   const enabled = [...installer.matchAll(/systemctl enable --now ([a-z0-9.-]+)/g)].map((m) => m[1])
-  for (const unit of enabled) assert.ok(installed.includes(unit), `enabled unit ${unit} is not a helper unit`)
+  for (const unit of enabled) {
+    if (/^chronyd?\.service$/.test(unit)) assert.ok(!uninstall.includes(unit), `uninstall touches ${unit}`)
+    else assert.ok(installed.includes(unit), `enabled unit ${unit} is not a helper unit`)
+  }
   assert.match(purge, /systemctl disable cdnca-edge-agent-helper\.socket/)
 })
 
@@ -47,9 +53,9 @@ test('purge removes every systemd compatibility drop-in the installer may render
 })
 
 test('every unit the blank-host gate refuses is removed by uninstall or never installed by the node installer', () => {
-  const gate = installer.slice(installer.indexOf('assert_blank_host() {'), installer.indexOf('# Install record (PJ-E06). The file'))
-  const units = gate.match(/for unit in ([^;]+); do/)[1].replace(/\\\n/g, ' ').trim().split(/\s+/).map(expand)
+  const units = gateItems('unit')
   const writtenByInstaller = new Set([`${constants.SERVICE_NAME}.service`, ...listOf('helper_units')])
+  for (const unit of writtenByInstaller) assert.ok(units.includes(unit), `blank-host check misses ${unit}`)
   for (const unit of units) {
     if (!writtenByInstaller.has(unit)) {
       assert.doesNotMatch(installer, new RegExp(`install -m 0644 [^\\n]*${unit.replace(/\./g, '\\.')}`), `${unit} is installed but not purged`)
@@ -61,8 +67,7 @@ test('every unit the blank-host gate refuses is removed by uninstall or never in
 })
 
 test('every blank-host path the installer itself creates is removed by purge', () => {
-  const gate = installer.slice(installer.indexOf('assert_blank_host() {'), installer.indexOf('# Install record (PJ-E06). The file'))
-  const paths = gate.match(/for path in ([^;]+); do/)[1].replace(/\\\n/g, ' ').trim().split(/\s+/).map((p) => expand(p.replace(/"/g, '')))
+  const paths = gateItems('path')
   // Never created by this installer: a foreign or pre-native runtime the gate guards against.
   const foreign = new Set([constants.LEGACY_INSTALL_ROOT, '/var/lib/site-runtime', '/usr/sbin/nginx'])
   const allowed = uninstall.match(/remove_tree\(\) \{[^]*?case "\$\{candidate\}" in\n([^]*?)\) ;;/)[1]

@@ -33,7 +33,7 @@ func checkHTTPSCertificate(ctx context.Context, q certificateBindingQueryer, sit
 	httpsBefore, forceBefore bool, fields SiteFields) error {
 	enablesHTTPS := fields.HTTPSEnabled && !httpsBefore
 	enablesForce := fields.ForceHTTPS != nil && *fields.ForceHTTPS && !forceBefore
-	if !enablesHTTPS && !enablesForce {
+	if !enablesHTTPS && !enablesForce || fields.AutoCertificate && fields.HTTPSEnabled {
 		return nil
 	}
 	bound, err := siteCertificateBound(ctx, q, siteID)

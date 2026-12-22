@@ -8,6 +8,7 @@ import type { TextAreaRef } from 'antd/es/input/TextArea'
 
 import { ApiError, type Principal } from '../api/auth'
 import { DataState } from '../components/DataState'
+import NodeInstallPorts from './NodeInstallPorts'
 import {
   buildEnableGatewayAccessCommand, buildGatewayInstallCommand, gatewaysApi, firstInvalidLine, isIPAddress, parseEntrypoints, parseTrustedProxies,
   type Gateway, type GatewayCreated, type GatewaySettings, type GatewayStatus, type LocalGateway,
@@ -307,6 +308,7 @@ function GatewaySettingsCard() {
   }
   return <Card title={t('settings.title')} extra={<Button type="primary" disabled={!loaded || !changed || save.isPending} onClick={submit}>{t('settings.save')}</Button>}>
     {messageContext}
+    {loaded && <NodeInstallPorts revision={query.data?.etag} />}
     <Modal open={!!pending} title={t('settings.confirmTitle')} okText={t('settings.confirmOk')} cancelText={t('settings.confirmCancel')}
       onCancel={() => setPending(null)} onOk={() => { if (pending && query.data) save.mutate({ settings: pending, etag: draftETag ?? query.data.etag }); setPending(null) }}>
       {t('settings.confirmContent')}

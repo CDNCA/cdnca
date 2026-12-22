@@ -95,7 +95,7 @@ function preloadTab(tab: VisibleTabKey) {
 // 'extensions' (PA-19) is shown only when an enabled ui_page plugin mounts a site tab.
 type TabKey = VisibleTabKey | 'extensions'
 type SaveFeedback = 'idle' | 'validation' | 'conflict' | 'error'
-type SitePermission = 'sites.read' | 'sites.manage' | 'dns.manage' | 'security_policies.read'
+type SitePermission = 'sites.read' | 'sites.manage' | 'certificates.manage' | 'dns.manage' | 'security_policies.read'
 type SiteSessionOwner = readonly [
   Principal['scope_kind'],
   string,
@@ -429,6 +429,8 @@ function SiteEditPageContent({
   const [writeDenied, setWriteDenied] = useState(false)
   const canManage = sitePrincipalCan(principal, 'sites.manage') && !writeDenied
   const canManageDNS = sitePrincipalCan(principal, 'dns.manage')
+  const canAutoCertificate = canManage && principal.scope_kind === 'tenant' && sitePrincipalCan(principal, 'certificates.manage')
+  const [autoCertificate, setAutoCertificate] = useState(true)
   const canReadContentBlocks = sitePrincipalCan(principal, 'security_policies.read')
   const retryStorageKey = `${siteBatchRetryStorageKey(queryOwner[0], queryOwner[1])}:${
     encodeURIComponent(queryOwner[2] ?? 'null')
@@ -560,6 +562,8 @@ function SiteEditPageContent({
 
   const query = useQuery({
     queryKey: detailQueryKey,
+    refetchInterval: ({ state }) => canAutoCertificate && !state.error &&
+      ['queued', 'issuing', 'publishing'].includes(state.data?.auto_certificate?.state ?? '') ? 10_000 : false,
     queryFn: async () => {
       const token = currentSiteSessionAccess(ownerKey, ['sites.read'])
       if (!token) throw staleSiteEditAttempt
@@ -938,6 +942,7 @@ function SiteEditPageContent({
       setOriginError(undefined)
       setStorageRefusal(null)
       queryClient.setQueryData(detailQueryKey, saved)
+      if (attempt.section === 'basic' && attempt.changes.auto_certificate) void refetchDetail()
       if (!clearSaveAttempt(attempt)) return
       // UX-04: a save success is the light 操作成功 toast.
       setFeedback('idle')
@@ -1120,14 +1125,15 @@ function SiteEditPageContent({
   }
 
   // One section per request (basic first); the other is saved after it.
-  const saveChanges = () => {
+  const saveChanges = (retryCertificate = false) => {
     if (
       !currentSiteSessionAccess(ownerKey, ['sites.read', 'sites.manage']) ||
       !detail || !draft || !originDraft || !canManage || uncertainWrite || saveMutation.isPending ||
       batchWriteLocked || httpsWriteState.pending || httpsWriteState.uncertain ||
-      (role === 'user' && detail.lock.locked) || (!basicDirty && !originDirty)
+      (role === 'user' && detail.lock.locked) || (!retryCertificate && !basicDirty && !originDirty) ||
+      (retryCertificate && (!canAutoCertificate || basicDirty || originDirty || !draft.https_enabled))
     ) return
-    if (basicDirty) {
+    if (basicDirty || retryCertificate) {
       const nextErrors = validateBasicConfig(draft, t)
       if (Object.keys(nextErrors).length > 0) {
         // Marked in place; nothing is sent until the value is fixed.
@@ -1139,8 +1145,11 @@ function SiteEditPageContent({
       // so the saved site is not seen as another edit.
       const sent = withDefaultHTTPSPorts(draft)
       if (sent !== draft) setDraft(sent)
+      const requestCertificate = canAutoCertificate && sent.enabled && sent.https_enabled && (retryCertificate ||
+        (autoCertificate && (!detail.basic.https_enabled || sent.domains.some((domain) => !detail.basic.domains.includes(domain)))))
       const changes: SiteBasicConfig = {
         ...sent,
+        ...(requestCertificate ? { auto_certificate: true as const } : {}),
         domains: [...sent.domains],
         http_listen_ports: [...sent.http_listen_ports],
         https_listen_ports: [...sent.https_listen_ports],
@@ -1622,6 +1631,13 @@ function SiteEditPageContent({
             detail={detail}
             role={role}
             canManageDNS={canManageDNS}
+            autoCertificate={canAutoCertificate ? {
+              checked: autoCertificate,
+              onChange: setAutoCertificate,
+              status: query.data?.version === detail.version ? query.data.auto_certificate : detail.auto_certificate,
+              retry: !configDirty && !saveMutation.isPending && !httpsWriteState.pending && !httpsWriteState.uncertain
+                ? () => saveChanges(true) : undefined,
+            } : undefined}
             value={draft}
             originPool={originDraft}
             errors={errors}

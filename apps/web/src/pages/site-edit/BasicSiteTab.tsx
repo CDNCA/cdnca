@@ -4,6 +4,7 @@ import { CircleHelp, Clipboard, Globe2, Pencil, Plus, ShieldCheck, Trash2 } from
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import '../../i18n/siteTransfer'
+import '../../i18n/siteAutoCertificate'
 import { useSearchParams } from 'react-router-dom'
 import { MODAL_WIDTH, ModalFooter } from '@cdnca/ui'
 
@@ -93,6 +94,12 @@ export interface BasicSiteTabProps {
   originError?: string
   readOnly?: boolean
   canManageDNS?: boolean
+  autoCertificate?: {
+    checked: boolean
+    onChange: (checked: boolean) => void
+    status?: SiteDetail['auto_certificate']
+    retry?: () => void
+  }
   originReadOnly?: boolean
   onChange: (value: SiteBasicConfig) => void
   onOriginChange: (value: SiteOriginPool) => void
@@ -123,6 +130,7 @@ export default function BasicSiteTab({
   originError,
   readOnly = false,
   canManageDNS = false,
+  autoCertificate,
   originReadOnly = false,
   onChange,
   onOriginChange,
@@ -150,8 +158,10 @@ export default function BasicSiteTab({
   // 失败码有具体原因时弹窗只写这一句；诊断明细（含管理员菜单路径）只在管理员遇到未知码时附上。
   const cnameReasonKnown = Boolean(value.cname_failure_code) && i18n.exists(`siteCnameRegeneration:failures.${value.cname_failure_code}`)
   const [, setSearchParams] = useSearchParams()
-  // Turning HTTPS off is always allowed; turning it on needs a bound certificate (the service refuses it too).
-  const httpsLocked = detail.https_certificate_bound === false && !value.https_enabled
+  const { t: tCert } = useTranslation('siteAutoCertificate')
+  const certificate = autoCertificate?.status
+  const reason = certificate?.failure_code
+  const httpsLocked = detail.https_certificate_bound === false && !value.https_enabled && !(value.enabled && autoCertificate?.checked)
   const language = i18n.resolvedLanguage ?? i18n.language
   const [newDomain, setNewDomain] = useState('')
   const fieldError = (field: SitePackageQuotaField) => {
@@ -365,6 +375,22 @@ export default function BasicSiteTab({
           </div>
         </div>
         {fieldError('domains')}
+        {autoCertificate && value.enabled && (
+          <div className="site-basic-ipv6-row">
+            <div>
+              <strong>{tCert('enable')}</strong>
+              <p role="status" aria-live="polite">
+                {!value.https_enabled ? tCert('requiresHTTPS') : certificate?.state === 'failed' ? (
+                  <>
+                    {tCert(reason && i18n.exists(`siteAutoCertificate:failure.${reason}`) ? `failure.${reason}` : 'failure.request_failed')}
+                    <Button size="small" type="link" disabled={readOnly || !autoCertificate.retry} onClick={autoCertificate.retry}>{tCert('retry')}</Button>
+                  </>
+                ) : certificate ? tCert(`state.${certificate.state}`) : tCert('whenAdded')}
+              </p>
+            </div>
+            <Switch aria-label={tCert('enable')} checked={autoCertificate.checked} disabled={readOnly} onChange={autoCertificate.onChange} />
+          </div>
+        )}
         <div className="site-basic-ipv6-row">
           <div><strong>{t('edit.basic.fields.cacheShared')}</strong><p>{t('edit.basic.help.cacheShared')}</p></div>
           <Switch aria-label={t('edit.basic.aria.cacheShared')} checked={value.cache_shared_across_domains ?? false} disabled={readOnly} onChange={(checked) => onChange({ ...value, cache_shared_across_domains: checked })} />
@@ -404,7 +430,6 @@ export default function BasicSiteTab({
             <div className="site-basic-access-content">
               <div className="site-basic-access-title">
                 <strong>HTTPS</strong>
-                {/* be-gap-2 WEB-C01/C05: HTTPS is only turned on with a bound certificate (bound in HTTPS settings). */}
                 <Tooltip title={httpsLocked ? t('edit.basic.help.httpsCertificateRequired') : undefined}>
                   <Switch aria-label={t('edit.basic.aria.httpsEnabled')} checked={value.https_enabled} disabled={readOnly || httpsLocked} onChange={(checked) => onChange({ ...value, https_enabled: checked })} />
                 </Tooltip>
@@ -416,7 +441,7 @@ export default function BasicSiteTab({
                   <Input aria-label={t('edit.basic.aria.httpsPorts')} status={errors.https_listen_ports ? 'error' : undefined} disabled={readOnly} value={value.https_listen_ports.join(' ')} placeholder={tHttps('ports.placeholder')} onChange={(event) => onChange({ ...value, https_listen_ports: splitValues(event.target.value) })} />
                 </div>
               ) : (
-                <p className="site-basic-access-hint">{t(detail.https_certificate_bound === false ? 'edit.basic.help.httpsCertificateRequired' : 'edit.basic.help.httpsClosed')}</p>
+                <p className="site-basic-access-hint">{t(httpsLocked ? 'edit.basic.help.httpsCertificateRequired' : 'edit.basic.help.httpsClosed')}</p>
               )}
               <div className="site-basic-access-actions">
                 <Button size="small" onClick={() => goToTab('https')}>{t('edit.basic.actions.httpsSettings')}</Button>

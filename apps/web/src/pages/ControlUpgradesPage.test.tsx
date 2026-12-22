@@ -490,6 +490,36 @@ describe('ControlUpgradesPage', () => {
     expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
   })
 
+  it('checks the install command Gateway against the published ports without fetching them twice', async () => {
+    authenticate(['control.upgrades.read', 'nodes.read', 'nodes.manage'])
+    const trust = { schema: 'cdnca.edge-upgrade-trust/v1', download: { port: 20443 } }
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(trust)))
+    const pin = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
+    Object.assign(window, { __CDNCA_NODE_UPGRADE_TRUST_SHA256__: pin, __CDNCA_CONTROL_CA_SHA256__: '' })
+    const downloads: string[] = []
+    let issue!: (response: Response) => void
+    const credential = new Promise<Response>((resolve) => { issue = resolve })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const { pathname } = new URL(String(input), 'https://test.invalid')
+      if (pathname === '/v1/nodes/registration-credential') return credential
+      if (pathname === '/v1/nodes') return json({ items: [] })
+      if (pathname.endsWith('/maintenance-upgrade-status')) return json({ data: maintenanceStatus() })
+      if (pathname.startsWith('/downloads/')) downloads.push(pathname)
+      if (pathname.endsWith('/upgrade-trust.json')) return json(trust)
+      if (pathname.endsWith('/node-install-defaults')) return new Response(`upgrade_trust_sha256=${pin}\ngateway_enrollment_address=gw.example:29402\ngateway_address=gw.example:20407\ngateway_server_name=gw.example\ngateway_endpoints=backup.example:26443|gw.example|grpc\n`)
+      return json(listResponse())
+    })
+    renderWithProviders(<ControlUpgradesPage />, ['/sys/op'])
+    const ports = await screen.findByRole('region', { name: '安装前检查端口' })
+    await waitFor(() => expect(downloads).toHaveLength(2))
+    expect(ports).toHaveTextContent('正在核对主控端口')
+    issue(json({ key_id: 'ab'.repeat(16), credential: `nrk1.${'ab'.repeat(16)}.${'K'.repeat(43)}`,
+      gateway: { enrollment_address: 'gw.example:29402', address: 'gw.example:20407', server_name: 'other.example' } }))
+    await waitFor(() => expect(ports).toHaveTextContent('无法核对网关和下载端口'))
+    expect(ports).not.toHaveTextContent(/20407|29402|26443|20443|192\.0\.2\.10/)
+    expect(downloads).toHaveLength(2)
+  })
+
   it('hides the node install command from accounts without node management', async () => {
     authenticate(['control.upgrades.read', 'nodes.read'])
     vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {

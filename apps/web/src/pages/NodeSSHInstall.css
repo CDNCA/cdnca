@@ -27,6 +27,7 @@
   .node-ssh-jobs .ant-btn { height: auto; min-height: 32px; white-space: normal; }
 }
 
+.node-ssh-install-details-body { max-height: calc(100dvh - 200px); overflow-y: auto; }
 .node-ssh-install-details {
   display: grid;
   grid-template-columns: fit-content(32%) minmax(0, 1fr);
@@ -37,6 +38,12 @@
 
 .node-ssh-install-details dt { color: var(--cdnca-color-text-secondary); }
 .node-ssh-install-details dd { margin: 0; }
+.node-ssh-install-details dd > div + div,
+.node-ssh-install-details details,
+.node-ssh-install-details details code { margin-top: 6px; }
+.node-ssh-install-details summary { color: var(--cdnca-color-primary); cursor: pointer; }
+.node-ssh-install-details details code { display: block; }
+.node-ssh-install-details ul { margin: 0; padding-inline-start: 1.3em; }
 
 @media (max-width: 480px) {
   .node-ssh-install-details { grid-template-columns: minmax(0, 1fr); gap: 4px; }
