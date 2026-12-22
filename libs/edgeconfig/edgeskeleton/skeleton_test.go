@@ -815,6 +815,20 @@ func TestUpgradeACMEHTTP01PreservesPublishedListeners(t *testing.T) {
 			if string(got) != want || UpgradeACMEHTTP01(got, input.ACMEOverlayRoot) != nil {
 				t.Fatal("upgrade did not converge to the new rendering in one step")
 			}
+			if mode == "probe" || mode == "benchmark" {
+				var probe bytes.Buffer
+				old := input
+				old.ACMEOverlayRoot = ""
+				writeProbeServer(&probe, old)
+				for _, unknown := range []string{
+					strings.Replace(legacy, ":80 default_server;", ":80 default_server backlog=1024;", 1),
+					legacy + probe.String(),
+				} {
+					if unknown == legacy || UpgradeACMEHTTP01([]byte(unknown), input.ACMEOverlayRoot) != nil {
+						t.Error("must not update the map if the probe listener is unknown or duplicated")
+					}
+				}
+			}
 			for _, root := range []string{"", "relative", "/different"} {
 				if UpgradeACMEHTTP01([]byte(legacy), root) != nil {
 					t.Fatalf("unexpected upgrade for root %q", root)
