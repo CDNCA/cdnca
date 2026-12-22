@@ -41,11 +41,17 @@ func (runtime *Runtime) SiteConnections(ctx context.Context) ([]SiteConnection, 
 // controlGet reads a location of the workers' control socket.
 func (runtime *Runtime) controlGet(ctx context.Context, location string) ([]byte, error) {
 	socket := filepath.Join(runtime.config.StateRoot, edgeskeleton.ControlSocket)
-	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var dialer net.Dialer
-			return dialer.DialContext(ctx, "unix", socket)
-		}}}
+	client := &http.Client{
+		Timeout:       2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var dialer net.Dialer
+				return dialer.DialContext(ctx, "unix", socket)
+			},
+		},
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://cdnca"+location, nil)
 	if err != nil {
 		return nil, err
@@ -55,9 +61,16 @@ func (runtime *Runtime) controlGet(ctx context.Context, location string) ([]byte
 		return nil, err
 	}
 	defer response.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
-	if err != nil || response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%d %v", response.StatusCode, err)
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%d control response", response.StatusCode)
+	}
+	const limit = 8 << 20
+	raw, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > limit {
+		return nil, fmt.Errorf("control response exceeds %d bytes", limit)
 	}
 	return raw, nil
 }

@@ -212,11 +212,25 @@ func (w *Worker) Issue(ctx context.Context, request IssueRequest) (IssueResult, 
 		return result, nil
 	}
 	originalErr := issueErr
+	var cleanupErr error
+	if joined, ok := issueErr.(interface{ Unwrap() []error }); ok {
+		if parts := joined.Unwrap(); len(parts) == 2 && ErrorCodeOf(parts[1]) == CodeChallengeCleanupFailed {
+			originalErr, cleanupErr = parts[0], parts[1]
+		}
+	}
 	settleCode := ErrorCodeOf(originalErr)
 	retry := retryableFailure(originalErr)
-	if cleanupErr := w.cleanupOutstanding(context.WithoutCancel(issueCtx), claim.Lease); cleanupErr != nil {
-		issueErr = errors.Join(originalErr, cleanupErr)
-		settleCode = CodeChallengeCleanupFailed
+	// An attempted cleanup already has a result. Reclaiming it can mask
+	// the provider failure or repeat an unsuccessful recovery lookup.
+	if cleanupErr == nil && settleCode != CodeChallengeCleanupFailed {
+		cleanupErr = w.cleanupOutstanding(context.WithoutCancel(issueCtx), claim.Lease)
+		if cleanupErr != nil {
+			issueErr = errors.Join(originalErr, cleanupErr)
+		}
+	}
+	// A deterministic failure leaves any artifact to the terminal cleanup
+	// runner. Otherwise retry cleanup without replacing the original code.
+	if cleanupErr != nil && !deterministicChallengeFailure(originalErr) {
 		retry = true
 	}
 	settleCtx, settleCancel := context.WithTimeout(context.WithoutCancel(issueCtx), w.config.CleanupTimeout)
@@ -235,6 +249,9 @@ func (w *Worker) Issue(ctx context.Context, request IssueRequest) (IssueResult, 
 		if errors.As(originalErr, &workerErr) {
 			terminal := *workerErr
 			terminal.Terminal = true
+			if cleanupErr != nil {
+				return result, errors.Join(&terminal, cleanupErr)
+			}
 			return result, &terminal
 		}
 	}
@@ -756,8 +773,11 @@ func (w *Worker) authorize(
 		cleanupErr := w.cleanupChallenge(context.WithoutCancel(ctx), lease, identity)
 		if cleanupErr != nil {
 			progress.CleanupErrorCode = CodeChallengeCleanupFailed
+			cleanupErr = phaseFailure(CodeChallengeCleanupFailed, cleanupErr)
 			if resultErr == nil {
-				resultErr = phaseFailure(CodeChallengeCleanupFailed, cleanupErr)
+				resultErr = cleanupErr
+			} else {
+				resultErr = errors.Join(resultErr, cleanupErr)
 			}
 		}
 	}
@@ -794,7 +814,7 @@ func (w *Worker) cleanupOutstanding(ctx context.Context, lease OperationLease) e
 		// Keep the first cause so the operator log says why cleanup failed.
 		var inner *Error
 		if errors.As(cleanupErr, &inner) && inner.Code == CodeChallengeCleanupFailed {
-			return failure(CodeChallengeCleanupFailed, inner.cause)
+			return inner
 		}
 		return failure(CodeChallengeCleanupFailed, cleanupErr)
 	}
@@ -1347,8 +1367,19 @@ func (w *Worker) waitAuthoritativeTXT(ctx context.Context, identity ChallengeIde
 }
 
 func phaseFailure(code ErrorCode, cause error) error {
-	if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
-		if code == CodeChallengePublishFailed && errors.Is(cause, context.DeadlineExceeded) && !errors.Is(cause, context.Canceled) {
+	// cleanupChallenge may already have classified the error. A second
+	// wrapper would hide the original provider's safe detail.
+	if classified, ok := cause.(*Error); ok && classified.Code == code {
+		return classified
+	}
+	if errors.Is(cause, context.Canceled) {
+		return contextFailure(cause)
+	}
+	if errors.Is(cause, context.DeadlineExceeded) {
+		if code == CodeChallengeCleanupFailed {
+			return &Error{Code: code, Temporary: true, cause: cause}
+		}
+		if code == CodeChallengePublishFailed {
 			return &Error{Code: CodeTimeout, Temporary: true, cause: cause}
 		}
 		return contextFailure(cause)
@@ -1363,7 +1394,33 @@ func phaseFailure(code ErrorCode, cause error) error {
 	return failure(code, cause)
 }
 
+// deterministicChallengeFailure reports DNS-01 publish failures a retry
+// cannot change until the user fixes the DNS account: credentials or
+// permission rejected, zone not hosted, record quota exceeded (#9).
+func deterministicChallengeFailure(err error) bool {
+	// Error has no Unwrap; the classified cause sits in its cause field.
+	var workerErr *Error
+	if errors.As(err, &workerErr) {
+		err = workerErr.cause
+	}
+	var detail interface {
+		ChallengeFailureDetail() (string, string, string)
+	}
+	if !errors.As(err, &detail) {
+		return false
+	}
+	kind, _, _ := detail.ChallengeFailureDetail()
+	switch kind {
+	case "credentials", "zone", "quota":
+		return true
+	}
+	return false
+}
+
 func retryableFailure(err error) bool {
+	if deterministicChallengeFailure(err) {
+		return false
+	}
 	var workerError *Error
 	if errors.As(err, &workerError) {
 		if workerError.Temporary {

@@ -263,6 +263,8 @@ export interface PackageQuotaRefusal {
   requested: number
 }
 
+const dnsReferenceKinds = ['certificate_orders', 'zones', 'certificate_defaults', 'cname_references', 'issuance_operations', 'retry_states'] as const
+
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
@@ -283,6 +285,7 @@ export class ApiError extends Error {
   declare retryAfter?: number
   /** What holds a node whose deletion was refused (node_in_use error.details.reasons). */
   declare nodeInUse?: NodeInUseReason[]
+  declare dnsProviderInUse?: { kind: typeof dnsReferenceKinds[number]; count: number }[]
   /** Switching a notification channel off would suspend per-user sign-in second steps (error.details counts). */
   declare channelDisable?: { emailUsers: number; smsUsers: number }
   /** D3: the sites still running a policy whose delete was refused (security_policy_in_use error.details.sites). */
@@ -343,6 +346,15 @@ export async function responseApiError(response: Response): Promise<ApiError> {
     }
   }
   const error = new ApiError('API request failed', response.status, code, requestId, params)
+  if (response.status === 409 && code === 'dns_provider_in_use') {
+    const details = body?.error?.details as Record<string, unknown> | undefined
+    for (const kind of dnsReferenceKinds) {
+      const count = details?.[kind]
+      if (typeof count === 'number' && Number.isSafeInteger(count) && count > 0) {
+        (error.dnsProviderInUse ??= []).push({ kind, count })
+      }
+    }
+  }
   if (code === 'session_region_changed' && typeof window !== 'undefined') {
     window.dispatchEvent(new Event(sessionRegionChangedEvent))
   }

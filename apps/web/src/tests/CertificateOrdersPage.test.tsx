@@ -167,6 +167,36 @@ describe('CertificateOrdersPage', () => {
     },
   )
 
+  // #9: a stock order left with only the cleanup error still shows the
+  // localized classified reason, never the structured detail itself.
+  it('shows the localized cleanup reason without displaying raw diagnostics', async () => {
+    authenticate()
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ items: [
+      { ...renewalOrder, challenge_type: 'dns-01', failure_code: 'acme_challenge_cleanup_failed',
+        failure_reason: 'dns01|credentials|example.net|_acme-challenge.renew.example.net' },
+    ] }))
+    renderWithProviders(<CertificateOrdersPage />, ['/site/cert/orders'])
+    expect(await screen.findByText('清理验证记录失败')).toBeInTheDocument()
+    expect(screen.getByText(/DNS 服务商拒绝了清理请求.*解析区 example.net.*_acme-challenge.renew.example.net/)).toBeInTheDocument()
+    expect(screen.queryByText(/dns01\|/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    'dns01|credentials|other.net|_acme-challenge.renew.example.net',
+    'dns01|credentials|example.net|_acme-challenge.other.example.net',
+    'dns01|unknown|example.net|private-value',
+    'http01|unconfirmed',
+    'private-value',
+  ])('does not print unverified cleanup details %s', async (failure_reason) => {
+    authenticate()
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ items: [
+      { ...renewalOrder, challenge_type: 'dns-01', failure_code: 'acme_challenge_cleanup_failed', failure_reason },
+    ] }))
+    renderWithProviders(<CertificateOrdersPage />, ['/site/cert/orders'])
+    expect(await screen.findByText('清理验证记录失败')).toBeInTheDocument()
+    expect(screen.queryByText(/private-value|dns01\||http01\||DNS 服务商拒绝了清理请求/)).not.toBeInTheDocument()
+  })
+
   it('keeps a timed-out TXT write distinct from propagation and an ordinary timeout', async () => {
     authenticate()
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ items: [

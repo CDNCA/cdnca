@@ -2440,7 +2440,8 @@
     },
     {
      "status": "409",
-     "description": "Duplicate, referenced, stale, or conflicting idempotent request."
+     "description": "dns_provider_in_use: references prevent deletion, including failed certificate orders. error.details contains only visible, positive reference counts in the provider scope. PATCH status=disabled separately to invalidate credentials without deleting history. Other conflicts include stale versions, platform-managed providers and idempotency conflicts.",
+     "description_zh": "dns_provider_in_use：账号仍被引用（含失败的证书订单），不能删除。error.details 仅返回账号所属作用域内有权查看的非零引用数。 可单独修改状态为 disabled 使凭据失效并保留历史。其他冲突包括版本过期、平台托管和幂等键冲突。"
     }
    ]
   },

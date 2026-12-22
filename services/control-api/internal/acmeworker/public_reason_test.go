@@ -41,7 +41,9 @@ func TestPublicReason(t *testing.T) {
 		{"non acme cause", failure(CodeChallengeUnavailable, errors.New("dial tcp 10.0.0.1:443: secret=abc")), ""},
 		{"no cause", failure(CodeOrderRejected, nil), ""},
 		{"txt timeout", phaseFailure(CodeChallengePublishFailed, txtTimeout{context.DeadlineExceeded}), "dns01|timeout|example.net|_acme-challenge.renew.example.net"},
-		{"cleanup timeout", phaseFailure(CodeChallengeCleanupFailed, txtTimeout{context.DeadlineExceeded}), ""},
+		{"cleanup timeout", phaseFailure(CodeChallengeCleanupFailed, txtTimeout{context.DeadlineExceeded}), "dns01|timeout|example.net|_acme-challenge.renew.example.net"},
+		{"wrapped cleanup timeout", phaseFailure(CodeChallengeCleanupFailed, phaseFailure(CodeChallengeCleanupFailed, txtTimeout{context.DeadlineExceeded})), "dns01|timeout|example.net|_acme-challenge.renew.example.net"},
+		{"unclassified cleanup", phaseFailure(CodeChallengeCleanupFailed, errors.New("private provider response")), ""},
 		{"plain", errors.New("boom"), ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {

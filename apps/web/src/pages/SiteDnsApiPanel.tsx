@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { Button, Popconfirm, Space, Tooltip, type TableColumnsType } from 'antd'
+import { App, Button, Popconfirm, Space, Tooltip, type TableColumnsType } from 'antd'
 import { CircleCheck, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -11,10 +11,8 @@ import { useSessionStore } from '../auth/session'
 import TenantScopeSelect from '../components/TenantScopeSelect'
 import '../i18n/dnsProviders'
 import './SiteGroupsPage.css'
-import {
-  credentialFields, errorMessage, isCreatableProviderType, ProviderEditor, providerLabel,
-  type DNSProviderEditorState, type ProviderForm,
-} from './NodeDnsPage'
+import { credentialFields, ProviderEditor, type DNSProviderEditorState, type ProviderForm } from './NodeDnsPage'
+import { errorMessage, isCreatableProviderType, providerLabel } from './dns/providerMessages'
 import { useNamedRowSelection } from '../components/namedRowSelection'
 
 // DNS API（网站列表与证书管理两处共用，同一份数据）：
@@ -55,6 +53,7 @@ export default function SiteDnsApiPanel({ onChanged }: {
 } = {}) {
   const { t } = useTranslation('dnsProviders')
   const { t: certT } = useTranslation('certificates')
+  const { modal } = App.useApp()
   const namedRows = useNamedRowSelection()
   const queryClient = useQueryClient()
   const principal = useSessionStore((state) => state.principal)
@@ -71,11 +70,14 @@ export default function SiteDnsApiPanel({ onChanged }: {
   const [page, setPage] = useState(1)
   const [limit, setLimit] = useState(10)
   const [writeError, setWriteError] = useState<ApiError | null>(null)
+  const [blockedDelete, setBlockedDelete] = useState<Pick<DNSProvider, 'id' | 'version'> | null>(null)
+  const [deletingSelected, setDeletingSelected] = useState(false)
   const attemptRef = useRef<Attempt | null>(null)
   const [attempt, setAttempt] = useState<Attempt | null>(null)
 
   const token = (permission: string) => {
     const state = useSessionStore.getState()
+    if (state.sessionEpoch !== sessionEpoch) return null
     return state.accessToken && hasPermission(state.principal?.permissions, permission) ? state.accessToken : null
   }
 
@@ -114,7 +116,9 @@ export default function SiteDnsApiPanel({ onChanged }: {
       else await dnsApi.remove(writeToken, frozen.id, frozen.version, frozen.key)
     },
     onSuccess: async () => {
-      clearCredentials(attemptRef.current)
+      const completed = attemptRef.current
+      if (completed?.kind === 'delete') setSelected((keys) => keys.filter((id) => id !== completed.id))
+      clearCredentials(completed)
       attemptRef.current = null
       setAttempt(null)
       setWriteError(null)
@@ -123,6 +127,8 @@ export default function SiteDnsApiPanel({ onChanged }: {
     },
     onError: (error) => {
       const apiError = error instanceof ApiError ? error : new ApiError('request failed')
+      const failed = attemptRef.current
+      setBlockedDelete(failed?.kind === 'delete' ? failed : null)
       setWriteError(apiError)
       if (!outcomeUnknown(error)) {
         clearCredentials(attemptRef.current)
@@ -182,21 +188,37 @@ export default function SiteDnsApiPanel({ onChanged }: {
   }
 
   const deleteSelected = async () => {
-    const writeToken = token('dns.manage')
-    if (!writeToken) return
+    const selection = new Set(selected)
+    setDeletingSelected(true)
+    let target: Extract<Attempt, { kind: 'delete' }> | undefined
     try {
-      for (const item of items.filter((value) => selected.includes(value.id))) {
-        await dnsApi.remove(writeToken, item.id, item.version, attemptKey('delete'))
+      for (const item of items) {
+        if (!selection.has(item.id)) continue
+        const writeToken = token('dns.manage')
+        if (!writeToken) return
+        target = { kind: 'delete', id: item.id, version: item.version, key: attemptKey('delete') }
+        await dnsApi.remove(writeToken, target.id, target.version, target.key)
+        selection.delete(item.id)
       }
-      setSelected([])
     } catch (error) {
+      if (target && outcomeUnknown(error)) {
+        attemptRef.current = target
+        setAttempt(target)
+      }
+      setBlockedDelete(target ?? null)
       setWriteError(error instanceof ApiError ? error : new ApiError('request failed'))
+    } finally {
+      setSelected([...selection])
+      setDeletingSelected(false)
+      await refreshAll()
     }
-    await refreshAll()
   }
   const items = query.data ?? []
+  const blocked = canManage && writeError?.status === 409 && writeError.code === 'dns_provider_in_use'
+    ? items.find((item) => item.id === blockedDelete?.id && item.version === blockedDelete.version && item.status !== 'disabled')
+    : undefined
   const pageItems = items.slice((page - 1) * limit, page * limit)
-  const locked = mutation.isPending || attempt !== null
+  const locked = mutation.isPending || attempt !== null || deletingSelected
   const uncertain = attempt !== null && writeError !== null && outcomeUnknown(writeError)
   const userPicker = (props: { value?: string; onChange?: (value: string) => void; disabled?: boolean; allowClear?: boolean; label: string; placeholder: string }) => (
     <TenantScopeSelect accessToken={accessToken} ownerKey={ownerKey} canList={canListUsers} queryKeyPrefix="site-dns-api-users"
@@ -238,9 +260,8 @@ export default function SiteDnsApiPanel({ onChanged }: {
           </Tooltip>
           <Popconfirm title={t('confirm.delete')} okText={t('actions.delete')} cancelText={t('actions.cancel')} okButtonProps={{ danger: true }}
             onConfirm={() => start({ kind: 'delete', id: item.id, version: item.version })}>
-            <Tooltip title={t('actions.delete')}>
-              <Button danger type="text" size="small" aria-label={t('actions.deleteNamed', { name: item.name })} icon={<Trash2 size={15} />} disabled={locked} />
-            </Tooltip>
+            <Button danger type="text" size="small" title={t('actions.delete')}
+              aria-label={t('actions.deleteNamed', { name: item.name })} icon={<Trash2 size={15} />} disabled={locked} />
           </Popconfirm>
         </Space>
       ) : null,
@@ -271,7 +292,23 @@ export default function SiteDnsApiPanel({ onChanged }: {
           <Button size="small" loading={mutation.isPending} onClick={() => mutation.mutate()}>{t('actions.retrySameRequest')}</Button>
           <Button size="small" onClick={closeAndRefresh}>{t('actions.closeAndRefresh')}</Button>
         </Space>} className="identity-alert" />
-      ) : writeError && !editor ? <FeedbackWhen title={errorMessage(writeError, t)} onClose={() => setWriteError(null)} /> : null}
+      ) : writeError && !editor ? (
+        <FeedbackWhen title={errorMessage(writeError, t)} onClose={() => setWriteError(null)}
+          detail={writeError.dnsProviderInUse && <Space size={[12, 0]} wrap>
+            {writeError.dnsProviderInUse.map(({ kind, count }) => <span key={kind}>{t(`references.${kind}`, { count })}</span>)}
+          </Space>}
+          action={blocked ? (
+            <Button danger disabled={locked} onClick={() => {
+              setWriteError(null)
+              modal.confirm({
+                title: t('references.title', { name: blocked.name }), content: t('references.warning'),
+                okText: t('references.confirm'), cancelText: t('actions.cancel'), okButtonProps: { danger: true },
+                onOk: () => start({ kind: 'update', id: blocked.id, providerType: blocked.provider_type,
+                  input: { expected_version: blocked.version, name: blocked.name, status: 'disabled' } }),
+              })
+            }}>{t('references.disable')}</Button>
+          ) : undefined} />
+      ) : null}
       {query.error ? (
         <FeedbackWhen title={t('errors.loadFailed')} detail={query.error instanceof ApiError ? errorMessage(query.error, t) : t('errors.request_failed')}
           action={<Button size="small" onClick={() => void query.refetch()}>{t('actions.retry')}</Button>} />

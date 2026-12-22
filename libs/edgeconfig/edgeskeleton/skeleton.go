@@ -1199,21 +1199,25 @@ func UpgradeACMEHTTP01(conf []byte, root string) []byte {
 	}
 	next := old
 	next.ACMEOverlayRoot = root
-	var before, after bytes.Buffer
+	var before, after, probe bytes.Buffer
 	writeNodeLocationMap(&before, old)
 	if bytes.Count(conf, before.Bytes()) != 1 {
 		return nil
 	}
+	// Shared listeners run the probe in the access phase. A dedicated
+	// server must match as a whole before either fragment can change.
+	if old.MarketProbe && bytes.Contains(conf, []byte(`content_by_lua_block { return require("`+EntryModule+`").probe() }`)) {
+		writeProbeServer(&probe, old)
+		if bytes.Count(conf, probe.Bytes()) != 1 {
+			return nil
+		}
+	}
 	writeNodeLocationMap(&after, next)
 	updated := bytes.Replace(conf, before.Bytes(), after.Bytes(), 1)
-	if old.MarketProbe {
-		before.Reset()
+	if probe.Len() != 0 {
 		after.Reset()
-		writeProbeServer(&before, old)
-		if bytes.Contains(updated, before.Bytes()) {
-			writeProbeServer(&after, next)
-			updated = bytes.Replace(updated, before.Bytes(), after.Bytes(), 1)
-		}
+		writeProbeServer(&after, next)
+		updated = bytes.Replace(updated, probe.Bytes(), after.Bytes(), 1)
 	}
 	return updated
 }

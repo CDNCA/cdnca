@@ -673,8 +673,44 @@ func providerVerificationError(code string) error {
 	}
 }
 
+type ProviderInUseError struct {
+	scopeID             uuid.UUID
+	CertificateOrders   int64 `json:"certificate_orders,omitempty"`
+	Zones               int64 `json:"zones,omitempty"`
+	CertificateDefaults int64 `json:"certificate_defaults,omitempty"`
+	CNAMEReferences     int64 `json:"cname_references,omitempty"`
+	IssuanceOperations  int64 `json:"issuance_operations,omitempty"`
+	RetryStates         int64 `json:"retry_states,omitempty"`
+}
+
+func (*ProviderInUseError) Error() string { return "DNS provider is still referenced" }
+func (*ProviderInUseError) Unwrap() error { return ErrConflict }
+
 func (s *Store) DeleteProvider(ctx context.Context, actor Actor, request DeleteRequest, digest [32]byte) error {
-	return s.deleteResource(ctx, actor, request, digest, "dns_providers", "dns.provider.delete", "dns_provider")
+	err := s.deleteResource(ctx, actor, request, digest, "dns_providers", "dns.provider.delete", "dns_provider")
+	var refs *ProviderInUseError
+	if !errors.As(err, &refs) {
+		return err
+	}
+	// Only look up counts after a real FK refusal has rolled back. Bind the
+	// snapshot to the same authorized scope and revision, never to a reused ID.
+	err = s.pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM certificate_orders WHERE scope_id=p.scope_id AND dns_provider_id=p.id),
+		(SELECT count(*) FROM dns_zones WHERE scope_id=p.scope_id AND provider_id=p.id),
+		(SELECT count(*) FROM certificate_user_defaults WHERE scope_id=p.scope_id AND dns_provider_id=p.id
+			AND ($4='platform' OR user_id=$5)),
+		(SELECT count(*) FROM cname_hostname_claims WHERE tenant_scope_id=p.scope_id AND provider_id=p.id) +
+		(SELECT count(*) FROM cname_allocation_targets WHERE tenant_scope_id=p.scope_id AND provider_id=p.id),
+		(SELECT count(*) FROM acme_issuance_operations WHERE tenant_scope_id=p.scope_id AND dns_provider_id=p.id),
+		(SELECT count(*) FROM dns_provider_retry_states WHERE tenant_scope_id=p.scope_id AND provider_id=p.id)
+		FROM dns_providers p WHERE p.id=$1 AND p.scope_id=$2 AND p.revision=$3 AND p.managed_by='tenant'`,
+		request.ID, refs.scopeID, request.ExpectedRevision, actor.ScopeKind, actor.UserID,
+	).Scan(&refs.CertificateOrders, &refs.Zones, &refs.CertificateDefaults, &refs.CNAMEReferences,
+		&refs.IssuanceOperations, &refs.RetryStates)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return refs
 }
 
 func (s *Store) CreateZone(ctx context.Context, actor Actor, request CreateZoneRequest, digest [32]byte) (Zone, error) {
@@ -1432,6 +1468,9 @@ func (s *Store) deleteResource(
 		if err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+				if table == "dns_providers" {
+					return &ProviderInUseError{scopeID: scopeID}
+				}
 				return ErrConflict
 			}
 			return mapWriteError(err)

@@ -1,6 +1,7 @@
 package dynroute
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -77,11 +78,14 @@ func (runtime *Runtime) Recover(ctx context.Context) error {
 // Recover holds mu. Reuse the running index, never re-enter Apply or
 // re-activate a pending publication just to upgrade the node's routes.
 func (runtime *Runtime) upgradeACMEHTTP01(ctx context.Context, generation uint64) error {
-	if runtime.config.ACMEOverlayRoot == "" || generation == 0 || generation != runtime.state.Generation {
+	if runtime.config.ACMEOverlayRoot == "" || generation == 0 || generation != runtime.state.Generation || runtime.state.Skeleton == "" {
 		return nil
 	}
 	previous, err := os.ReadFile(runtime.confPath())
-	if err != nil || skeletonDigest(previous) != runtime.state.Skeleton {
+	if err != nil {
+		return err
+	}
+	if bytes.Contains(previous, []byte("$cdnca_acme_node")) || skeletonDigest(previous) != runtime.state.Skeleton {
 		return nil
 	}
 	next := edgeskeleton.UpgradeACMEHTTP01(previous, runtime.config.ACMEOverlayRoot)
@@ -97,14 +101,15 @@ func (runtime *Runtime) upgradeACMEHTTP01(ctx context.Context, generation uint64
 		return runtime.activator.WaitGeneration(check, generation)
 	}
 	if err = reload(ctx, next); err == nil {
+		previousDigest := runtime.state.Skeleton
 		runtime.state.Skeleton = skeletonDigest(next)
 		if err = runtime.saveState(); err == nil {
 			return nil
 		}
-		runtime.state.Skeleton = skeletonDigest(previous)
+		runtime.state.Skeleton = previousDigest
 	}
 	// A precheck failure leaves the old workers and file untouched.
-	if installed, readErr := os.ReadFile(runtime.confPath()); readErr != nil || skeletonDigest(installed) != runtime.state.Skeleton {
+	if installed, readErr := os.ReadFile(runtime.confPath()); readErr != nil || !bytes.Equal(installed, previous) {
 		if rollbackErr := reload(context.WithoutCancel(ctx), previous); rollbackErr != nil {
 			return fmt.Errorf("upgrade HTTP-01 routes: %w; restore previous skeleton: %w", err, rollbackErr)
 		}
