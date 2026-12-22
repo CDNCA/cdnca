@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cdnca/cdnca/services/control-api/internal/certificateasset"
+	"github.com/cdnca/cdnca/services/control-api/internal/dnsacme"
 	"github.com/cdnca/cdnca/services/control-api/internal/domaintrust"
 	"github.com/cdnca/cdnca/services/control-api/internal/identity"
 	"github.com/cdnca/cdnca/services/control-api/internal/marketmanaged"
@@ -20,6 +22,7 @@ import (
 )
 
 type siteBasicPayload struct {
+	AutoCertificate       bool                `json:"auto_certificate,omitempty"`
 	PackageID             *string             `json:"package_id"`
 	PackageSubscriptionID *string             `json:"package_subscription_id"`
 	CNAMEMode             string              `json:"cname_mode"`
@@ -263,18 +266,19 @@ func authorizeBatchSiteAction(principal identity.Principal, action string) error
 }
 
 type siteDetailResponse struct {
-	ID             uuid.UUID              `json:"id"`
-	ScopeID        uuid.UUID              `json:"scope_id"`
-	DisplayID      string                 `json:"display_id"`
-	Version        int64                  `json:"version"`
-	Owner          *site.OwnerReference   `json:"owner"`
-	CreatedAt      string                 `json:"created_at"`
-	UpdatedAt      string                 `json:"updated_at"`
-	Lock           site.LockState         `json:"lock"`
-	StatusState    site.OperationalStatus `json:"status_state"`
-	StatusCode     int                    `json:"status_code"`
-	StatusRecovery *site.StatusRecovery   `json:"status_recovery"`
-	ListenerState  site.ListenerState     `json:"listener_state"`
+	AutoCertificate *site.AutoCertificateStatus `json:"auto_certificate,omitempty"`
+	ID              uuid.UUID                   `json:"id"`
+	ScopeID         uuid.UUID                   `json:"scope_id"`
+	DisplayID       string                      `json:"display_id"`
+	Version         int64                       `json:"version"`
+	Owner           *site.OwnerReference        `json:"owner"`
+	CreatedAt       string                      `json:"created_at"`
+	UpdatedAt       string                      `json:"updated_at"`
+	Lock            site.LockState              `json:"lock"`
+	StatusState     site.OperationalStatus      `json:"status_state"`
+	StatusCode      int                         `json:"status_code"`
+	StatusRecovery  *site.StatusRecovery        `json:"status_recovery"`
+	ListenerState   site.ListenerState          `json:"listener_state"`
 	// HTTPSCertificateBound (be-gap-2): the site has a bound certificate; HTTPS
 	// and forced HTTPS can only be turned on with one.
 	HTTPSCertificateBound bool             `json:"https_certificate_bound"`
@@ -364,7 +368,7 @@ func (s *Server) handleCreateSite(w http.ResponseWriter, r *http.Request) {
 		s.writeSiteError(w, r, err)
 		return
 	}
-	actor, err := s.siteWriteActor(r, principal)
+	actor, err := s.siteCertificateActor(r, principal, fields.AutoCertificate)
 	if err != nil {
 		s.writeError(w, r, err)
 		return
@@ -434,6 +438,13 @@ func (s *Server) handleGetSite(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("ETag", quoteVersion(item.Revision))
 	detail := siteDetail(item)
+	if principal.ScopeKind == "tenant" && identity.Authorize(principal, "certificates.manage") == nil {
+		detail.AutoCertificate, err = s.sites.AutoCertificateStatus(r.Context(), principal.ScopeID, id)
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+	}
 	if principal.ScopeKind == "platform" {
 		if actor, err := s.siteWriteActor(r, principal); err == nil {
 			if label, err := s.sites.GetCNAMELabel(r.Context(), actor, site.CNAMELabelSite, id); err == nil {
@@ -476,7 +487,7 @@ func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
 			s.writeSiteError(w, r, err)
 			return
 		}
-		actor, actorErr := s.siteWriteActor(r, principal)
+		actor, actorErr := s.siteCertificateActor(r, principal, fields.AutoCertificate)
 		if actorErr != nil {
 			s.writeError(w, r, actorErr)
 			return
@@ -812,9 +823,28 @@ func siteActor(principal identity.Principal) site.Actor {
 }
 
 func (s *Server) siteWriteActor(r *http.Request, principal identity.Principal) (site.Actor, error) {
+	return s.siteCertificateActor(r, principal, false)
+}
+
+// An automatic certificate requires an authenticated tenant session.
+func (s *Server) siteCertificateActor(r *http.Request, principal identity.Principal, requested bool) (site.Actor, error) {
 	actor := siteActor(principal)
 	scheme, rawToken, found := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
-	if principal.ScopeKind != "platform" || !found || !strings.EqualFold(scheme, "Bearer") {
+	bearer := found && strings.EqualFold(scheme, "Bearer")
+	if requested {
+		if principal.ScopeKind != "tenant" {
+			return site.Actor{}, site.ErrPermissionDenied
+		}
+		if err := identity.Authorize(principal, "certificates.manage"); err != nil {
+			return site.Actor{}, err
+		}
+		if s.dnsacme == nil || !s.sites.AutoCertificateAvailable() {
+			return site.Actor{}, dnsacme.ErrCredentialUnavailable
+		}
+		if !bearer {
+			return site.Actor{}, identity.ErrInvalidSession
+		}
+	} else if principal.ScopeKind != "platform" || !bearer {
 		return actor, nil
 	}
 	if s.identity == nil {
@@ -850,6 +880,7 @@ func fieldsFromBasic(basic siteBasicPayload) (site.SiteFields, error) {
 		return site.SiteFields{}, site.ErrInvalidInput
 	}
 	fields := site.SiteFields{
+		AutoCertificate:          basic.AutoCertificate,
 		Domain:                   basic.Domains[0],
 		Domains:                  basic.Domains,
 		HTTPPorts:                basic.HTTPListenPorts,
@@ -1354,4 +1385,10 @@ func siteRUMResponse(percent *int) *siteRUMPayload {
 func siteRetryableConflict(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && (pgErr.Code == "40P01" || pgErr.Code == "40001")
+}
+
+// Keep the same entitlement, provider discovery and HTTP-01 readiness checks
+// as the interactive order API.
+func (s *Server) SiteCertificateWorker(assets *certificateasset.Store) *site.AutoCertificateWorker {
+	return s.sites.NewAutoCertificateWorker(s.dnsacme, assets)
 }

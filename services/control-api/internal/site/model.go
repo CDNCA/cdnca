@@ -591,11 +591,12 @@ type ListItem struct {
 }
 
 type SiteFields struct {
-	Domain      string
-	Domains     []string
-	HTTPPorts   []string
-	HTTPSPorts  []string
-	IPv6Enabled bool
+	AutoCertificate bool `json:"auto_certificate,omitempty"`
+	Domain          string
+	Domains         []string
+	HTTPPorts       []string
+	HTTPSPorts      []string
+	IPv6Enabled     bool
 	// IPv6Omitted: a create that left ipv6_enabled out (the owner's 默认设置
 	// > IPv6 decides, else off). Updates always carry it.
 	IPv6Omitted  bool `json:"-"`

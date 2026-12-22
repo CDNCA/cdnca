@@ -6,6 +6,7 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 
+import '../i18n/siteAutoCertificate'
 import { ApiError, type Principal } from '../api/auth'
 import { usersApi, type ManagedUser } from '../api/users'
 import { siteGroupsApi } from '../api/siteGroups'
@@ -115,7 +116,7 @@ type Dialog = 'create' | 'batch' | null
 type SiteCreateMode = 'single' | 'batch'
 type LockAction = 'lock' | 'unlock'
 type SiteStatusTarget = Pick<SiteListItem, 'id' | 'domain' | 'version'>
-type SitePermission = 'sites.read' | 'sites.manage' | 'sites.export' | 'dns.manage' | 'dns.read'
+type SitePermission = 'sites.read' | 'sites.manage' | 'certificates.manage' | 'sites.export' | 'dns.manage' | 'dns.read'
   | 'identity.users.manage' | 'billing.adjustments.manage' | 'package_subscriptions.read'
 type SiteSessionOwner = readonly [Principal['scope_kind'], string, string | null, string, number]
 
@@ -714,6 +715,8 @@ function SiteCreateModal({
   // （分组 > 全局）> 系统默认 > 80 / 443 / 轮询 填；填了的优先。
   const [httpPorts, setHTTPPorts] = useState('')
   const [httpsEnabled, setHTTPSEnabled] = useState(false)
+  const [autoCertificate, setAutoCertificate] = useState(true)
+  const { t: tCert } = useTranslation('siteAutoCertificate')
   const [httpsPorts, setHTTPSPorts] = useState('')
   const [cname, setCNAME] = useState('')
   const [balanceMethod, setBalanceMethod] = useState<OriginBalanceMethod | undefined>(undefined)
@@ -738,6 +741,7 @@ function SiteCreateModal({
 
   const canReadUsers = Boolean(sessionAccess('identity.users.manage'))
   const canAutoDNS = !platform && Boolean(sessionAccess('dns.manage'))
+  const canAutoCertificate = !platform && mode === 'single' && Boolean(sessionAccess('certificates.manage'))
   const dnsProviders = useQuery({
     queryKey: ['site-create-dns-providers', owner],
     enabled: canAutoDNS && advancedOpen,
@@ -1134,6 +1138,7 @@ function SiteCreateModal({
           origins: normalizedOrigins,
           cname: normalizedCNAME!,
           https_enabled: httpsEnabled,
+          ...(canAutoCertificate && httpsEnabled && autoCertificate ? { auto_certificate: true as const } : {}),
           enabled: true,
           status: 'active',
           is_default: false,
@@ -1367,6 +1372,12 @@ function SiteCreateModal({
               <Switch aria-label={t('httpsEnabled.label')} checked={httpsEnabled} disabled={formLocked}
                 onChange={(checked) => changeAdditional(() => setHTTPSEnabled(checked))} />
             </AdvancedField>
+            {canAutoCertificate && httpsEnabled && (
+              <AdvancedField label={tCert('enable')}>
+                <Switch aria-label={tCert('enable')} checked={autoCertificate} disabled={formLocked}
+                  onChange={(checked) => changeAdditional(() => setAutoCertificate(checked))} />
+              </AdvancedField>
+            )}
             <AdvancedField label={t('httpsPorts.label')}>
               <Input aria-label={t('httpsPorts.label')} value={httpsPorts} placeholder={t('httpsPorts.placeholder')}
                 disabled={formLocked || !httpsEnabled} onChange={(event) => changeAdditional(() => setHTTPSPorts(event.target.value))} />
@@ -2784,7 +2795,7 @@ function SiteListPageSession({
           )
         },
       },
-    ], [batchLocked, canManageLock, canManageSites, canReadDNSReconcile, canRegenerateCname, i18nInstance, language, loadLockDetail, managementLocked, modal, navigate, openBatchAction, openSiteRegenerate, role, t, tCname, tn, tQuick])
+    ], [batchLocked, canManageLock, canManageSites, canReadDNSReconcile, canRegenerateCname, canTransferSite, i18nInstance, language, loadLockDetail, managementLocked, modal, navigate, openBatchAction, openSiteRegenerate, role, t, tCname, tn, tQuick, tTransfer])
 
   const updateDraft = (key: keyof SiteFilters, value: string) => {
     setAdvancedDraft((current) => ({ ...current, [key]: value }))

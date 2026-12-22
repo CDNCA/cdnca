@@ -1494,6 +1494,15 @@ components:
         cname_domain: {type: string, maxLength: 253, readOnly: true}
         cname_hostname: {type: string, maxLength: 253, readOnly: true}
         cname_regenerate: {type: boolean, writeOnly: true, default: false}
+        auto_certificate:
+          type: boolean
+          writeOnly: true
+          default: false
+          description: >-
+            One-time tenant session instruction for an enabled HTTPS site. Requires sites.manage and
+            certificates.manage. Reuse a valid certificate or issue, bind and publish one with renewal.
+            Only an actor with dns.manage may use verified tenant DNS accounts. Wildcards require DNS-01.
+            Retry a failed generation with the current basic configuration, version and a new idempotency key.
         cname_custom_label: {type: string, maxLength: 63, readOnly: true, description: 管理员自定义的完整主机名，仅平台会话返回，租户会话不含此字段}
         package_name: {type: [string, 'null'], maxLength: 128}
         group_id: {type: [string, 'null'], format: uuid}
@@ -1751,7 +1760,16 @@ components:
         https_certificate_bound:
           type: boolean
           readOnly: true
-          description: The site has a bound certificate. Turning HTTPS or forced HTTPS on without one is refused (400 validation_error, details.field https_enabled / force_https, reason certificate_required).
+          description: Turning on HTTPS requires a binding or an explicit auto_certificate instruction.
+        auto_certificate:
+          type: object
+          readOnly: true
+          additionalProperties: false
+          required: [state]
+          description: Returned by GET for the site's tenant with certificates.manage. The request flag is never echoed into basic.
+          properties:
+            state: {type: string, enum: [queued, issuing, publishing, ready, failed]}
+            failure_code: {type: string, pattern: '^[a-z0-9_]{1,80}$'}
         basic: {$ref: '#/components/schemas/SiteBasicResponse'}
         origin_pool:
           $ref: '#/components/schemas/OriginPool'

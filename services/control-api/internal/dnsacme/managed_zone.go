@@ -195,7 +195,7 @@ const (
 // one set; the order rows are locked so a dispatcher claim of a superseded
 // order sees it failed.
 func refuseOrderInFlight(ctx context.Context, tx pgx.Tx, auditor func(pgx.Tx, uuid.UUID, map[string]any) error,
-	scopeID uuid.UUID, domains []string) error {
+	scopeID uuid.UUID, domains []string, preserveQueued bool) error {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('certificate_orders.in_flight:' || $1::text || ':' || array_to_string($2::text[], ','), 0))`,
 		scopeID, domains); err != nil {
 		return err
@@ -225,7 +225,7 @@ func refuseOrderInFlight(ctx context.Context, tx pgx.Tx, auditor func(pgx.Tx, uu
 		return err
 	}
 	for _, order := range orders {
-		if order.running {
+		if order.running || preserveQueued {
 			return ErrOrderInFlight
 		}
 	}

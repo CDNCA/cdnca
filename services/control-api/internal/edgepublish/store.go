@@ -65,7 +65,7 @@ func loadSiteFacts(
 ) ([]siteFact, error) {
 	statusRecoverySiteIDs := optionalSiteStatusRecoveryCandidateIDs(statusRecoverySiteIDLists)
 	rows, err := tx.Query(ctx, `
-		SELECT site.id,site.revision,site.domain,COALESCE((
+		SELECT site.id,site.revision,site.domain,pending.base_domains,pending.base_https,COALESCE((
 		           SELECT array_agg(current_domain.canonical_domain ORDER BY current_domain.canonical_domain)
 		           FROM (
 		               SELECT DISTINCT ON (fact.canonical_domain) fact.canonical_domain,fact.action
@@ -84,6 +84,7 @@ func loadSiteFacts(
 		       origin.position,origin.host,origin.port,origin.weight,origin.level,origin.max_conns,
 		       COALESCE(failover.active_level,0)
 		FROM sites site
+		LEFT JOIN site_pending_tls_719 pending ON pending.scope_id=site.scope_id AND pending.site_id=site.id AND site.https_enabled
 		JOIN site_origin_pools pool ON pool.site_id=site.id
 		JOIN site_origins origin ON origin.site_id=site.id AND origin.enabled=true
 		LEFT JOIN site_origin_failover_states failover ON failover.site_id=site.id
@@ -107,7 +108,8 @@ func loadSiteFacts(
 		var id uuid.UUID
 		var revision int64
 		var domain, balance, host string
-		var domains, httpPorts, httpsPorts, tlsProtocols []string
+		var domains, httpPorts, httpsPorts, tlsProtocols, priorDomains []string
+		var priorHTTPS *bool
 		var httpsEnabled, ipv6Enabled, forceHTTPS, cacheShared bool
 		var httpsRedirectPort, httpsRedirectStatus int
 		var httpsRedirectExclude []string
@@ -118,13 +120,27 @@ func loadSiteFacts(
 		var failover, connectTimeout, readTimeout, position, port, weight, maxConns int
 		var keepaliveIdle *int
 		var level, activeLevel int
-		if err := rows.Scan(&id, &revision, &domain, &domains, &httpPorts, &httpsEnabled, &httpsPorts, &tlsProtocols,
+		if err := rows.Scan(&id, &revision, &domain, &priorDomains, &priorHTTPS, &domains, &httpPorts, &httpsEnabled, &httpsPorts, &tlsProtocols,
 			&ipv6Enabled, &forceHTTPS, &httpsRedirectPort, &cacheShared, &httpsRedirectStatus, &httpsRedirectExclude,
 			&tlsCipherPreset, &tlsOCSPStapling, &tlsClientAuth, &tlsClientCAPEM,
 			&http2Enabled, &http3Enabled, &tlsPreferServerCiphers, &tlsCipherSuites,
 			&balance, &failover, &connectTimeout, &readTimeout, &keepaliveIdle, &position, &host, &port, &weight,
 			&level, &maxConns, &activeLevel); err != nil {
 			return nil, fmt.Errorf("%w: scan site facts", ErrPersistence)
+		}
+		if priorHTTPS != nil {
+			// HTTP-01 uses its independent overlay. Withhold new domains from the
+			// business route until every target confirms the certificate material.
+			domains = slices.DeleteFunc(domains, func(d string) bool { return !slices.Contains(priorDomains, d) })
+			if len(domains) == 0 {
+				continue
+			}
+			if !slices.Contains(domains, domain) {
+				domain = domains[0]
+			}
+			if !*priorHTTPS {
+				httpsEnabled, httpsPorts, forceHTTPS, httpsRedirectPort = false, nil, false, 0
+			}
 		}
 		tlsProtocols, err = validateSiteTLSProtocols(tlsProtocols)
 		if err != nil {

@@ -2867,6 +2867,21 @@ describe('SiteListPage', () => {
       return { user, dialog }
     }
 
+    it.each([true, false])('Site automatic certificate: sends only the explicit HTTPS intent (%s)', async (enabled) => {
+      authenticate('user', ['sites.read', 'sites.manage', 'certificates.manage'])
+      const spy = createSpy(createdDetail())
+      const { user, dialog } = await fillAndOpen()
+      await user.click(within(dialog).getByRole('button', { name: '高级设置' }))
+      expect(within(dialog).queryByRole('switch', { name: '自动申请并绑定证书' })).toBeNull()
+      await user.click(within(dialog).getByRole('switch', { name: '启用 HTTPS' }))
+      const toggle = within(dialog).getByRole('switch', { name: '自动申请并绑定证书' })
+      expect(toggle).toBeChecked()
+      if (!enabled) await user.click(toggle)
+      await user.click(within(dialog).getByRole('button', { name: '创建网站' }))
+      await waitFor(() => expect(postBody(spy).basic.https_enabled).toBe(true))
+      expect(postBody(spy).basic.auto_certificate).toBe(enabled || undefined)
+    })
+
     it('leaves IPv6, TLS and the origin protocol out and accepts the values the defaults resolved', async () => {
       authenticate('user', ['sites.read', 'sites.manage'])
       const saved = createdDetail()
@@ -2962,13 +2977,10 @@ describe('SiteListPage', () => {
 	      connect_timeout_ms: 3000,
 	      read_timeout_ms: 30000,
 	    }
-    const expectedBasic: Omit<SiteDetail['basic'], 'ipv6_enabled' | 'tls_protocols'> = {
-      package_id: null,
-      package_subscription_id: null,
+    const expectedBasic: Omit<SiteDetail['basic'], 'ipv6_enabled' | 'tls_protocols' | 'package_id' | 'package_subscription_id' | 'package_name'> = {
       cname_mode: '',
       cname_domain: '',
       cname_hostname: '',
-      package_name: null,
       group_id: '55555555-5555-4555-8555-555555555555',
       group_name: '生产站点',
       domains: ['api.example.com', 'www.example.net'],
@@ -3022,8 +3034,7 @@ describe('SiteListPage', () => {
 	    await screen.findByText(/^网站 api\.example\.com 创建成功$/)
 	    const write = fetchSpy.mock.calls.find(([url, init]) => String(url) === '/v1/sites' && init?.method === 'POST')
     // 社区版：写请求不带套餐字段（服务端按无套餐处理）。
-    const { package_id: _packageID, package_subscription_id: _subscriptionID, package_name: _packageName, ...writtenBasic } = expectedBasic
-    expect(JSON.parse(String(write?.[1]?.body))).toEqual({ basic: writtenBasic, origin_pool: pool })
+    expect(JSON.parse(String(write?.[1]?.body))).toEqual({ basic: expectedBasic, origin_pool: pool })
 	  })
 
 	  it('strictly parses toolbar batch input in stable order before opening the existing confirmation flow', async () => {

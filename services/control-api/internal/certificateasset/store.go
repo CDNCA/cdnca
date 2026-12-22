@@ -738,6 +738,11 @@ func (s *Store) bindTx(ctx context.Context, tx pgx.Tx, actor Actor, request Bind
 	if err := authorizeActorInTx(ctx, tx, actor, request.TenantScopeID, "certificates.manage", lockIAM); err != nil {
 		return err
 	}
+	if request.CheckSiteTask != nil {
+		if err := request.CheckSiteTask(ctx, tx); err != nil {
+			return err
+		}
+	}
 	write, err := replayOrClaim(ctx, tx, actor, request.TenantScopeID, operationBind, request.IdempotencyKey, digest, now)
 	if err != nil {
 		return err

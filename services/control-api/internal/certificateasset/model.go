@@ -434,6 +434,8 @@ type ListResult struct {
 }
 
 type BindRequest struct {
+	// Set only by the automatic site worker; never accepted from the wire.
+	CheckSiteTask    func(context.Context, pgx.Tx) error `json:"-"`
 	TenantScopeID    uuid.UUID
 	SiteID           uuid.UUID
 	AssetID          uuid.UUID

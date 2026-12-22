@@ -3214,6 +3214,9 @@ func runServer() error {
 	if err := api.InitializationError(); err != nil {
 		return fmt.Errorf("initialize HTTP API: %w", err)
 	}
+	if assets, ok := siteTransferCertificates.(*certificateasset.Store); ok {
+		edgeRuntime.workers = append(edgeRuntime.workers, api.SiteCertificateWorker(assets))
+	}
 	readinessProbes := []readinessProbe{edgeRuntime, controlRuntime, identitySessionRuntime}
 	if presence != nil {
 		// A heartbeat fetch failing for 30 s or more is shown by the health check; the loop keeps retrying.

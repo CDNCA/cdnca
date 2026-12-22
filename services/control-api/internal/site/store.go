@@ -388,6 +388,11 @@ func (s *Store) createTx(ctx context.Context, tx pgx.Tx, actor Actor, request Cr
 		if err != nil {
 			return err
 		}
+		if request.Fields.AutoCertificate {
+			if err := queueSiteCertificate(ctx, tx, actor, item, SiteFields{}); err != nil {
+				return err
+			}
+		}
 		result.Site = item
 		if err := enqueueAutomaticMutation(ctx, tx, actor, request.TargetScopeID, item.ID,
 			"site.create", request.RequestID); err != nil {
@@ -687,6 +692,11 @@ func (s *Store) Update(ctx context.Context, actor Actor, request UpdateRequest, 
 		item.Domain = item.Domains[0]
 		if item.HTTPSCertificateBound, err = siteCertificateBound(ctx, tx, item.ID); err != nil {
 			return err
+		}
+		if request.Fields.AutoCertificate {
+			if err := queueSiteCertificate(ctx, tx, actor, item, before); err != nil {
+				return err
+			}
 		}
 		result.Site = item
 		if err := enqueueAutomaticMutation(ctx, tx, actor, scopeID, item.ID,
