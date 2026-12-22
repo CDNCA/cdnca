@@ -363,6 +363,54 @@ class ConvergeTests(unittest.TestCase):
         self.assertIn('if (-f /var/lib/cdnca-control/site-themes/current.html) { rewrite ^ /site/t/current.html last; }', website)
         self.assertIn('try_files /site/index.html /index.html;', website)
 
+    def test_root_entry_is_added_to_installed_hosts_and_matches_the_installer(self):
+        # / served the SPA shell (blank: React Router basename /dashboard)
+        # unless a theme bundle or the built-in website answered. Fresh
+        # installs render the conditional root entry; hosts installed before
+        # it keep the old nginx.conf across upgrades, so converging is what
+        # adds it there.
+        current = render_current()
+        self.assertEqual(current.count(C.ROOT_ENTRY.encode()), 1)
+        self.assertEqual(current.count(b'location = / {'), 1)
+        self.assertIn(b'return 302 /dashboard/$is_args$args;', current)
+        self.assertEqual(C.converge(current), (current, 443))
+        # A host converged before the root entry gets exactly that block.
+        earlier = current.replace(C.SITE_THEME_ROOT.encode(), C.SITE_THEME_ROOT_OLD.encode())
+        self.assertNotIn(b'location = / {', earlier)
+        self.assertNotIn(b'@console_entry', earlier)
+        self.assertEqual(C.converge(earlier), (current, 443))
+        self.assertEqual(C.converge(C.converge(earlier)[0]), (current, 443))
+        # The same with origin-auth, and with a bound domain (both server
+        # copies carry the root entry; the bound one is re-derived).
+        self.assertEqual(C.converge(origin_auth(earlier)), (origin_auth(current), 443))
+        bound = C.render_bind(C.split_bind(current.decode())[0],
+                              ('console.example.com', '/etc/b-cert.pem', '/etc/b-key.pem')).encode()
+        bound_earlier = C.render_bind(C.split_bind(earlier.decode())[0],
+                                      ('console.example.com', '/etc/b-cert.pem', '/etc/b-key.pem')).encode()
+        self.assertEqual(C.converge(bound_earlier), (bound, 443))
+        self.assertEqual(bound.count(C.ROOT_ENTRY.encode()), 2)
+        # Even a redirect to the dashboard can be an intentional operator override.
+        for hand in (b'        location = / {\n            return 302 /dashboard/;\n        }\n',
+                     b'        location  =  "/"  { return 301 /somewhere/; }\n',
+                     b"        location = '/' { return 302 /elsewhere/; }\n",
+                     b'        location  @console_entry  { return 404; }\n', C.ROOT_ENTRY.encode()):
+            for base in (earlier, current):
+                with self.subTest(hand=hand), self.assertRaises(ValueError):
+                    C.converge(base.replace(C.DASHBOARD_ANCHOR.encode(), hand + C.DASHBOARD_ANCHOR.encode()))
+        # Anything else at the root is drift, not overwritten: another
+        # target, a partial entry, or the entry twice.
+        for bad in (earlier.replace(C.DASHBOARD_ANCHOR.encode(),
+                                    b'        location = / {\n            return 302 /elsewhere/;\n        }\n' +
+                                    C.DASHBOARD_ANCHOR.encode()),
+                    earlier.replace(C.DASHBOARD_ANCHOR.encode(),
+                                    b'        location @console_entry {\n            return 302 /dashboard/;\n        }\n' +
+                                    C.DASHBOARD_ANCHOR.encode()),
+                    current.replace(C.ROOT_ENTRY.encode(), C.ROOT_ENTRY.encode() * 2),
+                    current.replace(b'try_files /site/index.html @console_entry;',
+                                    b'try_files /index.html @console_entry;')):
+            with self.subTest(bad=bad[-60:]), self.assertRaises(ValueError):
+                C.converge(bad)
+
     def test_dashboard_entry_without_slash_is_added_once_before_dashboard_slash(self):
         entry, anchor = C.DASHBOARD_ENTRY.encode(), C.DASHBOARD_ANCHOR.encode()
         self.assertNotIn(b'location = /dashboard {', LEGACY)

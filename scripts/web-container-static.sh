@@ -77,6 +77,14 @@ record 'proxy temp data uses Helm writable cache volume' contains "$NGINX_CONFIG
   'proxy_temp_path /var/cache/nginx/proxy_temp;'
 record 'static document root is explicit' contains "$NGINX_CONFIG" 'root /usr/share/nginx/html;'
 record 'SPA fallback is enabled' contains "$NGINX_CONFIG" 'try_files $uri $uri/ /index.html;'
+record 'root redirects to the console keeping the query string' contains "$NGINX_CONFIG" \
+  "$(printf 'location = / {\n            absolute_redirect off;\n            return 302 /dashboard/$is_args$args;\n        }')"
+record 'API location is not shadowed by the root redirect' contains "$NGINX_CONFIG" \
+  'location ^~ /v1/ {'
+record 'health location is not shadowed by the root redirect' contains "$NGINX_CONFIG" \
+  'location = /healthz {'
+record 'downloads location is not shadowed by the root redirect' contains "$NGINX_CONFIG" \
+  'location ^~ /downloads/ {'
 record 'missing assets do not fall back to the SPA' contains "$NGINX_CONFIG" 'try_files $uri =404;'
 record 'index and non-hashed routes are no-store' contains "$NGINX_CONFIG" 'default "no-store";'
 record 'hashed assets receive immutable caching' contains "$NGINX_CONFIG" \
@@ -119,8 +127,10 @@ record 'CSP directives use the pinned host sets' contains "$NGINX_CONFIG" \
 record 'CSP has no wildcard source' not_matches "$NGINX_CONFIG" \
   'Content-Security-Policy[^;]*\*|[[:space:]]\*[[:space:];]'
 record 'CSP does not enable unsafe eval' not_matches "$NGINX_CONFIG" "'unsafe-eval'"
-record 'access logs omit query strings, cookies, authorization, and referrers' not_matches "$NGINX_CONFIG" \
-  '\$(request|request_uri|args|http_cookie|http_authorization|http_referer)([^A-Za-z0-9_]|$)'
+# Scoped to the log_format block: $args in the root redirect target is not logged.
+record 'access logs omit query strings, cookies, authorization, and referrers' bash -c \
+  '! awk "/^[[:space:]]*log_format/,/;/" "$1" | grep -Eq "\\\$(request|request_uri|args|http_cookie|http_authorization|http_referer)([^A-Za-z0-9_]|$)"' \
+  _ "$NGINX_CONFIG"
 record 'runtime has the expected Control API reverse proxy' matches_once "$NGINX_CONFIG" \
   '^[[:space:]]*proxy_pass[[:space:]]+http://control-api:8080;[[:space:]]*$'
 record 'runtime proxies only to Control API (API and the CSP host lookup)' matches_once "$NGINX_CONFIG" \

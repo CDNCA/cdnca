@@ -5387,6 +5387,21 @@ http {
                 return 200 "error\\n";
             }
         }
+        # The root is the website entry when a theme bundle or the built-in
+        # website exists; only without either does it redirect to the
+        # console (query string kept): the SPA is mounted under /dashboard
+        # (React Router basename), so index.html at / is blank. Exact match
+        # only, so /v1/, /health/* and /downloads/ are unaffected.
+        # converge-management-web-nginx.py adds the same block to hosts
+        # installed before it (upgrades never rewrite nginx.conf).
+        location = / {
+            if (-f ${DATA_DIR}/site-themes/current.html) { rewrite ^ /site/t/current.html last; }
+            try_files /site/index.html @console_entry;
+        }
+        location @console_entry {
+            absolute_redirect off;
+            return 302 /dashboard/\$is_args\$args;
+        }
         # The website answers every path outside the console.
         location / {
             try_files \$uri @website;

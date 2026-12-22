@@ -330,8 +330,25 @@ test('management nginx sandboxes only /site/t/ page bundles and keeps the built-
   const website = config.match(/location @website \{([\s\S]*?)\n {8}\}/)?.[1]
   assert.ok(website.includes('if (-f ${DATA_DIR}/site-themes/current.html) { rewrite ^ /site/t/current.html last; }'))
   assert.ok(website.includes('try_files /site/index.html /index.html;'))
-  // Only these two lines reach the bundle directory.
-  assert.equal(config.split('\n').filter((line) => !line.trim().startsWith('#') && line.includes('site-themes')).length, 2)
+  // The root is the theme bundle's or the built-in website's entry; only
+  // without either does it redirect to the console (query string kept)
+  // instead of serving the SPA shell at / (React Router basename
+  // /dashboard: blank). Exact match only: API, health and download
+  // locations keep answering their own paths.
+  assert.ok(config.includes('        location = / {\n' +
+    '            if (-f ${DATA_DIR}/site-themes/current.html) { rewrite ^ /site/t/current.html last; }\n' +
+    '            try_files /site/index.html @console_entry;\n' +
+    '        }\n' +
+    '        location @console_entry {\n' +
+    '            absolute_redirect off;\n' +
+    '            return 302 /dashboard/\\$is_args\\$args;\n' +
+    '        }\n'))
+  for (const location of ['location ^~ /v1/ {', 'location = /healthz {', 'location = /health/live {',
+    'location = /health/ready {', 'location ^~ /downloads/ {', 'location = /downloads/install-node.sh {']) {
+    assert.ok(config.includes(location), location)
+  }
+  // Only these three lines reach the bundle directory.
+  assert.equal(config.split('\n').filter((line) => !line.trim().startsWith('#') && line.includes('site-themes')).length, 3)
   assert.deepEqual(config.match(/location [^{]*\/site\/[^{]*\{/g), ['location ^~ /site/t/ {', 'location ~ ^/site/t/(?:.*/)?\\. {', 'location = /site/t/.error {'])
 })
 
