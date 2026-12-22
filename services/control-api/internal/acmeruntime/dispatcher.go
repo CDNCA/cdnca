@@ -103,7 +103,7 @@ func (d *Dispatcher) DispatchOne(ctx context.Context) (DispatchResult, error) {
 		"outbox_id", lease.OutboxID, "order_id", lease.OrderID, "attempt", lease.Attempt,
 		"error_code", code, "retry_after", retryAfter, "detail", acmeworker.FailureDetail(err))
 	terminal := dispatchTerminal(err, code)
-	if settleErr := d.settleFailure(settleCtx, lease, code, failureReason(err), retryAfter, terminal); settleErr != nil {
+	if settleErr := d.settleFailure(settleCtx, lease, err, code, failureReason(err), retryAfter, terminal); settleErr != nil {
 		return result, settleErr
 	}
 	if lease.Attempt >= d.config.MaxAttempts || terminal {
@@ -176,6 +176,8 @@ func sameCanonicalDNSNameSet(left, right []string) bool {
 	return slices.Equal(left, right)
 }
 
+// The processing trigger clears last_error_*. After a worker crash the
+// phase-specific pairs still survive; never mix a code with the other reason.
 func (d *Dispatcher) claim(ctx context.Context) (Lease, bool, error) {
 	var lease Lease
 	token, err := uuid.NewRandom()
@@ -184,7 +186,11 @@ func (d *Dispatcher) claim(ctx context.Context) (Lease, bool, error) {
 	}
 	leaseMilliseconds := d.config.LeaseDuration.Milliseconds()
 	err = d.pool.QueryRow(ctx, `WITH candidate AS (
-		SELECT id FROM dns_acme_outbox
+		SELECT id,COALESCE(last_error_code,challenge_publish_error_code,challenge_cleanup_error_code,'') AS previous_code,
+			COALESCE(CASE WHEN last_error_code IS NOT NULL THEN last_error_reason
+				WHEN challenge_publish_error_code IS NOT NULL THEN challenge_publish_error_reason
+				ELSE challenge_cleanup_error_reason END,'') AS previous_reason
+		FROM dns_acme_outbox
 		WHERE attempts < $1 AND (
 			(status IN ('pending','failed') AND next_attempt_at <= statement_timestamp())
 			OR (status='processing' AND lease_expires_at <= statement_timestamp())
@@ -200,10 +206,12 @@ func (d *Dispatcher) claim(ctx context.Context) (Lease, bool, error) {
 		last_error_code=NULL,last_error_reason=NULL,updated_at=statement_timestamp()
 	FROM candidate WHERE outbox.id=candidate.id
 	RETURNING outbox.id,outbox.scope_id,outbox.aggregate_id,outbox.lease_token,
-		outbox.attempts,outbox.lease_expires_at,outbox.payload`,
+		outbox.attempts,outbox.lease_expires_at,outbox.payload,
+		candidate.previous_code,candidate.previous_reason`,
 		d.config.MaxAttempts, token, leaseMilliseconds).Scan(
 		&lease.OutboxID, &lease.ScopeID, &lease.OrderID, &lease.Token,
-		&lease.Attempt, &lease.ExpiresAt, &lease.Payload)
+		&lease.Attempt, &lease.ExpiresAt, &lease.Payload,
+		&lease.PreviousErrorCode, &lease.PreviousErrorReason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Lease{}, false, nil
 	}
@@ -542,7 +550,9 @@ func (d *Dispatcher) complete(ctx context.Context, lease Lease) error {
 			return ErrConflict
 		}
 		command, err := tx.Exec(ctx, `UPDATE dns_acme_outbox SET
-			status='completed',last_error_code=NULL,last_error_reason=NULL,completed_at=statement_timestamp(),
+			status='completed',last_error_code=NULL,last_error_reason=NULL,
+			challenge_publish_error_code=NULL,challenge_publish_error_reason=NULL,
+			challenge_cleanup_error_code=NULL,challenge_cleanup_error_reason=NULL,completed_at=statement_timestamp(),
 			updated_at=statement_timestamp()
 			WHERE id=$1 AND status='processing' AND lease_token=$2 AND attempts=$3
 			 AND lease_expires_at > statement_timestamp()`, lease.OutboxID, lease.Token, lease.Attempt)
@@ -557,14 +567,39 @@ func (d *Dispatcher) complete(ctx context.Context, lease Lease) error {
 }
 
 func (d *Dispatcher) fail(ctx context.Context, lease Lease, code string, retryAfter time.Duration) error {
-	return d.settleFailure(ctx, lease, code, "", retryAfter, terminalFailure(code))
+	return d.settleFailure(ctx, lease, nil, code, "", retryAfter, terminalFailure(code))
 }
 
 // settleFailure records the failure category and, when the CA explained it,
 // the redacted CA reason (acmeworker.PublicReason).
-func (d *Dispatcher) settleFailure(ctx context.Context, lease Lease, code, reason string, retryAfter time.Duration, terminal bool) error {
+func (d *Dispatcher) settleFailure(ctx context.Context, lease Lease, cause error, code, reason string, retryAfter time.Duration, terminal bool) error {
 	if !validateErrorCode(code) {
 		return ErrInvalidInput
+	}
+	// A nil phase means it did not fail. A non-nil, empty detail means
+	// it failed without a safe explanation. Only the display pair may
+	// inherit an earlier failure; the cleanup diagnostic stays separate.
+	var publishDetail, cleanupDetail *string
+	if code == string(acmeworker.CodeChallengeCleanupFailed) {
+		current := reason
+		cleanupDetail = &current
+		if lease.PreviousErrorCode != "" && (lease.PreviousErrorCode != code || reason == "") {
+			code, reason = lease.PreviousErrorCode, lease.PreviousErrorReason
+		}
+	} else {
+		if code == string(acmeworker.CodeChallengePublishFailed) {
+			publishDetail = &reason
+		}
+		var joined interface{ Unwrap() []error }
+		if errors.As(cause, &joined) {
+			for _, part := range joined.Unwrap() {
+				if acmeworker.ErrorCodeOf(part) == acmeworker.CodeChallengeCleanupFailed {
+					detail := acmeworker.PublicReason(part)
+					cleanupDetail = &detail
+					break
+				}
+			}
+		}
 	}
 	delay := d.retryDelay(lease.Attempt)
 	if retryAfter > delay {
@@ -576,11 +611,15 @@ func (d *Dispatcher) settleFailure(ctx context.Context, lease Lease, code, reaso
 	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		command, err := tx.Exec(ctx, `UPDATE dns_acme_outbox SET
 			status='failed',last_error_code=$4,last_error_reason=NULLIF($6,''),
+			challenge_publish_error_code=CASE WHEN $7::text IS NULL THEN challenge_publish_error_code ELSE 'acme_challenge_publish_failed' END,
+			challenge_publish_error_reason=COALESCE(NULLIF($7,''),challenge_publish_error_reason),
+			challenge_cleanup_error_code=CASE WHEN $8::text IS NULL THEN challenge_cleanup_error_code ELSE 'acme_challenge_cleanup_failed' END,
+			challenge_cleanup_error_reason=COALESCE(NULLIF($8,''),challenge_cleanup_error_reason),
 			next_attempt_at=statement_timestamp()+($5 * interval '1 millisecond'),
 			updated_at=statement_timestamp()
 			WHERE id=$1 AND status='processing' AND lease_token=$2 AND attempts=$3
 			 AND lease_expires_at > statement_timestamp()`,
-			lease.OutboxID, lease.Token, lease.Attempt, code, delay.Milliseconds(), reason)
+			lease.OutboxID, lease.Token, lease.Attempt, code, delay.Milliseconds(), reason, publishDetail, cleanupDetail)
 		if err != nil {
 			return err
 		}

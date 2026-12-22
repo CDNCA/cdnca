@@ -372,6 +372,160 @@ func TestACMERuntimePostgreSQL17(t *testing.T) {
 		}
 	})
 
+	run("terminal publish and cleanup retain independent diagnostics", func(t *testing.T) {
+		fixture := seedRuntimeOrder(t, pool, "dns-01", providerVerified, payloadValid)
+		issuer := &scriptedIssuer{failures: []error{errors.Join(
+			acmeworker.TerminalFailure(acmeworker.CodeChallengePublishFailed, runtimeDNSDetail("credentials")),
+			acmeworker.TerminalFailure(acmeworker.CodeChallengeCleanupFailed, runtimeDNSDetail("timeout")),
+		)}}
+		dispatcher, _ := newRuntimeDispatcher(t, pool, issuer, 3, time.Millisecond)
+		result, err := dispatcher.DispatchOne(t.Context())
+		if err != nil || result.Outcome != OutcomeExhausted || result.Attempt != 1 {
+			t.Fatalf("result=%+v error=%v", result, err)
+		}
+		var correct bool
+		if err := pool.QueryRow(t.Context(), `SELECT o.failure_code='acme_challenge_publish_failed'
+			AND o.failure_reason='dns01|credentials|example.test|_acme-challenge.example.test'
+			AND b.last_error_code=o.failure_code AND b.last_error_reason=o.failure_reason
+			AND b.challenge_publish_error_code=o.failure_code AND b.challenge_publish_error_reason=o.failure_reason
+			AND b.challenge_cleanup_error_code='acme_challenge_cleanup_failed'
+			AND b.challenge_cleanup_error_reason='dns01|timeout|example.test|_acme-challenge.example.test'
+			FROM certificate_orders o JOIN dns_acme_outbox b ON o.scope_id=b.scope_id AND o.id=b.aggregate_id
+			WHERE o.id=$1 AND b.id=$2`, fixture.orderID, fixture.outboxID).Scan(&correct); err != nil || !correct {
+			t.Fatalf("distinct failure details not persisted: %v", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name, detail string
+		abandon      bool
+	}{
+		{"cleanup reason cannot be paired with a legacy publish code", "", false},
+		{"publish failure survives a crash between claim and cleanup", "dns01|limited|example.test|_acme-challenge.example.test", true},
+	} {
+		run(tc.name, func(t *testing.T) {
+			fixture := seedRuntimeOrder(t, pool, "dns-01", providerVerified, payloadValid)
+			dispatcher, _ := newRuntimeDispatcher(t, pool, &scriptedIssuer{}, 3, time.Millisecond)
+			first, found, err := dispatcher.claim(t.Context())
+			if err != nil || !found || first.OutboxID != fixture.outboxID {
+				t.Fatalf("first claim found=%t error=%v", found, err)
+			}
+			const publish, cleanup = "acme_challenge_publish_failed", "acme_challenge_cleanup_failed"
+			const cleanupReason = "dns01|credentials|example.test|_acme-challenge.example.test"
+			if err := dispatcher.settleFailure(t.Context(), first, nil, publish, tc.detail, 0, false); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(5 * time.Millisecond)
+			if tc.abandon {
+				dispatcher.config.LeaseDuration = 5 * time.Millisecond
+				abandoned, found, err := dispatcher.claim(t.Context())
+				if err != nil || !found || abandoned.Attempt != 2 {
+					t.Fatalf("abandoned claim found=%t error=%v", found, err)
+				}
+				time.Sleep(10 * time.Millisecond)
+				if err := dispatcher.fail(t.Context(), abandoned, "acme_timeout", 0); !errors.Is(err, ErrLeaseLost) {
+					t.Fatalf("expired worker could settle: %v", err)
+				}
+				dispatcher, _ = newRuntimeDispatcher(t, pool, &scriptedIssuer{}, 3, time.Millisecond)
+			}
+			lease, found, err := dispatcher.claim(t.Context())
+			if err != nil || !found || lease.OutboxID != fixture.outboxID {
+				t.Fatalf("takeover found=%t error=%v", found, err)
+			}
+			if err := dispatcher.settleFailure(t.Context(), lease, nil, cleanup, cleanupReason, 0, true); err != nil {
+				t.Fatal(err)
+			}
+			var code, reason, lastCode, lastReason, publishCode, publishDetail, cleanupCode, cleanupDetail string
+			if err := pool.QueryRow(t.Context(), `SELECT o.failure_code,COALESCE(o.failure_reason,''),
+				b.last_error_code,COALESCE(b.last_error_reason,''),COALESCE(b.challenge_publish_error_code,''),
+				COALESCE(b.challenge_publish_error_reason,''),COALESCE(b.challenge_cleanup_error_code,''),
+				COALESCE(b.challenge_cleanup_error_reason,'')
+				FROM certificate_orders o JOIN dns_acme_outbox b ON o.scope_id=b.scope_id AND o.id=b.aggregate_id
+				WHERE o.id=$1 AND b.id=$2`, fixture.orderID, fixture.outboxID).
+				Scan(&code, &reason, &lastCode, &lastReason, &publishCode, &publishDetail, &cleanupCode, &cleanupDetail); err != nil {
+				t.Fatal(err)
+			}
+			if code != publish || reason != tc.detail || lastCode != publish || lastReason != tc.detail ||
+				publishCode != publish || publishDetail != tc.detail || cleanupCode != cleanup || cleanupDetail != cleanupReason {
+				t.Fatalf("order=%q/%q last=%q/%q publish=%q/%q cleanup=%q/%q",
+					code, reason, lastCode, lastReason, publishCode, publishDetail, cleanupCode, cleanupDetail)
+			}
+		})
+	}
+
+	// #9: a later attempt that only fails cleanup must not overwrite the
+	// original publish failure, and an expired lease must not rewrite the
+	// outbox or the order at all.
+	run("cleanup failure keeps original reason and expired lease cannot settle", func(t *testing.T) {
+		fixture := seedRuntimeOrder(t, pool, "dns-01", providerVerified, payloadValid)
+		dispatcher, _ := newRuntimeDispatcher(t, pool, &scriptedIssuer{}, 3, 20*time.Millisecond)
+		publish := string(acmeworker.CodeChallengePublishFailed)
+		cleanup := string(acmeworker.CodeChallengeCleanupFailed)
+		detail := "dns01|credentials|example.test|_acme-challenge.example.test"
+
+		first, found, err := dispatcher.claim(t.Context())
+		if err != nil || !found || first.OutboxID != fixture.outboxID || first.Attempt != 1 {
+			t.Fatalf("first claim=%+v found=%t error=%v", first, found, err)
+		}
+		if err := dispatcher.settleFailure(t.Context(), first, nil, publish, detail, 0, false); err != nil {
+			t.Fatal(err)
+		}
+		assertOutbox(t, pool, fixture.outboxID, "failed", 1, publish)
+		time.Sleep(150 * time.Millisecond)
+		second, found, err := dispatcher.claim(t.Context())
+		if err != nil || !found || second.OutboxID != fixture.outboxID || second.Attempt != 2 ||
+			second.PreviousErrorCode != publish || second.PreviousErrorReason != detail {
+			t.Fatalf("second claim=%+v found=%t error=%v", second, found, err)
+		}
+		// This attempt only fails cleanup: the order keeps the original
+		// publish code and classified reason.
+		if err := dispatcher.settleFailure(t.Context(), second, nil, cleanup, detail, 0, true); err != nil {
+			t.Fatal(err)
+		}
+		assertOutbox(t, pool, fixture.outboxID, "failed", 2, publish)
+		assertRuntimeOrder(t, pool, fixture.orderID, "failed", 2)
+		var failureCode, failureReason *string
+		if err := pool.QueryRow(t.Context(), `SELECT failure_code,failure_reason
+			FROM certificate_orders WHERE id=$1`, fixture.orderID).Scan(&failureCode, &failureReason); err != nil {
+			t.Fatal(err)
+		}
+		if failureCode == nil || *failureCode != publish || failureReason == nil || *failureReason != detail {
+			t.Fatalf("order failure=%v %v", failureCode, failureReason)
+		}
+
+		// Expired lease: settling must change nothing, and the takeover
+		// attempt (a stock cleanup-only order) keeps its own code/reason.
+		stock := seedRuntimeOrder(t, pool, "dns-01", providerVerified, payloadValid)
+		dispatcher.config.LeaseDuration = 80 * time.Millisecond
+		lease, found, err := dispatcher.claim(t.Context())
+		if err != nil || !found || lease.OutboxID != stock.outboxID || lease.Attempt != 1 {
+			t.Fatalf("stock claim=%+v found=%t error=%v", lease, found, err)
+		}
+		time.Sleep(120 * time.Millisecond)
+		if err := dispatcher.settleFailure(t.Context(), lease, nil, cleanup, detail, 0, true); !errors.Is(err, ErrLeaseLost) {
+			t.Fatalf("expired lease settle error=%v", err)
+		}
+		assertOutbox(t, pool, stock.outboxID, "processing", 1, "")
+		assertRuntimeOrder(t, pool, stock.orderID, "pending", 1)
+		dispatcher.config.LeaseDuration = time.Second
+		takeover, found, err := dispatcher.claim(t.Context())
+		if err != nil || !found || takeover.OutboxID != stock.outboxID || takeover.Attempt != 2 {
+			t.Fatalf("takeover claim=%+v found=%t error=%v", takeover, found, err)
+		}
+		if err := dispatcher.settleFailure(t.Context(), takeover, nil, cleanup, detail, 0, true); err != nil {
+			t.Fatal(err)
+		}
+		assertOutbox(t, pool, stock.outboxID, "failed", 2, cleanup)
+		assertRuntimeOrder(t, pool, stock.orderID, "failed", 2)
+		if err := pool.QueryRow(t.Context(), `SELECT failure_code,failure_reason
+			FROM certificate_orders WHERE id=$1`, stock.orderID).Scan(&failureCode, &failureReason); err != nil {
+			t.Fatal(err)
+		}
+		if failureCode == nil || *failureCode != cleanup || failureReason == nil || *failureReason != detail {
+			t.Fatalf("stock order failure=%v %v", failureCode, failureReason)
+		}
+	})
+
 	// DNS API 下没有覆盖订单域名的解析域，首次即把订单置 failed，
 	// 原因写明域名与下一步，不调 CA，不再按退避重试。
 	run("dns zone unavailable fails the order on the first attempt", func(t *testing.T) {
@@ -722,6 +876,13 @@ func insertRawKey(
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+type runtimeDNSDetail string
+
+func (runtimeDNSDetail) Error() string { return "private provider response" }
+func (d runtimeDNSDetail) ChallengeFailureDetail() (string, string, string) {
+	return string(d), "example.test", "_acme-challenge.example.test"
 }
 
 type scriptedIssuer struct {
