@@ -74,13 +74,13 @@ test('PJ-E06: --resume continues only this installer\'s own half install', () =>
     mkdirSync(join(value.root, 'var/lib/site-runtime'), { recursive: true })
     const foreign = value.run(`${hostStubs}\nRESUME=true\nassert_blank_host`, { FIXTURE_AGENT_UNIT: '1' })
     assert.notEqual(foreign.status, 0)
-    assert.match(foreign.stderr, /resume refused: .*site-runtime/)
+    assert.match(foreign.stderr, /site-runtime[\s\S]*续装已停止/)
     rmSync(join(value.root, 'var/lib/site-runtime'), { recursive: true })
     mkdirSync(join(value.root, 'usr/local'), { recursive: true })
     symlinkSync('/somewhere/else', join(value.root, 'usr/local/openresty'))
     const link = value.run(`${hostStubs}\nRESUME=true\nassert_blank_host`, { FIXTURE_AGENT_UNIT: '1' })
     assert.notEqual(link.status, 0)
-    assert.match(link.stderr, /resume refused: .*openresty/)
+    assert.match(link.stderr, /openresty[\s\S]*续装已停止/)
   } finally { rmSync(value.root, { recursive: true, force: true }) }
 })
 
@@ -94,6 +94,8 @@ test('PJ-E06: --resume is refused without a record or after a completed install'
     const done = value.run(`${hostStubs}\nRESUME=true\nassert_blank_host`, { FIXTURE_AGENT_UNIT: '1' })
     assert.notEqual(done.status, 0)
     assert.match(done.stderr, /已安装完成/)
+    assert.match(done.stderr, /install-node\.sh check.*重装此节点.*空白/)
+    assert.doesNotMatch(done.stderr, /删除该节点|清理本机|加上 --resume/)
   } finally { rmSync(value.root, { recursive: true, force: true }) }
 })
 
@@ -151,6 +153,7 @@ test('PJ-E06: resume refuses a different node package than the half install', ()
     const result = value.run(`${linkStubs}\nRESUME=true\n${activate}`)
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, /与上次.*不同/)
+    assert.doesNotMatch(result.stderr, /清理本机|加上 --resume/)
   } finally { rmSync(value.root, { recursive: true, force: true }) }
 })
 
@@ -264,7 +267,7 @@ test('PJ-E05: the session evidence matches what the Agent logs', () => {
 })
 
 // fz-x13：上次的网关注册已在主控签发证书、本机没写下身份文件时，--resume 用注册凭据取回身份，
-// 不再重复注册；主控查不到（404）就回到原流程；一次性令牌安装的节点只提示删节点重装。
+// 不再重复注册；主控查不到（404）就回到原流程；一次性令牌不能获取已签发的身份。
 function recoverFixture() {
   const value = fixture()
   mkdirSync(join(value.root, 'etc/cdnca-edge-agent/identity.enrolling'), { recursive: true, mode: 0o700 })
@@ -324,12 +327,14 @@ test('fz-x13: 404 falls back to register + enroll; a bad credential stops', () =
   } finally { rmSync(value.root, { recursive: true, force: true }) }
 })
 
-test('fz-x13: an identity that does not match the pending keys stops with delete-and-reinstall', () => {
+test('fz-x13: mismatched identities keep the pending keys and require verification', () => {
   const value = recoverFixture()
   try {
     const result = value.run({ FIXTURE_STATUS: '200', FIXTURE_BODY: '{"node_id":"x"}', FIXTURE_AGENT_REJECT: '1' })
     assert.notEqual(result.status, 0)
-    assert.match(result.stderr, /请到管理端删除该节点后重装/)
+    assert.match(result.stderr, /密钥不匹配.*核对/)
+    assert.doesNotMatch(result.stderr, /删除该节点/)
+    assert.ok(existsSync(join(value.root, 'etc/cdnca-edge-agent/identity.enrolling/pending.json')))
   } finally { rmSync(value.root, { recursive: true, force: true }) }
 })
 
@@ -348,7 +353,8 @@ test('fz-x13: a half-committed identity directory is committed without calling t
 test('fz-x13: main recovers only on --resume with pending state and a registration credential', () => {
   const main = source.slice(source.indexOf('\nmain() {'))
   assert.match(main, /elif "\$RESUME" && \[ -d "\$\{IDENTITY_DIR\}\.enrolling" \] && \[ -n "\$REGISTRATION_KEY" \] && recover_registered_identity; then/)
-  assert.match(main, /用一次性安装令牌安装的节点无法从主控取回已签发的身份[^\n]*请到管理端删除该节点后重装/)
+  assert.match(main, /一次性安装令牌.*已签发.*核对/)
+  assert.doesNotMatch(main, /删除该节点|delete the node/)
 })
 
 // installer-hardening ih-node：首装已注册并取得身份、只因待初始化退出 3 时，

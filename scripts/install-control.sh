@@ -629,7 +629,7 @@ control_install_absent_packages() {
     [ "$status" -eq 0 ] || printf 'package-absent=%s\n' "$name"
   done
 }
-CONTROL_INSTALL_ABSENT_PACKAGES=unset
+CONTROL_INSTALL_ABSENT_PACKAGES='unset'
 control_install_state_prepare() { CONTROL_INSTALL_ABSENT_PACKAGES=$(control_install_absent_packages); }
 
 control_install_state_begin() {
@@ -1107,6 +1107,13 @@ preflight_os_tier() {
     ubuntu)
       case "$version" in
         24.04) printf 'official\n'; return ;;
+        26.04)
+          if [ "$role" = node ]; then
+            printf 'compatible\n'
+          else
+            printf 'unsupported:%s\n' "$(msg '主控暂不支持 Ubuntu 26.04，仅原生节点可用' 'the control plane does not support Ubuntu 26.04; only native nodes can use it')"
+          fi
+          return ;;
         22.04|20.04) printf 'compatible\n'; return ;;
         18.04)
           # Node: setpriv package + a pidfd kernel (HWE 5.4). Control waits for the
@@ -1129,7 +1136,9 @@ preflight_os_tier() {
 }
 
 preflight_check_os() {
-  local role=$1 name tier
+  local role=$1 name tier versions=22.04/20.04
+  PREFLIGHT_ROLE=$role
+  if [ "$role" = node ]; then versions=26.04/22.04/20.04/18.04; fi
   PREFLIGHT_OS_ID=$(preflight_os_release_value ID)
   PREFLIGHT_OS_VERSION=$(preflight_os_release_value VERSION_ID)
   name=$(preflight_os_release_value PRETTY_NAME)
@@ -1143,7 +1152,7 @@ preflight_check_os() {
     compatible) preflight_record warn 操作系统 "${name:-$PREFLIGHT_OS_ID $PREFLIGHT_OS_VERSION}$(msg '（兼容支持：已在容器内验证依赖安装，整机安装未逐版本实测）' ' (compatible: dependency installation verified in containers, full installs not tested on every release)')" \
       "$(msg '生产环境建议使用 Ubuntu 24.04；继续安装请确认' 'Ubuntu 24.04 is recommended for production; confirm to continue')" ;;
     *) preflight_record fail 操作系统 "${name:-$PREFLIGHT_OS_ID $PREFLIGHT_OS_VERSION}$(msg '：' ': ')${tier#unsupported:}" \
-      "$(msg '请改用 Ubuntu 24.04（推荐）、Ubuntu 22.04/20.04、Debian 10–13 或 Rocky/AlmaLinux/RHEL 8/9/10' 'use Ubuntu 24.04 (recommended), Ubuntu 22.04/20.04, Debian 10–13 or Rocky/AlmaLinux/RHEL 8/9/10')" ;;
+      "$(msg "请改用 Ubuntu 24.04（推荐）、Ubuntu $versions、Debian 10–13 或 Rocky/AlmaLinux/RHEL 8/9/10" "use Ubuntu 24.04 (recommended), Ubuntu $versions, Debian 10–13 or Rocky/AlmaLinux/RHEL 8/9/10")" ;;
   esac
 }
 
@@ -1328,6 +1337,7 @@ preflight_check_disk() {
 
 preflight_systemd_minimum() {
   case "$PREFLIGHT_OS_ID:${PREFLIGHT_OS_VERSION%%.*}" in
+    ubuntu:26) printf 259 ;;
     ubuntu:24) printf 255 ;;
     ubuntu:22) printf 249 ;;
     ubuntu:20) printf 245 ;;
@@ -1361,6 +1371,9 @@ preflight_check_systemd() {
     preflight_record fail systemd "$(msg '无法识别 systemd 版本' 'cannot detect the systemd version')"
   elif [ "$version" -lt 219 ]; then
     preflight_record fail systemd "$(msg "版本 ${version}，低于 219" "version $version is older than 219")" "$(msg '请升级系统' 'upgrade the system')"
+  elif [ "$PREFLIGHT_ROLE" = node ] && [ "$version" -lt "$minimum" ]; then
+    # The signed Agent package rejects older versions before installing.
+    preflight_record fail systemd "$(msg "版本 $version，低于 $minimum" "version $version is older than $minimum")" "$(msg '请升级到该发行版要求的 systemd 版本' 'upgrade systemd to the version required by this distribution')"
   elif [ "$version" -lt "$minimum" ]; then
     # Older systemd: units get a compatibility drop-in (systemd-compat.sh) and
     # unknown hardening directives are ignored by systemd itself.
@@ -2771,11 +2784,13 @@ quiesce_package_automation() {
 # <<< END package-automation
 cleanup() {
   local status=$?
+  if [ "${ORIGIN_AUTH_PENDING:-false}" = true ]; then origin_auth_restore; fi
   [ -z "${PROGRESS_PREFIX:-}" ] || progress_on_exit "$status"
   [ "$status" -eq 0 ] || control_install_failed_hint
   rm -rf -- "$TEMP_DIR"
   [ "${#PAUSED_APT_TIMERS[@]}" -eq 0 ] || systemctl start "${PAUSED_APT_TIMERS[@]}" >/dev/null 2>&1 || true
 }
+ORIGIN_AUTH_PENDING=false
 trap cleanup EXIT
 
 # A freshly booted host runs unattended-upgrades, which holds the dpkg lock for
@@ -5066,7 +5081,7 @@ EOF
 
 # install-control.sh origin-auth：改写已装主控的 nginx.conf 与 origin-auth.conf，nginx -t 后重载；失败恢复。
 origin_auth_main() {
-  local backup nginx_bin bt=false unit="/etc/systemd/system/${WEB_SERVICE_NAME}.service" had_conf=false
+  local pending nginx_bin bt=false unit="/etc/systemd/system/${WEB_SERVICE_NAME}.service"
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --secret-file) need_value "$@"; ORIGIN_AUTH_SECRET_FILE=$2; shift 2 ;;
@@ -5077,29 +5092,32 @@ origin_auth_main() {
   done
   [ "$EUID" -eq 0 ] || fail 'run this installer as root'
   [ -f "$NGINX_CONF" ] || fail "$(msg "没有 ${NGINX_CONF}：本机未安装主控" "$NGINX_CONF missing: no control plane is installed here")"
+  acquire_control_install_lock
+  for pending in "$NGINX_CONF.next" "$ORIGIN_AUTH_CONF.next"; do
+    [ ! -e "$pending" ] && [ ! -L "$pending" ] || fail "$(msg "请先核对上次未完成的配置：$pending" "Check the unfinished configuration first: $pending")"
+  done
   ! grep -qxF '        set_real_ip_from 127.0.0.1;' "$NGINX_CONF" || bt=true
   origin_auth_check_header "$bt"
   nginx_bin=$(awk '/^ExecStart=/{sub(/^ExecStart=/, ""); print $1; exit}' "$unit" 2>/dev/null)
   [ -n "$nginx_bin" ] && [ -x "$nginx_bin" ] || nginx_bin=$(command -v nginx) || fail "$(msg '找不到 nginx' 'nginx not found')"
   # 写任何文件之前先确认这是安装器生成的管理端配置，免得写了 origin-auth.conf 才发现不适用。
   grep -qxF -- '    include /etc/cdnca-upgrade/plan-source-nginx.conf;' "$NGINX_CONF" || fail "$NGINX_CONF $(msg "不是安装器生成的管理端 nginx 配置，未做任何修改" "is not a console nginx configuration written by the installer; nothing was changed")"
-  backup=$(mktemp -d "${TEMP_DIR:-/tmp}/origin-auth.XXXXXX")
-  cp -p "$NGINX_CONF" "$backup/nginx.conf"
-  [ ! -e "$ORIGIN_AUTH_CONF" ] || { cp -p "$ORIGIN_AUTH_CONF" "$backup/origin-auth.conf"; had_conf=true; }
-  ORIGIN_AUTH_PENDING=true ORIGIN_AUTH_RELOADED=false
+  # EXIT 执行时函数栈可能已经释放，恢复所需信息保留到 cleanup 结束。
+  ORIGIN_AUTH_BACKUP=$(mktemp -d "$TEMP_DIR/origin-auth.XXXXXX")
+  cp -p "$NGINX_CONF" "$ORIGIN_AUTH_BACKUP/nginx.conf"
+  [ ! -e "$ORIGIN_AUTH_CONF" ] || cp -p "$ORIGIN_AUTH_CONF" "$ORIGIN_AUTH_BACKUP/origin-auth.conf"
   origin_auth_restore() {
-    $ORIGIN_AUTH_PENDING || return 0
-    ORIGIN_AUTH_PENDING=false
-    cp -p "$backup/nginx.conf" "$NGINX_CONF"
-    if $had_conf; then cp -p "$backup/origin-auth.conf" "$ORIGIN_AUTH_CONF"; else rm -f "$ORIGIN_AUTH_CONF"; fi
+    cp -p "$ORIGIN_AUTH_BACKUP/nginx.conf" "$NGINX_CONF"
+    if [ -f "$ORIGIN_AUTH_BACKUP/origin-auth.conf" ]; then cp -p "$ORIGIN_AUTH_BACKUP/origin-auth.conf" "$ORIGIN_AUTH_CONF"; else rm -f "$ORIGIN_AUTH_CONF"; fi
+    rm -f -- "$NGINX_CONF.next" "$ORIGIN_AUTH_CONF.next"
     ! $ORIGIN_AUTH_RELOADED || systemctl reload "$WEB_SERVICE_NAME" || true
+    ORIGIN_AUTH_PENDING=false
   }
-  # 备份之后任何失败（写配置、改写 nginx.conf、检查、重载、被中断）都恢复两份原文件；退出码照旧交给 cleanup。
-  trap 'origin_auth_status=$?; [ "$origin_auth_status" -eq 0 ] || origin_auth_restore; (exit "$origin_auth_status"); ! declare -F cleanup >/dev/null || cleanup' EXIT
+  ORIGIN_AUTH_PENDING=true ORIGIN_AUTH_RELOADED=false
   origin_auth_write_conf
   origin_auth_apply_nginx "$NGINX_CONF"
-  if ! "$nginx_bin" -t -c "$NGINX_CONF" -p "$NGINX_RUNTIME_DIR" >"$backup/nginx-t.log" 2>&1; then
-    sed 's/^/    | /' "$backup/nginx-t.log" >&2
+  if ! "$nginx_bin" -t -c "$NGINX_CONF" -p "$NGINX_RUNTIME_DIR" >"$ORIGIN_AUTH_BACKUP/nginx-t.log" 2>&1; then
+    sed 's/^/    | /' "$ORIGIN_AUTH_BACKUP/nginx-t.log" >&2
     origin_auth_restore
     fail "$(msg 'nginx 配置检查失败，已恢复原配置' 'nginx configuration check failed; the previous configuration was restored')"
   fi
@@ -6237,7 +6255,7 @@ check_gateway_entry() { # <node-install-defaults 内容> <管理端 nginx 端口
 }
 
 check_main() {
-  local unit origin port body trust_digest defaults_digest key value missing env_files
+  local unit origin port body trust_digest defaults_digest key value missing env_files="${CONFIG_DIR}/control.env"
   CHECK_FAILED=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -6247,7 +6265,7 @@ check_main() {
   done
   ok() { printf 'OK   %s\n' "$*"; }
   bad() { printf 'FAIL %s\n' "$*"; CHECK_FAILED=$((CHECK_FAILED + 1)); }
-  [ -f "${CONFIG_DIR}/control.env" ] || fail "$(msg "没有 ${CONFIG_DIR}/control.env：本机未安装主控" "${CONFIG_DIR}/control.env missing: no control plane is installed here")"
+  [ -f "$env_files" ] || fail "$(msg "没有 ${env_files}：本机未安装主控" "$env_files missing: no control plane is installed here")"
   for unit in "$SERVICE_NAME" "$GATEWAY_SERVICE_NAME" "$NATS_SERVICE_NAME" "$WEB_SERVICE_NAME" cdnca-native-control-upgrade-runner cdnca-control-backup.timer; do
     if systemctl is-active --quiet "$unit"; then ok "$unit active"; else bad "$unit $(msg '不是 active' 'is not active')"; fi
   done
@@ -6259,8 +6277,8 @@ check_main() {
   else bad "$(msg "安装记录未完成（$CONTROL_INSTALL_STATE_FILE 无 step=done）：安装没有走完" "install record unfinished ($CONTROL_INSTALL_STATE_FILE has no step=done): the installation did not complete")"; fi
   # 对外合同经本机 nginx 取（与节点、浏览器同一路径）：管理端源站取 control.env 的 CONTROL_ORIGIN
   # （安装器写入，https://域名[:端口]）；更早的安装只记在 PAYMENT_CHANNELS_NOTIFY_BASE，只读不写。
-  origin=$(check_env_value "${CONFIG_DIR}/control.env" CONTROL_ORIGIN)
-  [ -n "$origin" ] || origin=$(check_env_value "${CONFIG_DIR}/control.env" PAYMENT_CHANNELS_NOTIFY_BASE)
+  origin=$(check_env_value "$env_files" CONTROL_ORIGIN)
+  [ -n "$origin" ] || origin=$(check_env_value "$env_files" PAYMENT_CHANNELS_NOTIFY_BASE)
   [[ "$origin" =~ ^https://[^/?#@[:space:]]+$ ]] ||
     bad "$(msg "control.env 没有可用的 CONTROL_ORIGIN（读到「${origin}」）：下面的对外地址检查会失败" "control.env has no usable CONTROL_ORIGIN (read \"${origin}\"): the public address checks below fail")"
   port=$(sed -n 's/^ *listen \([0-9.:]*\) ssl.*/\1/p' "$NGINX_CONF" 2>/dev/null | head -n 1)
@@ -6271,7 +6289,7 @@ check_main() {
     origin="https://${BASH_REMATCH[1]}:${port}"
   fi
   trust_digest=$(sha256sum "${DOWNLOAD_DIR}/edge-agent/upgrade-trust.json" 2>/dev/null | awk '{print $1}')
-  if [ "$(check_env_value "${CONFIG_DIR}/control.env" EDGE_SIGNER_TRUST_ENABLED)" = true ]; then
+  if [ "$(check_env_value "$env_files" EDGE_SIGNER_TRUST_ENABLED)" = true ]; then
     if body=$(check_fetch ${via[@]+"${via[@]}"} "$origin/downloads/edge-agent/signer-trust.json"); then
       if jq -e '.document.trusted_keys | any(.[]; (.usage // "installation-ban") == "installation-ban")' <<<"$body" >/dev/null 2>&1; then
         ok "$(msg 'signer-trust.json 200，含 installation-ban 公钥' 'signer-trust.json 200 with an installation-ban key')"
@@ -6498,7 +6516,7 @@ migrate_main() {
     # 恢复时 control-api 已按端口档案写好 bt-proxy.conf（与全新安装同文）。
     log "$(msg "宝塔环境：管理端网页只监听 127.0.0.1:${WEB_PORT}；请在宝塔为管理端域名建站点并配置反向代理，配置见 ${CONFIG_DIR}/bt-proxy.conf" "BaoTa environment: the console web listens only on 127.0.0.1:${WEB_PORT}; create a BaoTa site for the console domain and configure the reverse proxy, see ${CONFIG_DIR}/bt-proxy.conf")"
   fi
-  log "$(msg "确认无误前旧主控保持冻结；回切：在旧主控管理端“回退到本机”（或执行 $old_binary native-backup unfreeze），再在本机执行 $MIGRATE_STAGE/control-api native-backup clean-target --bundle /var/lib/cdnca-control-backup/bundles/$backup_id --signer <旧主控签名指纹>" "the old control plane stays frozen until you confirm; to switch back use \"Fall back to this host\" in the old console (or run $old_binary native-backup unfreeze), then run here $MIGRATE_STAGE/control-api native-backup clean-target --bundle /var/lib/cdnca-control-backup/bundles/$backup_id --signer <old control signing fingerprint>")"
+  log "$(msg "确认无误前旧主控保持冻结；回切：在旧主控管理端「回退到本机」（或执行 $old_binary native-backup unfreeze），再在本机执行 $MIGRATE_STAGE/control-api native-backup clean-target --bundle /var/lib/cdnca-control-backup/bundles/$backup_id --signer <旧主控签名指纹>" "the old control plane stays frozen until you confirm; to switch back use \"Fall back to this host\" in the old console (or run $old_binary native-backup unfreeze), then run here $MIGRATE_STAGE/control-api native-backup clean-target --bundle /var/lib/cdnca-control-backup/bundles/$backup_id --signer <old control signing fingerprint>")"
 }
 
 upgrade_usage() {

@@ -417,7 +417,7 @@ printf passed
 `)
       assert.equal(result.status === 0, existing === '', result.stderr)
       if (existing) {
-        assert.match(result.stderr, /first install refused/)
+        assert.match(result.stderr, /首次安装已停止|first install refused/)
         assert.equal(existsSync(join(value.root, existing)), true)
       }
     } finally { rmSync(value.root, { recursive: true, force: true }) }

@@ -345,6 +345,9 @@ verify_static_contract() {
     fail 'Debian 12 systemd floor is not explicit in preinst'
   grep -F 'ubuntu:24.04) minimum_systemd_version=255' "${DEB_PREINST}" >/dev/null ||
     fail 'Ubuntu 24.04 systemd floor is not explicit in preinst'
+  if grep -F 'ubuntu:26.04' "${DEB_PREINST}" >/dev/null; then
+    fail 'Ubuntu 26.04 compatibility is limited to the native node installer'
+  fi
   # shellcheck disable=SC2016 # Assert literal production variable references.
   grep -F '"${systemd_version}" -ge "${minimum_systemd_version}"' "${DEB_PREINST}" >/dev/null ||
     fail 'preinst does not enforce the distribution-specific systemd floor'

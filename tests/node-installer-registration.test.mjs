@@ -78,7 +78,7 @@ test('register_node prints readable Chinese errors and fails closed', () => {
   for (const [status, code, pattern] of [
     ['401', 'invalid_registration_credential', /注册凭据无效或已被重置/],
     // 未持重装令牌的注册仍被拒；报错指向控制台「更多 → 重装此节点」。
-    ['409', 'node_already_registered', /已注册.*「更多 → 重装此节点」获取重装命令/],
+    ['409', 'node_already_registered', /已注册.*「更多 → 重装此节点」获取重装命令.*空白.*旧证书/],
     ['429', 'node_registration_rate_limited', /过于频繁/],
     ['503', 'node_registration_unavailable', /未启用节点注册/],
     // 社区版节点创建不做授权拒绝，其他错误码走通用提示（HTTP 状态 + 错误码 + 连通性）。

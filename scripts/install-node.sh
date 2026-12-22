@@ -212,7 +212,7 @@ PROGRESS_STAGES=(
 
 usage() {
   cat <<'EOF'
-CDNCA edge-agent installer (x86_64; Ubuntu 24.04 official; Ubuntu 22.04,
+CDNCA edge-agent installer (x86_64; Ubuntu 24.04 official; Ubuntu 26.04/22.04,
 Debian 12/13 and Rocky/AlmaLinux/RHEL 9/10 compatible)
 
 Usage: printf '%s\n' KEY | install-node.sh --control-plane URL --registration-key-stdin [options]
@@ -648,6 +648,10 @@ cleanup() {
       rm -f -- "${SYSTEMD_PACKAGE_DIR}/cdnca-edge-agent-helper.socket" "${SYSTEMD_PACKAGE_DIR}/cdnca-edge-agent-helper.service"
     fi
     for unit in "${SERVICE_NAME}.service" cdnca-edge-agent-helper.service cdnca-edge-agent-helper.socket; do
+      case "$unit" in
+        "$SERVICE_NAME.service") "$AGENT_UNIT_INSTALLED" || continue ;;
+        *) "$HELPER_UNITS_INSTALLED" || continue ;;
+      esac
       rm -f -- "/etc/systemd/system/${unit}.d/zz-cdnca-systemd-compat.conf"
       rmdir -- "/etc/systemd/system/${unit}.d" 2>/dev/null || true
     done
@@ -667,7 +671,7 @@ cleanup() {
     if [ -n "$NATIVE_RELEASE" ]; then warn "first installation rolled back; verified release retained at ${NATIVE_RELEASE}"; fi
     if "$PACKAGING_INSTALLED"; then warn "the signed Agent package remains under ${PACKAGE_RELEASE_ROOT} and ${PACKAGING_LIBEXEC}; its service is stopped and disabled"; fi
     if "$ENROLLMENT_ATTEMPTED"; then warn 'enrollment was attempted; identity/recovery state is retained and the one-time token may already be consumed'; fi
-    if [ -f "$INSTALL_STATE_FILE" ]; then warn "$(msg '安装未完成：修复上面的错误后，在原安装命令最后一个参数后面加上 --resume 续装（已完成的步骤会跳过；控制台复制的命令外面有括号，--resume 要在右括号 ) 之前）' 'installation not finished: fix the error above and add --resume after the last argument of the original install command (finished steps are skipped; the command copied from the console is wrapped in parentheses, keep --resume before the closing ))')"; fi
+    "$RESUME" || install_state_unfinished_hint
   fi
   if [ -n "$NATIVE_STAGE_PARENT" ] && [ -d "$NATIVE_STAGE_PARENT" ]; then rm -rf -- "$NATIVE_STAGE_PARENT"; fi
   if [ -n "$TEMP_DIR" ] && [ -d "$TEMP_DIR" ]; then rm -rf -- "$TEMP_DIR"; fi
@@ -728,6 +732,13 @@ preflight_os_tier() {
     ubuntu)
       case "$version" in
         24.04) printf 'official\n'; return ;;
+        26.04)
+          if [ "$role" = node ]; then
+            printf 'compatible\n'
+          else
+            printf 'unsupported:%s\n' "$(msg '主控暂不支持 Ubuntu 26.04，仅原生节点可用' 'the control plane does not support Ubuntu 26.04; only native nodes can use it')"
+          fi
+          return ;;
         22.04|20.04) printf 'compatible\n'; return ;;
         18.04)
           # Node: setpriv package + a pidfd kernel (HWE 5.4). Control waits for the
@@ -750,7 +761,9 @@ preflight_os_tier() {
 }
 
 preflight_check_os() {
-  local role=$1 name tier
+  local role=$1 name tier versions=22.04/20.04
+  PREFLIGHT_ROLE=$role
+  if [ "$role" = node ]; then versions=26.04/22.04/20.04/18.04; fi
   PREFLIGHT_OS_ID=$(preflight_os_release_value ID)
   PREFLIGHT_OS_VERSION=$(preflight_os_release_value VERSION_ID)
   name=$(preflight_os_release_value PRETTY_NAME)
@@ -764,7 +777,7 @@ preflight_check_os() {
     compatible) preflight_record warn 操作系统 "${name:-$PREFLIGHT_OS_ID $PREFLIGHT_OS_VERSION}$(msg '（兼容支持：已在容器内验证依赖安装，整机安装未逐版本实测）' ' (compatible: dependency installation verified in containers, full installs not tested on every release)')" \
       "$(msg '生产环境建议使用 Ubuntu 24.04；继续安装请确认' 'Ubuntu 24.04 is recommended for production; confirm to continue')" ;;
     *) preflight_record fail 操作系统 "${name:-$PREFLIGHT_OS_ID $PREFLIGHT_OS_VERSION}$(msg '：' ': ')${tier#unsupported:}" \
-      "$(msg '请改用 Ubuntu 24.04（推荐）、Ubuntu 22.04/20.04、Debian 10–13 或 Rocky/AlmaLinux/RHEL 8/9/10' 'use Ubuntu 24.04 (recommended), Ubuntu 22.04/20.04, Debian 10–13 or Rocky/AlmaLinux/RHEL 8/9/10')" ;;
+      "$(msg "请改用 Ubuntu 24.04（推荐）、Ubuntu $versions、Debian 10–13 或 Rocky/AlmaLinux/RHEL 8/9/10" "use Ubuntu 24.04 (recommended), Ubuntu $versions, Debian 10–13 or Rocky/AlmaLinux/RHEL 8/9/10")" ;;
   esac
 }
 
@@ -949,6 +962,7 @@ preflight_check_disk() {
 
 preflight_systemd_minimum() {
   case "$PREFLIGHT_OS_ID:${PREFLIGHT_OS_VERSION%%.*}" in
+    ubuntu:26) printf 259 ;;
     ubuntu:24) printf 255 ;;
     ubuntu:22) printf 249 ;;
     ubuntu:20) printf 245 ;;
@@ -982,6 +996,9 @@ preflight_check_systemd() {
     preflight_record fail systemd "$(msg '无法识别 systemd 版本' 'cannot detect the systemd version')"
   elif [ "$version" -lt 219 ]; then
     preflight_record fail systemd "$(msg "版本 ${version}，低于 219" "version $version is older than 219")" "$(msg '请升级系统' 'upgrade the system')"
+  elif [ "$PREFLIGHT_ROLE" = node ] && [ "$version" -lt "$minimum" ]; then
+    # The signed Agent package rejects older versions before installing.
+    preflight_record fail systemd "$(msg "版本 $version，低于 $minimum" "version $version is older than $minimum")" "$(msg '请升级到该发行版要求的 systemd 版本' 'upgrade systemd to the version required by this distribution')"
   elif [ "$version" -lt "$minimum" ]; then
     # Older systemd: units get a compatibility drop-in (systemd-compat.sh) and
     # unknown hardening directives are ignored by systemd itself.
@@ -1717,9 +1734,15 @@ run_preflight() {
   preflight_check_systemd
   preflight_check_coexistence node
   if "$RESUME"; then
-    preflight_record pass 端口占用 "$(msg '续装：跳过（端口可能由上次安装启动的服务占用）' 'resume: skipped (the ports may be held by services the previous attempt started)')"
+    preflight_record pass 端口占用 "$(msg '续装：取得安装锁后检查端口归属' 'resume: verify port owners after taking the install lock')"
   else
-    preflight_check_ports 80:网站HTTP 443:网站HTTPS 18080:本机健康检查 18443:本机证书服务
+    conflict_collect preflight
+    if conflict_any; then
+      conflict_report
+      preflight_record fail 端口占用 "$(msg '请核对上方的安装冲突汇总' 'see the install conflict summary above')"
+    else
+      preflight_record pass 端口占用 "$(msg '所需端口均空闲' 'required ports are free')"
+    fi
   fi
   preflight_check_commands bash awk sed grep df uname id 'apt-get|dnf' -- curl jq openssl sha256sum systemctl file python3 \
     flock timeout getent groupadd useradd passwd ip perl setpriv od systemd-sysusers systemd-tmpfiles
@@ -1753,40 +1776,163 @@ check_gateway_reachable() {
     warn "$(msg "无法连接节点注册端口 ${address}；请确认主控已放行 TCP ${port}（以及节点通道 ${GATEWAY_ADDRESS}），否则注册会失败" "cannot reach the node enrollment port ${address}; make sure the control plane allows TCP ${port} (and the node channel ${GATEWAY_ADDRESS}) or enrollment will fail")"
 }
 
-assert_blank_host() {
-  [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || fail 'native node first install requires Linux x86_64'
-  case "$(preflight_os_tier node "$(preflight_os_release_value ID)" "$(preflight_os_release_value VERSION_ID)")" in
-    official|compatible) ;;
-    *) fail 'native node first install requires Ubuntu 24.04/22.04/20.04/18.04, Debian 10-13 or Rocky/AlmaLinux/RHEL 8/9/10' ;;
-  esac
-  if [ ! -d /run/systemd/system ] || ! command -v systemctl >/dev/null || ! command -v flock >/dev/null; then
-    fail 'systemd and flock are required'
-  fi
-  local lock=/run/lock/cdnca-native-node-install.lock path unit
-  if [ ! -e "$lock" ] && [ ! -L "$lock" ]; then (set -o noclobber; : >"$lock") || fail 'cannot create node install lock'; fi
-  [ ! -L "$lock" ] && [ -f "$lock" ] && [ "$(stat -c '%u:%h:%a' "$lock")" = '0:1:600' ] || fail 'unsafe node install lock'
-  exec 9>>"$lock"
-  flock -n 9 || fail 'another node installation is running'
-  if "$RESUME"; then install_state_check_resumable; fi
+# Take one snapshot for all required ports. Retain every listener, including
+# rows without process details. Only print bounded, plain process names.
+conflict_port_owners() {
+  ss -ltnp 2>/dev/null | awk '
+    $4 ~ /:(80|443|18080|18443)$/ {
+      port = $4; sub(/^.*:/, "", port)
+      data = $0; sub(/[[:space:]]+$/, "", data)
+      if (!sub(/^.*[[:space:]]users:\(/, "", data)) { print port, "?"; next }
+      while (match(data, /^\("[a-zA-Z0-9_.+-]+",pid=[1-9][0-9]*,fd=[0-9]+\)/)) {
+        item = substr(data, 3, RLENGTH-2)
+        data = substr(data, RLENGTH+1)
+        sub(/",pid=/, "(pid=", item); sub(/,fd=.*/, ")", item)
+        print port, item
+        if (!sub(/^,/, "", data)) break
+      }
+      if (data != ")") print port, "?"
+    }' | sort -u
+}
+
+# The Agent owns the OpenResty master. Trust an active executable inode,
+# never a process name, a shared cgroup, or just a path under a release.
+conflict_port_ownership() {
+  local owner pid exe result=own
+  [ -n "$1" ] || { printf unknown; return; }
+  while read -r owner; do
+    if [ "$owner" = '?' ]; then result=unknown; continue; fi
+    pid=${owner##*pid=}; pid=${pid%)}
+    exe="/proc/$pid/exe"
+    if [ ! -e "$exe" ]; then result=unknown
+    elif [ ! "$exe" -ef "$AGENT_BINARY" ] && [ ! "$exe" -ef "$NATIVE_ROOT/current/runtime/openresty/nginx/sbin/nginx" ] &&
+      [ ! "$exe" -ef "$NATIVE_ROOT/current/runtime/openresty/bin/openresty" ]; then
+      printf foreign; return
+    fi
+  done <<<"$1"
+  printf '%s' "$result"
+}
+
+# Only busy ports require an early report. Check everything under the lock
+# again before starting, including any changes since the preflight.
+conflict_collect() {
+  local listening entry port label owners ownership owner_label path unit state snapshot=unread
+  CONFLICT_PORTS=() CONFLICT_OWN_PATHS=() CONFLICT_FOREIGN_PATHS=()
+  CONFLICT_OWN_UNITS=() CONFLICT_FOREIGN_UNITS=() CONFLICT_UNKNOWN_UNITS=()
+  listening=" $(preflight_listening_ports | tr '\n' ' ') "
+  for entry in 80:网站HTTP 443:网站HTTPS 18080:本机健康检查 18443:本机证书服务; do
+    port=${entry%%:*}; label=${entry#*:}
+    case "$listening" in *" $port "*) ;; *) continue ;; esac
+    if [ "$snapshot" = unread ]; then snapshot=$(conflict_port_owners) || snapshot=''; fi
+    owners=$(awk -v port="$port" '$1 == port {print $2}' <<<"$snapshot")
+    ownership=$(conflict_port_ownership "$owners")
+    if "$RESUME" && [ "$ownership" = own ]; then continue; fi
+    case "$ownership" in
+      own) owner_label=$(msg '归属：CDNCA' 'owner: CDNCA') ;;
+      foreign) owner_label=$(msg '归属：非 CDNCA' 'owner: not CDNCA') ;;
+      *) owner_label=$(msg '归属：未能确认' 'owner: unconfirmed') ;;
+    esac
+    owners=${owners//$'\n'/,}
+    CONFLICT_PORTS+=("$port$(msg '（' ' (')$(preflight_label "$label")$(msg '）' ')') [${owner_label}]${owners:+: $owners}")
+  done
+  if [ "${1:-}" = preflight ] && [ "${#CONFLICT_PORTS[@]}" -eq 0 ]; then return 0; fi
   for path in "$INSTALL_STATE_DIR" "$NATIVE_ROOT" "$LEGACY_INSTALL_ROOT" "$CONFIG_DIR" "$STATE_ROOT" "$NODE_MONITORING_DIR" /var/lib/cdnca-edge-agent \
     /var/lib/site-runtime /var/log/cdnca-edge-agent /usr/local/openresty /usr/local/share/cdnca /opt/cdnca/l4geo /usr/sbin/nginx \
     "$PACKAGE_RELEASE_ROOT" "$PACKAGING_LIBEXEC" "$HELPER_BINARY" /var/lib/cdnca-edge-agent-backups \
     /var/lib/cdnca-edge-agent-packaging /var/lib/cdnca-edge-agent-helper; do
     if [ ! -e "$path" ] && [ ! -L "$path" ]; then continue; fi
-    if "$RESUME"; then resume_owned_path "$path" || fail "resume refused: ${path} was not left by this installer"; continue; fi
-    install_state_unfinished_hint
-    fail "first install refused: existing path ${path}"
+    if resume_owned_path "$path"; then
+      "$RESUME" || CONFLICT_OWN_PATHS+=("$path")
+    elif ! "$RESUME" && [ "$path" = "$LEGACY_INSTALL_ROOT" ] && [ ! -L "$path" ]; then
+      CONFLICT_OWN_PATHS+=("$path")
+    else
+      CONFLICT_FOREIGN_PATHS+=("$path")
+    fi
   done
   # cdnca-openresty-native.service: a leftover would start a second OpenResty
   # on the ports the dynamic routing runtime binds.
   for unit in "$SERVICE_NAME.service" cdnca-openresty-native.service cdnca-openresty.service openresty.service nginx.service \
     cdnca-edge-agent-helper.service cdnca-edge-agent-helper.socket; do
-    [ "$(systemctl show "$unit" --property=LoadState --value)" != not-found ] || continue
-    # Resume: only the Agent and helper units the packaging/helper steps installed.
-    if "$RESUME" && [[ "$unit" = "$SERVICE_NAME.service" || "$unit" = cdnca-edge-agent-helper.* ]]; then continue; fi
-    install_state_unfinished_hint
-    fail "first install refused: existing service ${unit}"
+    if [ -e "/etc/systemd/system/$unit" ] || [ -L "/etc/systemd/system/$unit" ]; then
+      CONFLICT_FOREIGN_UNITS+=("/etc/systemd/system/$unit"); continue
+    fi
+    if ! state=$(systemctl show "$unit" --property=LoadState --value 2>/dev/null) || [ -z "$state" ]; then
+      CONFLICT_UNKNOWN_UNITS+=("$unit"); continue
+    fi
+    [ "$state" != not-found ] || continue
+    if "$RESUME" && [ "$state" = loaded ] && [[ "$unit" = "$SERVICE_NAME.service" || "$unit" = cdnca-edge-agent-helper.* ]]; then continue; fi
+    case "$unit" in
+      openresty.service|nginx.service) CONFLICT_FOREIGN_UNITS+=("$unit") ;;
+      *) CONFLICT_OWN_UNITS+=("$unit") ;;
+    esac
   done
+}
+
+conflict_any() {
+  [ "${#CONFLICT_PORTS[@]}" -gt 0 ] || [ "${#CONFLICT_OWN_PATHS[@]}" -gt 0 ] ||
+    [ "${#CONFLICT_FOREIGN_PATHS[@]}" -gt 0 ] || [ "${#CONFLICT_OWN_UNITS[@]}" -gt 0 ] ||
+    [ "${#CONFLICT_FOREIGN_UNITS[@]}" -gt 0 ] || [ "${#CONFLICT_UNKNOWN_UNITS[@]}" -gt 0 ]
+}
+
+# Print every collected conflict, one per line with its owner, so one run
+# shows the whole picture instead of failing on the first item, then what to
+# check next. No cleanup is suggested: a port or path alone cannot tell
+# whether an item still serves traffic or holds the only copy of something.
+conflict_report() {
+  local item
+  conflict_any || return 0
+  printf '[cdnca-edge] %s\n' "$(msg '安装冲突汇总（只读检查，未修改本机；仅凭端口/路径不能判断能否清理）：' 'install conflict summary (read-only check, this host was not modified; a port or path alone cannot tell whether it may be cleaned up):')" >&2
+  for item in ${CONFLICT_PORTS[@]+"${CONFLICT_PORTS[@]}"}; do
+    printf '[cdnca-edge]   %s %s\n' "$(msg '端口占用' 'port in use')" "$item" >&2
+  done
+  for item in ${CONFLICT_OWN_UNITS[@]+"${CONFLICT_OWN_UNITS[@]}"}; do
+    printf '[cdnca-edge]   %s %s\n' "$(msg '服务 [归属：CDNCA]' 'service [owner: CDNCA]')" "$item" >&2
+  done
+  for item in ${CONFLICT_OWN_PATHS[@]+"${CONFLICT_OWN_PATHS[@]}"}; do
+    printf '[cdnca-edge]   %s %s\n' "$(msg '路径 [归属：CDNCA]' 'path [owner: CDNCA]')" "$item" >&2
+  done
+  for item in ${CONFLICT_FOREIGN_UNITS[@]+"${CONFLICT_FOREIGN_UNITS[@]}"}; do
+    printf '[cdnca-edge]   %s %s\n' "$(msg '服务 [归属：非 CDNCA]' 'service [owner: not CDNCA]')" "$item" >&2
+  done
+  for item in ${CONFLICT_FOREIGN_PATHS[@]+"${CONFLICT_FOREIGN_PATHS[@]}"}; do
+    printf '[cdnca-edge]   %s %s\n' "$(msg '路径 [归属：非 CDNCA]' 'path [owner: not CDNCA]')" "$item" >&2
+  done
+  for item in ${CONFLICT_UNKNOWN_UNITS[@]+"${CONFLICT_UNKNOWN_UNITS[@]}"}; do
+    printf '[cdnca-edge]   %s %s\n' "$(msg '服务 [归属：未能确认]' 'service [owner: unconfirmed]')" "$item" >&2
+  done
+  printf '[cdnca-edge]   %s\n' "$(msg '下一步核对：确认服务归属和业务影响，在线节点先排流并保留可恢复副本。' 'Next checks: verify ownership and impact. Drain traffic and keep a recoverable copy first.')" >&2
+  if [ "${#CONFLICT_OWN_UNITS[@]}" -gt 0 ] || [ "${#CONFLICT_OWN_PATHS[@]}" -gt 0 ]; then
+    printf '[cdnca-edge]   %s\n' "$(existing_node_help)" >&2
+  fi
+}
+
+existing_node_help() {
+  msg '使用可信脚本执行 install-node.sh check 自检。同一主控换机时，在节点列表选择「更多 → 重装此节点」获取重装命令，仅在空白机执行，注册成功即吊销旧证书。换主控请用空白机向新主控注册。' 'Run install-node.sh check with a trusted installer. On the same controller, choose Nodes → More → Reinstall this node. Run the command only on a clean host. Enrollment revokes the old certificate. For a different controller, register a clean host with it.'
+}
+
+assert_blank_host() {
+  [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || fail 'native node first install requires Linux x86_64'
+  case "$(preflight_os_tier node "$(preflight_os_release_value ID)" "$(preflight_os_release_value VERSION_ID)")" in
+    official|compatible) ;;
+    *) fail 'native node first install requires Ubuntu 26.04/24.04/22.04/20.04/18.04, Debian 10-13 or Rocky/AlmaLinux/RHEL 8/9/10' ;;
+  esac
+  if [ ! -d /run/systemd/system ] || ! command -v systemctl >/dev/null || ! command -v flock >/dev/null; then
+    fail 'systemd and flock are required'
+  fi
+  local lock=/run/lock/cdnca-native-node-install.lock path
+  if [ ! -e "$lock" ] && [ ! -L "$lock" ]; then (set -o noclobber; : >"$lock") || fail 'cannot create node install lock'; fi
+  [ ! -L "$lock" ] && [ -f "$lock" ] && [ "$(stat -c '%u:%h:%a' "$lock")" = '0:1:600' ] || fail 'unsafe node install lock'
+  exec 9>>"$lock"
+  flock -n 9 || fail 'another node installation is running'
+  if "$RESUME"; then install_state_check_resumable; fi
+  # Collect every conflict before refusing, so one run lists them all
+  # (issue #20: reporting one path per run took five attempts).
+  conflict_collect
+  if conflict_any; then
+    conflict_report
+    if "$RESUME"; then fail "$(msg '续装已停止，请核对上方冲突' 'resume refused: check the conflicts above')"; fi
+    fail "$(msg '首次安装已停止，请核对上方冲突' 'first install refused: check the conflicts above')"
+  fi
   for path in /opt /usr/local /usr/local/share /etc/systemd/system /opt/cdnca; do
     if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then fail 'unsafe installation parent'; fi
   done
@@ -1813,16 +1959,20 @@ install_state_add() { [ ! -f "$INSTALL_STATE_FILE" ] || printf '%s\n' "$1" >>"$I
 install_state_has() { grep -Fxq -- "$1" "$INSTALL_STATE_FILE" 2>/dev/null; }
 install_state_value() { sed -n "s/^$1=//p" "$INSTALL_STATE_FILE" 2>/dev/null | tail -n 1; }
 
+install_state_valid() {
+  [ ! -L "$INSTALL_STATE_DIR" ] && [ -f "$INSTALL_STATE_FILE" ] && [ ! -L "$INSTALL_STATE_FILE" ] &&
+    [ "$(stat -c '%u:%h:%a' "$INSTALL_STATE_FILE")" = '0:1:600' ] && [ "$(head -n 1 "$INSTALL_STATE_FILE")" = "$INSTALL_STATE_SCHEMA" ]
+}
+
 install_state_unfinished_hint() {
-  [ -f "$INSTALL_STATE_FILE" ] && ! install_state_has step=done || return 0
-  warn "$(msg "上次节点安装未完成（${INSTALL_STATE_FILE}）：修复失败原因后，在原安装命令最后一个参数后面加上 --resume 续装（控制台复制的命令外面有括号，--resume 要在右括号 ) 之前），已完成的步骤会跳过" "the previous node installation did not finish (${INSTALL_STATE_FILE}): fix the cause and add --resume after the last argument of the original install command (keep it before the closing ) of the command copied from the console); finished steps are skipped")"
+  install_state_valid && ! install_state_has step=done || return 0
+  warn "$(msg '上次节点安装未完成：处理错误后在原命令末尾加上 --resume（如有外层括号，放在右括号前）。已完成的步骤会跳过。' 'The previous installation is unfinished. Fix the error and append --resume inside the closing parenthesis of the original command. Completed steps are skipped.')"
 }
 
 install_state_check_resumable() {
   [ -f "$INSTALL_STATE_FILE" ] || fail "$(msg "无法续装：本机没有安装记录 ${INSTALL_STATE_FILE}，--resume 只用于本安装器上次未完成的安装" "cannot resume: no install record ${INSTALL_STATE_FILE} on this host; --resume only continues an unfinished installation by this installer")"
-  [ ! -L "$INSTALL_STATE_DIR" ] && [ ! -L "$INSTALL_STATE_FILE" ] && [ "$(stat -c '%u:%h:%a' "$INSTALL_STATE_FILE")" = '0:1:600' ] &&
-    [ "$(head -n 1 "$INSTALL_STATE_FILE")" = "$INSTALL_STATE_SCHEMA" ] || fail "unsafe or unknown install record ${INSTALL_STATE_FILE}"
-  ! install_state_has step=done || fail "$(msg '本机节点已安装完成，无需续装；如需重装，请先在管理端删除该节点并清理本机' 'this node installation already finished; to reinstall, delete the node in the console and clean this host first')"
+  install_state_valid || fail "unsafe or unknown install record ${INSTALL_STATE_FILE}"
+  ! install_state_has step=done || fail "$(msg '本机节点已安装完成，无需续装。' 'This installation already finished. ')$(existing_node_help)"
   log "$(msg "续装上次未完成的节点安装（${INSTALL_STATE_FILE}）" "resuming the unfinished node installation (${INSTALL_STATE_FILE})")"
 }
 
@@ -2799,7 +2949,7 @@ activate_native_package() {
     # release must equal what this run downloaded and verified again.
     recorded=$(install_state_value manifest_sha256)
     [ -z "$recorded" ] || [ "$recorded" = "$NATIVE_MANIFEST_SHA" ] ||
-      fail "$(msg "本次下载的节点安装包（${NATIVE_MANIFEST_SHA}）与上次未完成安装的（${recorded}）不同：管理端已发布新版本，无法续装；请先清理本机后全新安装" "the downloaded node package (${NATIVE_MANIFEST_SHA}) differs from the one of the unfinished installation (${recorded}): the console published a new release, resume is impossible; clean this host and install fresh")"
+      fail "$(msg "节点包摘要 ${NATIVE_MANIFEST_SHA} 与上次安装的 ${recorded} 不同。保留原机数据，改用上次的签名包续装，或在空白机重新安装。" "The node package digest ${NATIVE_MANIFEST_SHA} differs from ${recorded} used for the unfinished install. Preserve the original data and resume with the same signed package, or use a clean host.")"
     [ -n "$recorded" ] || install_state_add "manifest_sha256=${NATIVE_MANIFEST_SHA}"
     mkdir -p "${NATIVE_ROOT}/releases"
     chmod 0755 "$NATIVE_ROOT" "${NATIVE_ROOT}/releases"
@@ -3174,7 +3324,7 @@ register_node() {
   rm -f -- "$response"
   case "$code" in
     invalid_registration_credential) fail "$(msg '节点注册凭据无效或已被重置，请从管理端「节点安装命令」重新复制最新命令' 'the node registration credential is invalid or was reset; copy the latest command from "Install node" in the console')" ;;
-    node_already_registered) fail "$(msg '本机已注册到管理端（已完成注册或已初始化）。重装本机并沿用原节点的全部配置：在管理端「节点列表」该节点「更多 → 重装此节点」获取重装命令，在本机执行' 'this host is already registered (registered or initialised). To reinstall it and keep all of the node'"'"'s settings, open Nodes in the console, choose More -> Reinstall this node on that node, and run the reinstall command shown there on this host')" ;;
+    node_already_registered) fail "$(msg '本机已注册。' 'This host is already registered. ')$(existing_node_help)" ;;
     node_registration_rate_limited) fail "$(msg '注册请求过于频繁，请 1 分钟后重试' 'too many registration requests; retry in a minute')" ;;
     node_registration_limit) fail "$(msg '待初始化节点过多，请先在管理端处理「待初始化」列表' 'too many pending nodes; handle the "Pending" list in the console first')" ;;
     node_registration_unavailable) fail "$(msg '管理端未启用节点注册，请检查主控配置' 'node registration is disabled on the console; check the control plane configuration')" ;;
@@ -3226,7 +3376,7 @@ recover_registered_identity() {
   if ! "$AGENT_BINARY" enroll --recover-from-response "$response" --identity-dir "$IDENTITY_DIR" \
     --machine-id-file /etc/machine-id >"${TEMP_DIR}/enrollment-result.json"; then
     rm -f -- "$response"
-    fail "$(msg '续装：主控返回的身份与本机保存的密钥不匹配，请到管理端删除该节点后重装' 'resume: the identity from the control plane does not match the saved key; delete the node in the console and reinstall')"
+    fail "$(msg '续装时发现已签发的身份与本机密钥不匹配。请核对主控、节点及原备份，保留本机待恢复的密钥。' 'The issued identity does not match the pending keys on this host. Keep the keys and verify the controller, node and original backup.')"
   fi
   rm -f -- "$response"
   [ -f "${IDENTITY_DIR}/identity.json" ] || fail 'identity recovery returned without an identity file'
@@ -4143,7 +4293,7 @@ main() {
     # A one-time token is consumed by the enrollment it started; the
     # controller cannot hand that identity back without a reusable credential.
     if "$RESUME" && [ -d "${IDENTITY_DIR}.enrolling" ] && [ -z "$REGISTRATION_KEY" ]; then
-      warn "$(msg '续装：上次的身份申请未完成，用一次性安装令牌安装的节点无法从主控取回已签发的身份；若下面注册失败，请到管理端删除该节点后重装' 'resume: the previous identity request did not finish and a node installed with a one-time token cannot fetch the issued identity back; if the registration below fails, delete the node in the console and reinstall')"
+      warn "$(msg '一次性安装令牌无法取回已签发的身份。若注册未能完成，请先核对主控中的签发记录。' 'A one-time token cannot retrieve a previously issued identity. If registration fails, check the enrollment history first.')"
     fi
     if [ -n "$REGISTRATION_KEY" ]; then register_node; fi
     enroll

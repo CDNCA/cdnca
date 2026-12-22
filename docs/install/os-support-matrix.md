@@ -1,17 +1,18 @@
 # 主控与节点操作系统支持矩阵
 
-更新：2026-10-17（r135-osmatrix）。分级在代码里只有一个真源：`scripts/lib/install-preflight.sh` 的 `preflight_os_tier`。主控 `install-control.sh` 和节点 `install-node.sh` 都逐字嵌入同一份检测，嵌入由 `node scripts/sync-install-preflight.mjs` 同步。改分级时，本文、该函数、节点包 `agents/edge-agent/packaging/scripts/lib.sh` 的 `validate_supported_host_facts`，以及四个签名辅助脚本的主机白名单都要一起改。`tests/install-preflight.test.mjs` 会校验这些地方保持一致。
+更新：2026-12-22。原生安装器的系统分级由 `scripts/lib/install-preflight.sh` 的 `preflight_os_tier` 统一判定。主控 `install-control.sh` 和节点 `install-node.sh` 都逐字嵌入同一份检测，嵌入由 `node scripts/sync-install-preflight.mjs` 同步。改分级时，按适用角色核对本文、该函数、节点包 `agents/edge-agent/packaging/scripts/lib.sh` 的 `validate_supported_host_facts` 以及主控签名辅助脚本的主机白名单。`tests/install-preflight.test.mjs` 会校验这些地方保持一致。
 
 ## 1. 结论
 
 - 正式支持：整机安装和升级都在实机上验收过。
-- 兼容支持：依赖安装和服务启动都在 systemd 容器里（systemd 为 PID 1）实测过，整机安装还没在实机上验收。安装前检测对这类系统给出“警告”，需要用户确认，或加 `--yes` 跳过确认。
+- 兼容支持：部分环境或版本已验证，当前版本整机首装与升级仍需实机验收。安装前检测对这类系统给出“警告”，交互安装时需要用户确认，或加 `--yes` 跳过确认。
 - 不支持：安装前检测直接判“不通过”，并说明原因。
 
 | 系统 | 主控 | 节点 | 依赖来源 / 说明 |
 | --- | --- | --- | --- |
 | Ubuntu 24.04 | 正式 | 正式 | PGDG 17.11、发行版 ClamAV/Redis/nginx |
-| Ubuntu 22.04 | 兼容 | 兼容 | 同上 |
+| Ubuntu 26.04 | 不支持 | 兼容 | 仅原生节点安装器，systemd ≥ 259。PR #25 作者反馈 26.04.1 上 Agent 1.0.56 可首装、注册并持续在线；当前版本尚未完成该实机验收。独立 DEB 包仍仅支持 Debian 12 和 Ubuntu 24.04 |
+| Ubuntu 22.04 | 兼容 | 兼容 | PGDG 17.11、发行版 ClamAV/Redis/nginx |
 | Ubuntu 20.04 | 兼容 | 兼容 | 可移植 PostgreSQL 17.11 与 ClamAV 1.4.6（见 4.3）；节点要求内核 5.4（GA 内核即可） |
 | Debian 12 / 13 | 兼容 | 兼容 | PGDG 17.11、发行版 ClamAV |
 | Debian 10 / 11 | 兼容 | 兼容（内核见右） | 可移植 PostgreSQL 与 ClamAV。软件源必须已经指向 archive.debian.org（安装器不改宿主的 apt 源）。节点：Debian 11 的 5.10 内核可直接用；Debian 10 的 4.19 内核没有 pidfd，需要 backports 内核 |
@@ -30,7 +31,7 @@
 | --- | --- | --- | --- |
 | Ed25519 签名与验签 | 激活证明、整包与节点包验签、节点回执 | 不依赖系统 openssl | 安装器自带静态 Go 工具 `tools/ed25519-tool`，随签名包下发，使用前比对写在安装器里的 sha256（`docs/install/ed25519-tool-security.md`） |
 | X.509（自签 CA、回环证书） | `install-control.sh` `generate_ca`、`install-rustfs.py` `create_tls`、`configure-native-upgrade.py` | OpenSSL 1.0.2 及以上 | 统一用 CSR + `x509 -req -extfile` 或配置文件写扩展，verify 的隔离参数按版本添加。OpenSSL 1.0.2 不支持 IP 名称约束，在这个版本上 RustFS CA 只约束 DNS:localhost |
-| systemd | 全部服务单元 | 219 及以上 | 低于发行版下限时，由 `scripts/lib/systemd-compat.sh` 生成兼容 drop-in（不改单元本体）。安装前检测提示“沙箱加固降级”，并列出被忽略的指令 |
+| systemd | 全部服务单元 | 主控至少 219，节点见第 3 节发行版下限 | 主控低于发行版下限时，由 `scripts/lib/systemd-compat.sh` 生成兼容 drop-in，预检提示“沙箱加固降级”。节点低于包要求时直接拒绝安装 |
 | 内核 pidfd（只有节点需要） | Agent 只通过 `pidfd_open`/`pidfd_send_signal` 给 OpenResty 发信号，刻意没有 kill(2) 回退，避免 PID 复用 | 5.3 及以上，或带回移植的内核（用 perl syscall 434 实测） | 5.3–5.9 给警告；cgroup v1 给警告（Agent 能读两种层级） |
 | Python | 主控签名辅助脚本、两个安装器里的内嵌脚本 | 3.6 及以上 | Python 3.6–3.13 在容器里跑过单测（见第 6 节）。3.5 没有 f-string，16.04 和 Debian 9 因此不支持 |
 | PostgreSQL 17.11 | 主控本机数据库 | 有 PGDG 包就用包，否则用可移植构建 | `scripts/native-runtime/build-portable-postgresql.sh`：在 manylinux2014（glibc 2.17）里从源码构建，只依赖 glibc 和 zlib，可复现构建，sha256 `e58f3452…` |
@@ -53,7 +54,7 @@ EL8 的 4.18 内核是否带 pidfd 回移植，以安装前检测的实测为准
 | root、x86_64 | 必须 | 必须 | 安装包只有 amd64；主控还要求 SSE4.2 |
 | 操作系统 | 第 1 节 | 第 1 节 | `preflight_os_tier` |
 | 内核 | 低于 4.18 警告 | 低于 5.3 时实测 pidfd：支持则警告，不支持则不通过；5.3–5.9 警告；cgroup v1 警告 | 第 2 节 |
-| systemd | 必须是 PID 1；低于 219 不通过；低于该发行版的下限警告“沙箱加固降级”并列出缺少的指令 | 同左 | 下限：24.04 为 255，22.04 为 249，20.04 为 245，18.04 为 237，Debian 10/11/12/13 为 241/247/252/257，EL8/9/10 为 239/252/257 |
+| systemd | 必须是 PID 1；低于 219 不通过；低于该发行版的下限警告“沙箱加固降级”并列出缺少的指令 | 必须是 PID 1；低于发行版下限不通过 | 下限：26.04 为 259（仅节点），24.04 为 255，22.04 为 249，20.04 为 245，18.04 为 237，Debian 10/11/12/13 为 241/247/252/257，EL8/9/10 为 239/252/257 |
 | CPU 核数 | 少于 4 核警告 | 少于 4 核警告 | 推荐配置：主控至少 4 核 16G、规模大 8 核 32G；节点 4 核 8G 起、大缓存或高并发 4 核 16G |
 | 内存 | 低于 3.5G 不通过，低于 14.7G（推荐 16G）警告 | 低于 0.9G 不通过（内存加 Swap 达到 2.8G 时改为警告），低于 7.3G（推荐 8G）警告 | 最低值不变，只上调推荐提示。按标称值的约 90% 判断（内核会保留一部分） |
 | 磁盘 | 低于 10G 不通过，低于 40G 警告 | 低于 2G 不通过，低于 10G 警告 | PG+ClickHouse+病毒库；节点按 5 个版本 × 272 MiB + 512 MiB 计算 |

@@ -33,15 +33,23 @@ assert_reason() {
 # This static driver is architecture-independent. Real Debian/Ubuntu systemd
 # execution remains a separate, explicit infrastructure gate.
 sh -c '. "$1"; validate_supported_host_facts debian 12 6.1.0 252 unified' sh "${lib}"
+# Ubuntu 26.04 is a compatible node host (systemd floor 259); the interim
+# 25.x releases stay unsupported, as does 26.04 below its systemd floor.
+sh -c '. "$1"; validate_supported_host_facts ubuntu 26.04 6.14.0 259 unified' sh "${lib}"
+assert_reason HOST_UNSUPPORTED_DISTRIBUTION ubuntu 25.04 6.14.0 257 unified
+assert_reason HOST_UNSUPPORTED_DISTRIBUTION ubuntu 25.10 6.17.0 258 unified
+assert_reason HOST_SYSTEMD_TOO_OLD ubuntu 26.04 6.14.0 258 unified
 sh -c '. "$1"; validate_supported_host_facts ubuntu 24.04 6.8.0 255 unified' sh "${lib}"
 sh -c '. "$1"; validate_supported_host_facts ubuntu 22.04 5.15.0 249 unified' sh "${lib}"
 sh -c '. "$1"; validate_supported_host_facts debian 13 6.12.0 257 unified' sh "${lib}"
 sh -c '. "$1"; validate_supported_host_facts rocky 9.4 5.14.0 252 unified' sh "${lib}"
 sh -c '. "$1"; validate_supported_host_facts almalinux 10.0 6.12.0 257 unified' sh "${lib}"
 sh -c '. "$1"; validate_supported_host_facts rhel 9 5.14.0 252 unified' sh "${lib}"
-assert_reason HOST_UNSUPPORTED_DISTRIBUTION debian 11 6.1.0 252 unified
-assert_reason HOST_UNSUPPORTED_DISTRIBUTION ubuntu 20.04 5.15.0 245 unified
-assert_reason HOST_UNSUPPORTED_DISTRIBUTION rocky 8.9 5.14.0 239 unified
+# Compatible node hosts per docs/install/os-support-matrix.md (same tiers as
+# the installer preflight); these used to be asserted unsupported here.
+sh -c '. "$1"; validate_supported_host_facts debian 11 6.1.0 247 unified' sh "${lib}"
+sh -c '. "$1"; validate_supported_host_facts ubuntu 20.04 5.15.0 245 unified' sh "${lib}"
+sh -c '. "$1"; validate_supported_host_facts rocky 8.9 5.14.0 239 unified' sh "${lib}"
 assert_reason HOST_UNSUPPORTED_DISTRIBUTION centos 7 5.14.0 219 unified
 assert_reason HOST_SYSTEMD_TOO_OLD rocky 9.4 5.14.0 251 unified
 sh -c '. "$1"; validate_supported_host_facts debian 12 5.4.0 252 unified' sh "${lib}"
