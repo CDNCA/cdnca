@@ -84,12 +84,17 @@ const marketTenantName = (name: string) => name.startsWith('市场订阅 ')
 type SiteFilters = Omit<SiteListParams, 'page' | 'limit'>
 
 const siteUUIDPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+function siteIDField(text: string) {
+  const ids = text.split(/[\s,]+/).filter(Boolean)
+  if (!ids.length) return
+  return ids.every((id) => siteUUIDPattern.test(id)) ? 'site_ids' : 'site'
+}
+
 // 网站ID 未选联想项时按名称过滤——site_ids 里不是
 // UUID 列表的文本改发 site（域名或展示 ID）。
 function siteRequestFilters(filters: SiteFilters): SiteFilters {
   const next = { ...filters }
-  const ids = next.site_ids?.split(/[\s,]+/).filter(Boolean) ?? []
-  if (ids.length > 0 && !ids.every((id) => siteUUIDPattern.test(id))) {
+  if (next.site_ids && siteIDField(next.site_ids) === 'site') {
     next.site = next.site_ids
     delete next.site_ids
   }
@@ -2824,6 +2829,8 @@ function SiteListPageSession({
   const idSearches = useMemo<Partial<Record<keyof SiteFilters, ReturnType<typeof userSearch>>>>(() => role === 'admin'
     ? { owner: userSearch(idSearchToken), site_ids: siteSearch(idSearchToken, 'id') }
     : { site_ids: siteSearch(idSearchToken, 'id') }, [idSearchToken, role])
+  const filterSearch = (key: keyof SiteFilters, value = '') =>
+    key === 'site_ids' && siteIDField(value) === 'site_ids' ? undefined : idSearches[key]
 
   const removeAdvancedFilter = (key: string) => {
     const next = { ...advancedDraft }
@@ -2881,7 +2888,7 @@ function SiteListPageSession({
       field: options
         ? <Select aria-label={label} value={advancedDraft[key] ?? ''} options={options} onChange={(next: string) => updateDraft(key, next)} />
         : idSearches[key]
-          ? <IdOrNameInput aria-label={label} value={advancedDraft[key] ?? ''} placeholder={placeholder} freeText search={idSearches[key]} onChange={(next) => updateDraft(key, next)} />
+          ? <IdOrNameInput aria-label={label} value={advancedDraft[key] ?? ''} placeholder={placeholder} freeText search={filterSearch(key, advancedDraft[key])} onChange={(next) => updateDraft(key, next)} />
           : <Input aria-label={label} value={advancedDraft[key] ?? ''} placeholder={placeholder} onChange={(event) => updateDraft(key, event.target.value)} />,
     }
   })
@@ -3129,7 +3136,7 @@ function SiteListPageSession({
                   value={quickValue}
                   placeholder={t('search.quickPlaceholder')}
                   freeText
-                  search={idSearches[quickField]}
+                  search={filterSearch(quickField, quickValue)}
                   onChange={setQuickValue}
                   onPressEnter={() => runSearch()}
                 />

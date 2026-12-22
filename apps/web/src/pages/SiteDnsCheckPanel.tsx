@@ -410,7 +410,8 @@ function SiteDnsCheckTable({ onConfigureDnsApi, restore }: Props) {
         <Space.Compact className="site-dns-check-search">
           <Button tabIndex={-1} className="site-dns-check-addon">{t('dnsCheck.search.siteId')}</Button>
           <IdOrNameInput aria-label={t('dnsCheck.search.siteId')} value={siteIdDraft} placeholder={t('dnsCheck.search.siteIdPlaceholder')}
-            freeText isId={allUUIDs} search={siteOptions} onChange={setSiteIdDraft} onPressEnter={submitSearch} />
+            freeText isId={allUUIDs} search={allUUIDs(siteIdDraft) ? undefined : siteOptions}
+            onChange={setSiteIdDraft} onPressEnter={submitSearch} />
         </Space.Compact>
         <Button type="text" onClick={() => { setDomainDraft(''); setSiteIdDraft(''); setPage(1); setSearch({ domain: '', siteIds: '' }) }}>
           {t('dnsCheck.search.clear')}

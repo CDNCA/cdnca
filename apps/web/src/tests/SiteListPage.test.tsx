@@ -1273,8 +1273,15 @@ describe('SiteListPage', () => {
     await user.click(screen.getByRole('button', { name: '高级筛选' }))
     const advanced = screen.getByRole('group', { name: '高级筛选' })
     expect(within(advanced).queryByRole('combobox', { name: '基础套餐' })).not.toBeInTheDocument()
-    await user.type(within(advanced).getByRole('combobox', { name: '网站ID' }), 'example')
+    const siteInput = within(advanced).getByRole('combobox', { name: '网站ID' })
+    await user.type(siteInput, 'example')
     await waitFor(() => expect(siteQueries().at(-1)!.searchParams.get('site')).toBe('example'), { timeout: 2000 })
+    expect(siteQueries().some((url) => url.searchParams.get('domain') === 'example')).toBe(true)
+    const before = siteQueries().length
+    const ids = '11111111-1111-4111-8111-111111111111,22222222-2222-4222-8222-222222222222'
+    fireEvent.change(siteInput, { target: { value: ids } })
+    await waitFor(() => expect(siteQueries().at(-1)!.searchParams.get('site_ids')).toBe(ids), { timeout: 2000 })
+    expect(siteQueries()).toHaveLength(before + 1)
   })
 
   it('quick search stays in the row, the rest fold into 高级筛选 with count, tags and clear', async () => {
@@ -1378,8 +1385,6 @@ describe('SiteListPage', () => {
     await user.paste(value)
     await user.click(screen.getByRole('button', { name: '查询' }))
 
-    // Not the last /v1/sites call: site_ids suggestions (IdOrNameInput, 300 ms)
-    // also read /v1/sites (domain=) and may land after the list request.
     await waitFor(() => {
       const values = fetchSpy.mock.calls
         .map(([input]) => new URL(String(input), 'https://control.example'))
