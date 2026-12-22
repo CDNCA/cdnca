@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, vi } from 'vitest'
 
-import { ApiError } from '../api/auth'
+import { ApiError, responseApiError } from '../api/auth'
 import {
   certificatesApi,
   type CertificateAsset,
@@ -1735,6 +1735,90 @@ describe('CertificateListPage', () => {
 		expect(within(dialog).getByText('第 3 行含通配符域名，必须选择 DNS API')).toBeInTheDocument()
 		expect(create).not.toHaveBeenCalled()
 	})
+
+  it.each(['single', 'batch'])('shows DNS references and only disables the account after a separate confirmation (%s)', async (mode) => {
+    authenticate(['certificates.read', 'dns.read', 'dns.manage'])
+    vi.spyOn(certificatesApi, 'list').mockResolvedValue({ items: [] })
+    const first = { ...provider, name: 'First', id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }
+    const batch = mode === 'batch'
+    vi.spyOn(dnsApi, 'list').mockResolvedValue({ items: batch ? [first, provider] : [provider] })
+    const refusal = await responseApiError(new Response(JSON.stringify({ error: {
+      code: 'dns_provider_in_use', message: 'PRIVATE', details: { certificate_orders: 1, zones: 2, cname_references: 3 },
+    } }), { status: 409 }))
+    const remove = vi.spyOn(dnsApi, 'remove').mockRejectedValue(refusal)
+    if (batch) remove.mockResolvedValueOnce(undefined)
+    const update = vi.spyOn(dnsApi, 'update').mockResolvedValue({ ...provider, status: 'disabled', version: 3 })
+    const user = userEvent.setup()
+    renderWithProviders(<CertificateListPage />, ['/site/cert'])
+    await user.click(screen.getByRole('tab', { name: 'DNS API' }))
+    await screen.findByText(provider.name)
+    if (batch) {
+      for (const item of [first, provider]) {
+        const row = screen.getByText(item.name).closest('tr')!
+        await user.click(within(row).getByRole('checkbox'))
+      }
+      await user.click(screen.getByRole('button', { name: '删除选中' }))
+    } else {
+      await user.click(screen.getByRole('button', { name: '删除Cloudflare primary' }))
+    }
+    await user.click(await screen.findByRole('button', { name: '删除' }))
+    expect(await screen.findByText('证书订单：1')).toBeInTheDocument()
+    expect(screen.getByText('解析域：2')).toBeInTheDocument()
+    expect(screen.getByText('CNAME 引用：3')).toBeInTheDocument()
+    expect(screen.queryByText(/PRIVATE/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '禁用账号' }))
+    expect(await screen.findByText(/禁用后保存的凭据将失效/)).toBeInTheDocument()
+    expect(update).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: '确认禁用' }))
+    await waitFor(() => expect(update).toHaveBeenCalledWith(expect.any(String), provider.id, provider.provider_type,
+      { name: provider.name, expected_version: provider.version, status: 'disabled' }, expect.stringMatching(/^site-dns-api-update-/)))
+    expect(remove).toHaveBeenCalledTimes(batch ? 2 : 1)
+  })
+
+  it('stops a DNS batch deletion when the user signs out before the next request', async () => {
+    authenticate(['certificates.read', 'dns.read', 'dns.manage'])
+    vi.spyOn(certificatesApi, 'list').mockResolvedValue({ items: [] })
+    const second = { ...provider, name: 'Second', id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }
+    vi.spyOn(dnsApi, 'list').mockResolvedValue({ items: [provider, second] })
+    let complete!: () => void
+    const pending = new Promise<void>((resolve) => { complete = resolve })
+    const remove = vi.spyOn(dnsApi, 'remove').mockReturnValueOnce(pending).mockResolvedValue(undefined)
+    const user = userEvent.setup()
+    renderWithProviders(<CertificateListPage />, ['/site/cert'])
+    await user.click(screen.getByRole('tab', { name: 'DNS API' }))
+    await screen.findByText(provider.name)
+    await user.click(screen.getByRole('checkbox', { name: /选择当前页全部DNS API/ }))
+    await user.click(screen.getByRole('button', { name: '删除选中' }))
+    await user.click(await screen.findByRole('button', { name: '删除' }))
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      useSessionStore.getState().clearSession()
+      complete()
+      await pending
+    })
+    expect(remove).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries only the uncertain DNS batch deletion with the original request identity', async () => {
+    authenticate(['certificates.read', 'dns.read', 'dns.manage'])
+    vi.spyOn(certificatesApi, 'list').mockResolvedValue({ items: [] })
+    const second = { ...provider, name: 'Second', id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }
+    vi.spyOn(dnsApi, 'list').mockResolvedValue({ items: [provider, second] })
+    const remove = vi.spyOn(dnsApi, 'remove').mockRejectedValueOnce(new ApiError('timeout', 504)).mockResolvedValue(undefined)
+    const user = userEvent.setup()
+    renderWithProviders(<CertificateListPage />, ['/site/cert'])
+    await user.click(screen.getByRole('tab', { name: 'DNS API' }))
+    await screen.findByText(provider.name)
+    await user.click(screen.getByRole('checkbox', { name: /选择当前页全部DNS API/ }))
+    await user.click(screen.getByRole('button', { name: '删除选中' }))
+    await user.click(await screen.findByRole('button', { name: '删除' }))
+    await user.click(await screen.findByRole('button', { name: '使用同一请求重试' }))
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(2))
+    expect(remove.mock.calls[1]).toEqual(remove.mock.calls[0])
+    expect(remove.mock.calls[0][1]).toBe(provider.id)
+    await waitFor(() => expect(within(screen.getByText(provider.name).closest('tr')!).getByRole('checkbox')).not.toBeChecked())
+    expect(within(screen.getByText(second.name).closest('tr')!).getByRole('checkbox')).toBeChecked()
+  })
 
 	it('supports DNS API provider create, edit, verify, and delete for dns.manage users', async () => {
     authenticate(['certificates.read', 'certificates.manage', 'dns.read', 'dns.manage'])

@@ -163,7 +163,21 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '409':
+          description: >-
+            dns_provider_in_use: references prevent deletion, including failed certificate orders.
+            error.details contains only visible, positive reference counts in the provider scope.
+            PATCH status=disabled separately to invalidate credentials without deleting history.
+            Other conflicts include stale versions, platform-managed providers and idempotency conflicts.
+          x-description-zh: >-
+            dns_provider_in_use：账号仍被引用（含失败的证书订单），不能删除。error.details 仅返回账号所属作用域内有权查看的非零引用数。
+            可单独修改状态为 disabled 使凭据失效并保留历史。其他冲突包括版本过期、平台托管和幂等键冲突。
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/Error'
+                  - $ref: '#/components/schemas/DNSProviderInUse'
   /v1/dns/providers/{id}/verify:
     post:
       operationId: verifyDNSProvider
@@ -1998,6 +2012,31 @@ components:
                 order with 409 certificate_order_in_flight.
             name: {type: string, maxLength: 128, description: Names the order and the certificate it issues; trimmed.}
             remark: {type: string, maxLength: 256, description: Copied to the issued certificate; trimmed, no control characters.}
+    DNSProviderInUse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id, details]
+          properties:
+            code: {type: string, enum: [dns_provider_in_use]}
+            message: {type: string}
+            request_id: {type: string}
+            details:
+              type: object
+              additionalProperties: false
+              description: >-
+                Snapshot after the refused delete. Certificate counts require certificates.read;
+                tenant users only see their own defaults. DNS counts require dns.read.
+                CNAME counts include both claim and allocation target rows, not unique sites.
+              properties:
+                certificate_orders: {type: integer, format: int64, minimum: 1}
+                zones: {type: integer, format: int64, minimum: 1}
+                certificate_defaults: {type: integer, format: int64, minimum: 1}
+                cname_references: {type: integer, format: int64, minimum: 1}
+                issuance_operations: {type: integer, format: int64, minimum: 1}
+                retry_states: {type: integer, format: int64, minimum: 1}
     Error:
       type: object
       required: [error]

@@ -2710,6 +2710,18 @@ export const enUS = {
     confirm: {
       delete: 'Delete this DNS provider?',
     },
+    references: {
+      certificate_orders: 'Certificate orders: {{count, number}}',
+      zones: 'DNS zones: {{count, number}}',
+      certificate_defaults: 'Certificate defaults: {{count, number}}',
+      cname_references: 'CNAME references: {{count, number}}',
+      issuance_operations: 'Certificate issuance tasks: {{count, number}}',
+      retry_states: 'DNS retry records: {{count, number}}',
+      disable: 'Disable account',
+      confirm: 'Confirm disable',
+      title: 'Disable “{{name}}”?',
+      warning: 'Disabling invalidates the saved credentials and may interrupt automatic renewals and DNS updates. Enter new credentials to re-enable the account.',
+    },
     notices: {
       create: 'DNS provider added',
       update: 'DNS provider updated',
@@ -2729,6 +2741,7 @@ export const enUS = {
       validation_error: 'The submitted fields are invalid',
       dns_resource_not_found: 'The DNS provider does not exist or is not accessible',
       dns_resource_conflict: 'The DNS provider conflicts with existing configuration',
+      dns_provider_in_use: 'This DNS account is still in use and cannot be deleted.',
       version_conflict: 'Another operation modified this configuration. The list was refreshed; try again.',
       idempotency_conflict: 'This idempotency key was used for a different request',
       credential_encryption_unavailable: 'Credential encryption is unavailable',

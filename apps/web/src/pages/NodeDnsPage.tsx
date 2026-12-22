@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Alert, Button, Form, Input, Modal, Select, Switch } from 'antd'
 import { Tabs } from '../components/Tabs'
 import { useFormSubmitError } from '@cdnca/ui'
-import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 
 import { ApiError } from '../api/auth'
@@ -20,7 +19,7 @@ import {
   type DNSProviderCredentials,
 } from '../api/dns'
 import { useSessionStore } from '../auth/session'
-import { localizedUnknownApiError } from '../i18n/apiError'
+import { errorMessage, isCreatableProviderType, providerLabel } from './dns/providerMessages'
 import '../i18n/dnsProviders'
 import '../i18n/dnsConfig'
 import DnsAccountsPanel from './dns/DnsAccountsPanel'
@@ -113,45 +112,6 @@ export const credentialFields: Record<CreatableDNSProviderType, CredentialField[
     { name: 'access_key_id', secret: true, hint: 'jdcloudHint', validate: (value) => isValidKeyedDNSCredential('access_key_id', value) },
     { name: 'access_key_secret', secret: true, validate: (value) => isValidKeyedDNSCredential('access_key_secret', value) },
   ],
-}
-
-// eslint-disable-next-line react-refresh/only-export-components
-export function isCreatableProviderType(value: string): value is CreatableDNSProviderType {
-  return creatableDNSProviderTypes.some((providerType) => providerType === value)
-}
-
-export function providerLabel(value: string, t: TFunction<'dnsProviders'>): string {
-  if (isCreatableProviderType(value) || value === 'dnsdun') return t(`providers.${value}`)
-  return t('providers.unknown', { type: value })
-}
-
-
-
-
-export function errorMessage(error: ApiError, t: TFunction<'dnsProviders'>): string {
-  const knownCodes = new Set([
-    'validation_error', 'permission_denied', 'dns_resource_not_found', 'dns_resource_conflict',
-    'version_conflict', 'idempotency_conflict', 'credential_encryption_unavailable',
-    'provider_verification_unsupported', 'provider_disabled', 'provider_credentials_invalid',
-    'provider_token_inactive', 'provider_credentials_rejected', 'provider_verification_rate_limited',
-    'provider_verification_unavailable', 'provider_verification_invalid_response', 'provider_verification_timeout',
-    'provider_proxy_unavailable',
-    'dns_provider_platform_managed', 'dns_provider_reauthorization_required',
-  ])
-  const statusCode = knownCodes.has(error.code) ? error.code : error.status === 403
-    ? 'permission_denied'
-    : error.status === 404
-      ? 'dns_resource_not_found'
-      : error.status === 409
-        ? 'dns_resource_conflict'
-        : error.status === 412
-          ? 'version_conflict'
-          : error.status === 422
-            ? 'validation_error'
-            : error.code
-  return knownCodes.has(statusCode)
-    ? t(`errors.${statusCode}`)
-    : localizedUnknownApiError(error, t('errors.request_failed'))
 }
 
 // Form.Item 把 value/onChange 注入直接子元素；这里转交给调用方给的选择器。
