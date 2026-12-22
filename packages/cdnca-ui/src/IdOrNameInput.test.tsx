@@ -19,6 +19,18 @@ const type = (value: string) => fireEvent.change(box(), { target: { value } })
 afterEach(() => vi.useRealTimers())
 
 describe('IdOrNameInput', () => {
+  it('does not pass an unused legacy input prefix during typing', () => {
+    const errors = vi.spyOn(console, 'error')
+    try {
+      render(<Probe onFilter={vi.fn()} />)
+      type('1002')
+      expect(box()).toHaveValue('1002')
+      expect(errors.mock.calls.flat().join(' ')).not.toContain('addonBefore')
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
   it('a complete ID filters at once without waiting for suggestions', () => {
     const onFilter = vi.fn()
     render(<Probe search={() => new Promise(() => undefined)} onFilter={onFilter} />)
