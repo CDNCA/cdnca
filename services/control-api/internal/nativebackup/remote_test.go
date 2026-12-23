@@ -169,6 +169,16 @@ func TestSFTPUploadDownloadRoundTripWithPinnedHostKey(t *testing.T) {
 	if _, err := Download(ctx, storage, result.BackupID, filepath.Join(t.TempDir(), "in2"), "SHA256:"+strings.Repeat("C", 43)); !errors.Is(err, ErrSignatureMismatch) {
 		t.Fatalf("download must refuse an unpinned signer: %v", err)
 	}
+	other := NewBackupID(rig.now())
+	if err := os.Rename(filepath.Join(remoteDir, result.BackupID), filepath.Join(remoteDir, other)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Download(ctx, storage, other, t.TempDir(), rig.keys.Fingerprint()); !errors.Is(err, ErrManifestInvalid) {
+		t.Errorf("accepted another backup's manifest: %v", err)
+	}
+	if err := os.Rename(filepath.Join(remoteDir, other), filepath.Join(remoteDir, result.BackupID)); err != nil {
+		t.Fatal(err)
+	}
 	var files []string
 	for _, component := range bundle.Manifest.Components {
 		files = append(files, component.File)

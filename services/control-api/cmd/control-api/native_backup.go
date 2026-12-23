@@ -404,15 +404,15 @@ func nativeBackupVerifyMigration(ctx context.Context, host *nativebackup.Host, a
 	flags := flag.NewFlagSet("verify-migration", flag.ContinueOnError)
 	bundle := flags.String("bundle", "", "restored bundle directory")
 	wait := flags.Duration("wait-nodes", 0, "wait up to this long for every active node to reconnect")
-	if err := flags.Parse(args); err != nil || *bundle == "" {
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *bundle == "" || *wait < 0 {
 		return errors.New(nativeBackupUsage)
 	}
-	signed, err := nativebackup.ReadSignedManifest(*bundle)
+	opened, err := nativebackup.OpenLocalBundle(host.Layout, *bundle)
 	if err != nil {
 		return err
 	}
-	manifest, err := nativebackup.ReadUnverifiedManifest(signed)
-	if err != nil {
+	manifest := opened.Manifest
+	if err := (nativebackup.Restorer{Host: host}).CheckRestored(manifest.BackupID); err != nil {
 		return err
 	}
 	verifier := nativebackup.Verifier{Host: host, HTTP: &http.Client{Timeout: 5 * time.Second},
@@ -423,25 +423,11 @@ func nativeBackupVerifyMigration(ctx context.Context, host *nativebackup.Host, a
 		PublishTrust: func(ctx context.Context) (nativebackup.NodeInstallTrust, error) {
 			return nativebackup.PublishNodeInstallTrust(ctx, host.Layout, nil)
 		}}
-	since := manifest.FrozenAt
-	deadline := time.Now().Add(*wait)
-	for {
-		report, err := verifier.Verify(ctx, manifest, since)
-		// The migration log (migrate-to forwards stderr; install-control.sh migrate-from shows it).
-		if report.NodeInstallTrust != nil {
-			fmt.Fprintln(os.Stderr, report.NodeInstallTrust.Message())
-		}
-		if err != nil || *wait == 0 || report.OnlineNodes >= report.ActiveNodes || time.Now().After(deadline) {
-			_ = json.NewEncoder(os.Stdout).Encode(report)
-			return err
-		}
-		fmt.Fprintf(os.Stderr, "waiting for nodes: %d/%d online\n", report.OnlineNodes, report.ActiveNodes)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(15 * time.Second):
-		}
+	report, err := verifier.VerifyWithWait(ctx, manifest, manifest.FrozenAt, *wait)
+	if report.NodeInstallTrust != nil {
+		fmt.Fprintln(os.Stderr, report.NodeInstallTrust.Message())
 	}
+	return errors.Join(err, json.NewEncoder(os.Stdout).Encode(report))
 }
 
 func nativeBackupMigrateTo(ctx context.Context, host *nativebackup.Host, args []string) error {

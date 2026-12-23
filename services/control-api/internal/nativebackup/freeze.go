@@ -31,7 +31,7 @@ const (
 
 const freezeSchema = "cdnca.control-native-freeze/v1"
 
-var ErrFreezeFailed = errors.New("write freeze failed; writers were restarted")
+var ErrFreezeFailed = errors.New("write freeze failed")
 
 type FrozenUnit struct {
 	Name       string `json:"name"`
@@ -97,7 +97,7 @@ func (freezer Freezer) Current() (*FreezeRecord, error) {
 
 // Acquire freezes the writers. A stale backup freeze left by a crashed run is
 // released first. Under an existing hold a backup freeze is a no-op lease (the
-// writers are already down) and a second hold returns the existing one.
+// writers are already down); a different migration cannot take over the hold.
 func (freezer Freezer) Acquire(ctx context.Context, mode FreezeMode, id string) (FreezeLease, error) {
 	if mode != FreezeBackup && mode != FreezeHold {
 		return nil, errors.New("invalid freeze mode")
@@ -111,6 +111,12 @@ func (freezer Freezer) Acquire(ctx context.Context, mode FreezeMode, id string) 
 	}
 	if current != nil {
 		if current.Mode == FreezeHold {
+			if mode == FreezeHold && id != current.ID {
+				return nil, errors.New("another migration hold is still in effect")
+			}
+			if err := freezer.checkStopped(ctx, *current); err != nil {
+				return nil, errors.Join(ErrFreezeFailed, err)
+			}
 			if mode == FreezeBackup {
 				return heldLease{record: *current}, nil
 			}
@@ -141,16 +147,19 @@ func (freezer Freezer) Acquire(ctx context.Context, mode FreezeMode, id string) 
 			stopErr = freezer.Systemd.Disable(ctx, unit.Name)
 		}
 		if stopErr != nil {
-			return nil, freezer.rollback(ctx, record, index)
+			// A lost reply does not tell us whether systemd applied the change.
+			state, readErr := freezer.Systemd.State(context.WithoutCancel(ctx), unit.Name)
+			if readErr == nil && !state.Loaded {
+				readErr = fmt.Errorf("cannot confirm %s state", unit.Name)
+			}
+			if readErr == nil && (unit.WasActive && !state.Active || unit.WasEnabled && !state.Enabled) {
+				index++
+			}
+			return nil, errors.Join(stopErr, freezer.rollback(ctx, record, index, readErr))
 		}
 	}
-	for _, unit := range record.Units {
-		if !unit.WasLoaded {
-			continue
-		}
-		if state, err := freezer.Systemd.State(ctx, unit.Name); err != nil || state.Active {
-			return nil, freezer.rollback(ctx, record, len(record.Units))
-		}
+	if err := freezer.checkStopped(ctx, record); err != nil {
+		return nil, errors.Join(err, freezer.rollback(ctx, record, len(record.Units), nil))
 	}
 	// Enabled too, so a reboot during the hold brings the console back.
 	if mode == FreezeHold && freezer.consoleLoaded(ctx) {
@@ -160,17 +169,29 @@ func (freezer Freezer) Acquire(ctx context.Context, mode FreezeMode, id string) 
 	return &lease{freezer: freezer, record: record}, nil
 }
 
-// rollback restores the units processed before index and removes the record.
-func (freezer Freezer) rollback(ctx context.Context, record FreezeRecord, index int) error {
-	partial := record
-	partial.Units = record.Units[:index]
-	if err := freezer.restoreUnits(context.WithoutCancel(ctx), record.Mode, partial.Units); err != nil {
-		return errors.Join(ErrFreezeFailed, err)
+func (freezer Freezer) checkStopped(ctx context.Context, record FreezeRecord) error {
+	for _, unit := range record.Units {
+		if !unit.WasLoaded {
+			continue
+		}
+		state, err := freezer.Systemd.State(ctx, unit.Name)
+		if err != nil {
+			return err
+		}
+		if !state.Loaded || state.Active || record.Mode == FreezeHold && state.Enabled {
+			return fmt.Errorf("%s: writer not confirmed stopped", unit.Name)
+		}
 	}
-	if err := freezer.remove(); err != nil {
-		return errors.Join(ErrFreezeFailed, err)
+	return nil
+}
+
+// Only discard the journal when every affected writer was reconciled.
+func (freezer Freezer) rollback(ctx context.Context, record FreezeRecord, count int, unresolved error) error {
+	err := freezer.restoreUnits(context.WithoutCancel(ctx), record.Mode, record.Units[:count])
+	if err != nil || unresolved != nil {
+		return errors.Join(ErrFreezeFailed, err, unresolved)
 	}
-	return ErrFreezeFailed
+	return errors.Join(ErrFreezeFailed, freezer.remove())
 }
 
 // Unfreeze ends any freeze (backup or hold) from its persisted record.

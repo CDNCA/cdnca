@@ -774,14 +774,11 @@ func (agent Agent) upload(ctx context.Context, target Target, bundle Bundle) err
 
 func (agent Agent) deleteBundle(ctx context.Context, settings Settings, backupID string) error {
 	directory := filepath.Join(agent.Layout.Path(BackupRoot), backupID)
-	signed, err := ReadSignedManifest(directory)
+	bundle, err := OpenLocalBundle(agent.Layout, directory)
 	if err != nil {
 		return err
 	}
-	manifest, err := ReadUnverifiedManifest(signed)
-	if err != nil {
-		return err
-	}
+	manifest := bundle.Manifest
 	if err := os.RemoveAll(directory); err != nil {
 		return err
 	}
@@ -808,13 +805,36 @@ func (agent Agent) deleteBundle(ctx context.Context, settings Settings, backupID
 // ones. The newest local bundle is never removed.
 func (agent Agent) retention(ctx context.Context, settings Settings) error {
 	var joined error
-	local, err := ListBundles(agent.Layout.Path(BackupRoot), "")
+	keys, err := LoadKeys(agent.Layout)
 	if err != nil {
 		return err
 	}
-	for index, summary := range local {
-		if index >= settings.KeepLocal && index > 0 {
-			joined = errors.Join(joined, os.RemoveAll(filepath.Join(agent.Layout.Path(BackupRoot), summary.BackupID)))
+	fingerprint := keys.Fingerprint()
+	root := agent.Layout.Path(BackupRoot)
+	local, err := ListBundles(root, fingerprint)
+	if err != nil {
+		return err
+	}
+	keepLocal := max(settings.KeepLocal, 1)
+	if len(local) > keepLocal {
+		retained := 0
+		for _, summary := range local {
+			if !summary.SignatureOK {
+				continue
+			}
+			bundle, err := OpenBundle(filepath.Join(root, summary.BackupID), fingerprint)
+			if err == nil {
+				err = bundle.VerifyCiphertext()
+			}
+			if err != nil {
+				joined = errors.Join(joined, fmt.Errorf("retention %s: %w", summary.BackupID, err))
+				continue
+			}
+			if retained < max(settings.KeepLocal, 1) {
+				retained++
+				continue
+			}
+			joined = errors.Join(joined, os.RemoveAll(bundle.Directory))
 		}
 	}
 	for _, target := range settings.Targets {
@@ -829,12 +849,22 @@ func (agent Agent) retention(ctx context.Context, settings Settings) error {
 		ids, err := storage.List(ctx)
 		if err == nil && len(ids) > settings.KeepRemote {
 			sort.Strings(ids)
-			for _, id := range ids[:len(ids)-settings.KeepRemote] {
+			retained := 0
+			for index := len(ids) - 1; index >= 0; index-- {
+				id := ids[index]
+				if _, err := verifyRemoteBundle(ctx, storage, id, fingerprint); err != nil {
+					joined = errors.Join(joined, fmt.Errorf("retention %s/%s: %w", target.Name, id, err))
+					continue
+				}
+				if retained < settings.KeepRemote {
+					retained++
+					continue
+				}
 				files := []string{manifestFile}
 				for _, name := range ComponentOrder {
 					files = append(files, string(name)+".tar.age")
 				}
-				err = errors.Join(err, storage.DeleteBackup(ctx, id, files))
+				joined = errors.Join(joined, storage.DeleteBackup(ctx, id, files))
 			}
 		}
 		joined = errors.Join(joined, err, storage.Close())
