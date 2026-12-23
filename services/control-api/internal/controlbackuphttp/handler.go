@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -571,24 +570,21 @@ func requestIDOf(response http.ResponseWriter) string { return response.Header()
 // and is run there by root, never by this process.
 func (handler *Handler) restoreCommands(response http.ResponseWriter, backupID string) error {
 	directory := handler.dependencies.Layout.Path(nativebackup.BackupRoot) + "/" + backupID
-	signed, err := nativebackup.ReadSignedManifest(directory)
+	bundle, err := nativebackup.OpenLocalBundle(handler.dependencies.Layout, directory)
 	if err != nil {
 		return fail(http.StatusNotFound, "control_backup_not_found")
 	}
-	manifest, err := nativebackup.ReadUnverifiedManifest(signed)
-	if err != nil {
-		return fail(http.StatusNotFound, "control_backup_not_found")
-	}
+	manifest := bundle.Manifest
 	binary := nativebackup.NativeRoot + "/current/bin/control-api"
+	path := nativebackup.BackupRoot + "/" + backupID
 	commands := []string{
-		"# 1. 在全新服务器上（同为 " + manifest.Control.Version + "）安装依赖：bash install-ubuntu-dependencies.sh install（来自本机 " + nativebackup.DependenciesScript + "）",
-		fmt.Sprintf("# 2. 把整个备份目录复制到新服务器：scp -r root@本机:%s/%s /var/lib/cdnca-control-backup/bundles/", nativebackup.BackupRoot, backupID),
-		"# 3. 把本机 " + binary + " 复制到新服务器 /root/control-api（版本必须一致）",
-		"# 4. 在新服务器执行（恢复密钥文件由“导出恢复密钥”下载，放到 /root/cdnca-recovery-kit.json；导出时设了口令才会提示输入；签名指纹见下）：",
-		fmt.Sprintf("/root/control-api native-backup restore --bundle /var/lib/cdnca-control-backup/bundles/%s --recovery-kit /root/cdnca-recovery-kit.json --signer %s", backupID, manifest.SignerKeyHint),
-		fmt.Sprintf("%s native-backup verify-migration --bundle /var/lib/cdnca-control-backup/bundles/%s --wait-nodes 10m", binary, backupID),
-		"# 5. 把管理端与 Gateway 域名的 DNS 改到新服务器；旧服务器仍在运行时先停掉：" + binary + " native-backup create --reason migration --hold 或直接关机",
-		"# 本机仍可用时更简单：在新服务器执行 install-control.sh migrate-from root@本机，或使用下方“迁移主控”。",
+		"# 1. 先确认旧主控已停写并禁止自动重启。迁移时使用停写后的最后一份备份。",
+		"# 2. 在同系统族、同架构的全新服务器安装 " + manifest.Control.Version + " 的依赖：bash install-ubuntu-dependencies.sh install（源文件：" + nativebackup.DependenciesScript + "）。",
+		"# 3. 将完整的 " + path + " 目录原样复制到新机；同版 " + binary + " 放在 /root/control-api，恢复密钥放在 /root/cdnca-recovery-kit.json。",
+		"# 4. 在新机执行恢复。若失败，请保持旧主控冻结，先核实新机的服务和写入状态。",
+		"/root/control-api native-backup restore --bundle " + path + " --recovery-kit /root/cdnca-recovery-kit.json --signer " + manifest.SignerKeyHint,
+		"# 5. 仅在恢复成功后切换管理端和 Gateway 域名，再在新机执行节点核对。",
+		binary + " native-backup verify-migration --bundle " + path + " --wait-nodes 10m",
 	}
 	writeJSON(response, http.StatusOK, map[string]any{"data": map[string]any{"backup_id": backupID, "signer_fingerprint": manifest.SignerKeyHint,
 		"version": manifest.Control.Version, "schema_version": manifest.Control.SchemaVersion, "commands": commands}})

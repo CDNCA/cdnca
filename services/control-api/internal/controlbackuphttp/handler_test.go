@@ -252,6 +252,39 @@ func TestRestoreCommandsAndRecoveryKit(t *testing.T) {
 	if got.Code != http.StatusOK || !strings.Contains(got.Body.String(), keys.Fingerprint()) || !strings.Contains(got.Body.String(), "native-backup restore") {
 		t.Fatalf("commands = %d %s", got.Code, got.Body)
 	}
+	if before, restore := strings.Index(got.Body.String(), "停写"), strings.Index(got.Body.String(), "native-backup restore"); before < 0 || before >= restore {
+		t.Error("restore instructions must fence the source first")
+	}
+	dir := filepath.Join(h.layout.Path(nativebackup.BackupRoot), id)
+	other := nativebackup.NewBackupID(now())
+	wrong := filepath.Join(filepath.Dir(dir), other)
+	if err := os.Rename(dir, wrong); err != nil {
+		t.Fatal(err)
+	}
+	checkRefused := func(id string) {
+		t.Helper()
+		reply := h.do(http.MethodGet, Prefix+"/backups/"+id+"/restore-commands", "")
+		if reply.Code != http.StatusNotFound || strings.Contains(reply.Body.String(), "--signer") {
+			t.Errorf("returned commands for untrusted bundle: HTTP %d", reply.Code)
+		}
+	}
+	checkRefused(other)
+	if err := os.Rename(wrong, dir); err != nil {
+		t.Fatal(err)
+	}
+	signed, err := nativebackup.ReadSignedManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed.Signature = "bad"
+	raw, err := json.Marshal(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkRefused(id)
 	if weak := h.do(http.MethodPost, Prefix+"/recovery-kit", `{"passphrase":"short"}`); weak.Code != http.StatusBadRequest {
 		t.Fatalf("weak = %d", weak.Code)
 	}

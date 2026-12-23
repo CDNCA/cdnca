@@ -42,6 +42,12 @@ func (fake *fakeRemote) Close() error { return nil }
 
 func migrationRig(t *testing.T) (*testRig, *fakeRemote, PushMigrator) {
 	rig := newRig(t)
+	if err := os.MkdirAll(rig.host.Layout.Path(ConfigDirectory), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rig.host.Layout.Path(ConfigDirectory+"/nginx.conf"), []byte("events {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	script := rig.host.Layout.Path(DependenciesScript)
 	_ = os.MkdirAll(filepath.Dir(script), 0o755)
 	_ = os.WriteFile(script, []byte("#!/bin/bash\n"), 0o700)
@@ -97,17 +103,34 @@ func TestPushMigrationHoldsSourceAndTargetCanDecrypt(t *testing.T) {
 	}
 }
 
-func TestPushMigrationRestoreFailureUnfreezesSource(t *testing.T) {
+func TestPushMigrationKeepsSourceFrozenOnceRestoreWasSent(t *testing.T) {
+	for _, failure := range []string{"native-backup restore", "rm -f"} {
+		t.Run(failure, func(t *testing.T) {
+			rig, remote, migrator := migrationRig(t)
+			remote.failing = failure
+			result, err := migrator.Migrate(context.Background(), testTarget, func(string) {})
+			if err == nil || strings.Contains(err.Error(), "已自动清理") {
+				t.Errorf("unknown target outcome reported as safe: %v", err)
+			}
+			assertServing(t, rig, false)
+			current, err := rig.freezer.Current()
+			if err != nil || current == nil || current.ID != result.BackupID {
+				t.Fatalf("lost hold for %s: %v", result.BackupID, err)
+			}
+		})
+	}
+}
+
+func TestPushMigrationNeverReleasesAnotherHold(t *testing.T) {
 	rig, remote, migrator := migrationRig(t)
-	remote.failing = "native-backup restore"
-	if _, err := migrator.Migrate(context.Background(), testTarget, func(string) {}); err == nil {
-		t.Fatal("expected failure")
+	if _, err := rig.freezer.Acquire(t.Context(), FreezeHold, "previous"); err != nil {
+		t.Fatal(err)
 	}
-	for _, unit := range WriterUnits {
-		if state := rig.systemd.states[unit]; !state.Active || !state.Enabled {
-			t.Fatalf("source %s must serve again after a failed restore", unit)
-		}
+	remote.failing = "install -d -m 0700 '" + BackupRoot + "/"
+	if _, err := migrator.Migrate(t.Context(), testTarget, func(string) {}); err == nil {
+		t.Fatal("second migration was accepted")
 	}
+	assertServing(t, rig, false)
 }
 
 func TestPushMigrationVerifyFailureKeepsSourceFrozen(t *testing.T) {

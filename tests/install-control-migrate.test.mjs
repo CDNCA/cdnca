@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
 const source = readFileSync(new URL('../scripts/install-control.sh', import.meta.url), 'utf8')
@@ -26,7 +29,7 @@ test('fresh installs keep the dependency installer and enable the backup agent',
   assert.ok(setup.indexOf('native-backup fingerprint') < setup.indexOf('native-backup install-units'))
 })
 
-test('migration orders freeze, transfer, restore and verification and rolls back on failure', () => {
+test('migration orders freeze, transfer, restore and verification and fences the source after dispatch', () => {
   const migrate = block('migrate_main')
   const order = ['assert_fresh_installation', 'native-backup status', 'run_preflight', 'release.manifest.json',
     'install-ubuntu-dependencies.sh" install', 'new-identity', 'create --reason migration --hold', 'tar -C', 'native-backup restore',
@@ -39,13 +42,10 @@ test('migration orders freeze, transfer, restore and verification and rolls back
   }
   // The copied binary must match the old host's signed release manifest.
   assert.match(migrate, /select\(\.path == "bin\/control-api"\) \| \.sha256/)
-  // A failed transfer or restore restarts the old control plane.
-  assert.equal((migrate.match(/migrate_rollback\n/g) || []).length, 1)
-  assert.match(migrate, /bundle transfer failed/)
-  assert.match(migrate, /restore failed/)
-  // Verification failure leaves the old host frozen (no rollback).
-  const verify = migrate.slice(migrate.indexOf('verify-migration'))
-  assert.doesNotMatch(verify.split('fail ')[0], /migrate_rollback/)
+  const restore = migrate.slice(migrate.indexOf('native-backup restore'))
+  assert.match(migrate, /migrate_rollback; fail 'bundle transfer failed'/)
+  assert.doesNotMatch(restore, /migrate_rollback|was compensated|native-backup unfreeze/)
+  assert.ok(migrate.indexOf('ngx_http_brotli_static_module') < migrate.indexOf('create --reason migration --hold'))
   // The new host never generates identity or activates.
   assert.doesNotMatch(migrate, /generate_identity|activate|prepare_database|configure_clickhouse|install-rustfs/)
 })
@@ -61,4 +61,46 @@ test('an IP Gateway is announced before the freeze and moved by the restore (mig
   assert.match(host, /\^\[0-9\]\+\(\\\.\[0-9\]\+\)\{3\}\$/)
   assert.match(host, /CDNCA_GATEWAY_AGENT_PUBLIC_ENDPOINT/)
   assert.match(source, /--gateway-host\) need_value "\$@"; MIGRATE_GATEWAY_HOST=/)
+})
+
+
+test('pull migration releases only its own hold, and only on transfer failure', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'migration-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const migrate = block('migrate_main')
+  const instructions = migrate.slice(migrate.indexOf('backup_id=$(migrate_remote'), migrate.indexOf('  if [ "$INSTALL_ENV" = bt ]'))
+    .replaceAll('/var/lib/cdnca-control-backup', '"$TEST_ROOT"')
+    .replaceAll('"$MIGRATE_STAGE/control-api" native-backup', 'control native-backup')
+    .replaceAll('/data/cdnca-native-root/cdnca/current/bin/control-api native-backup', 'control native-backup')
+  assert.match(instructions, /native-backup restore/)
+  const script = `set -Eeuo pipefail
+    old_binary=control; signer=test; recipient=test; MIGRATE_SOURCE=old; MIGRATE_WAIT_NODES=0s
+    MIGRATE_STAGE="$TEST_ROOT"; gateway_args=(); id=20261223T010203Z-aaaaaaaa
+    fail(){ echo "error: $1" >&2; exit 10; }
+    log(){ :; }; warn(){ :; }; msg(){ echo "$2"; }
+    migrate_remote(){
+      case "$1" in
+        *'native-backup create'*)
+          if [[ $MODE == wrong-id ]]; then id=invalid; fi
+          echo '{"signer_fingerprint":"test","held":true,"backup_id":"'"$id"'"}' ;;
+        *'native-backup status'*)
+          if [[ $MODE == stale ]]; then id=previous; fi
+          echo '{"freeze":{"mode":"hold","id":"'"$id"'"}}' ;;
+        *'native-backup unfreeze'*) echo unfreeze >&2 ;;
+        'tar '*) echo transfer >&2; [[ $MODE != transfer && $MODE != stale ]] ;;
+        *) exit 91 ;;
+      esac
+    }
+    tar(){ :; }
+    control(){ echo "$2" >&2; [[ "$2" != "$MODE" ]]; }
+    ${instructions}`
+  for (const mode of ['transfer', 'stale', 'wrong-id', 'restore', 'verify-migration', 'ok']) {
+    const result = spawnSync('bash', ['-c', script], {
+      encoding: 'utf8', env: { PATH: process.env.PATH, MODE: mode, TEST_ROOT: join(dir, mode) },
+    })
+    assert.equal(result.status, mode === 'ok' ? 0 : 10, `${mode}: ${result.stderr}`)
+    assert.equal(result.stderr.includes('unfreeze'), mode === 'transfer', `${mode}: ${result.stderr}`)
+    assert.equal(result.stderr.includes('transfer\n'), mode !== 'wrong-id', mode)
+    assert.equal(result.stderr.includes('restore\n'), ['restore', 'verify-migration', 'ok'].includes(mode), mode)
+  }
 })

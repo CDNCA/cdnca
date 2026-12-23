@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -584,6 +585,57 @@ func Upload(ctx context.Context, storage Storage, bundle Bundle) error {
 	return uploadFile(ctx, storage, bundle.Directory, bundle.Manifest.BackupID, manifestFile)
 }
 
+func verifyRemoteBundle(ctx context.Context, storage Storage, backupID, pinnedFingerprint string) (Manifest, error) {
+	if !backupIDPattern.MatchString(backupID) {
+		return Manifest{}, ErrManifestInvalid
+	}
+	read := func(name string, verify func(io.Reader) error) error {
+		reader, err := storage.Get(ctx, backupID+"/"+name)
+		if err != nil {
+			return err
+		}
+		return errors.Join(verify(reader), reader.Close())
+	}
+	var manifest Manifest
+	err := read(manifestFile, func(reader io.Reader) error {
+		encoded, err := io.ReadAll(io.LimitReader(reader, (1<<20)+1))
+		if err != nil {
+			return err
+		}
+		if len(encoded) > 1<<20 {
+			return ErrManifestInvalid
+		}
+		var signed SignedManifest
+		if err := json.Unmarshal(encoded, &signed); err != nil {
+			return ErrManifestInvalid
+		}
+		manifest, err = VerifyManifest(signed, pinnedFingerprint)
+		if err == nil && manifest.BackupID != backupID {
+			err = ErrManifestInvalid
+		}
+		return err
+	})
+	if err != nil {
+		return Manifest{}, err
+	}
+	for _, component := range manifest.Components {
+		err := read(component.File, func(reader io.Reader) error {
+			counter := newCountingHash()
+			if _, err := io.Copy(counter, reader); err != nil {
+				return err
+			}
+			if counter.sum() != component.CiphertextSHA256 || counter.bytes != component.CiphertextBytes {
+				return ErrArtifactCorrupt
+			}
+			return nil
+		})
+		if err != nil {
+			return Manifest{}, fmt.Errorf("%s: %w", component.Name, err)
+		}
+	}
+	return manifest, nil
+}
+
 func uploadFile(ctx context.Context, storage Storage, directory, backupID, name string) error {
 	file, err := os.Open(filepath.Join(directory, name))
 	if err != nil {
@@ -633,6 +685,9 @@ func Download(ctx context.Context, storage Storage, backupID, outputDirectory, p
 		return Bundle{}, err
 	}
 	manifest, err := VerifyManifest(signed, pinnedFingerprint)
+	if err == nil && manifest.BackupID != backupID {
+		err = ErrManifestInvalid
+	}
 	if err != nil {
 		_ = os.RemoveAll(directory)
 		return Bundle{}, err

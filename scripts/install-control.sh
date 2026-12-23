@@ -6415,8 +6415,7 @@ migrate_usage() {
 Usage: install-control.sh migrate-from root@old-control [options]
   Run on the fresh new control host: freeze the old control plane -> encrypted backup -> transfer -> install the same
   dependency versions -> restore -> verify.
-  The old control plane stays frozen (control-api/Gateway stopped and disabled); to switch back run on it
-  /data/cdnca-native-root/cdnca/current/bin/control-api native-backup unfreeze
+  Keep the source frozen once restore starts. Before rollback, stop the target and reconcile any writes there.
   --ssh-port PORT                 Old control SSH port, default 22
   --ssh-key FILE                  Private key for the old control host (default ssh-agent / ~/.ssh)
   --dependencies-script FILE      install-ubuntu-dependencies.sh from the same signed release when the old host did not keep it
@@ -6432,8 +6431,7 @@ EOF
   cat <<'EOF'
 用法: install-control.sh migrate-from root@旧主控 [选项]
   在全新的新主控上执行：冻结旧主控 → 加密备份 → 传输 → 安装同版本依赖 → 恢复 → 校验。
-  旧主控保持冻结（control-api/Gateway 已停并禁用），可在旧主控执行
-  /data/cdnca-native-root/cdnca/current/bin/control-api native-backup unfreeze 回切。
+  恢复开始后旧主控保持冻结。回切前必须先停新主控，并核对新机上的写入差异。
   --ssh-port PORT                 旧主控 SSH 端口，默认 22
   --ssh-key FILE                  登录旧主控的私钥（默认使用 ssh-agent / ~/.ssh）
   --dependencies-script FILE      旧主控没有保存依赖安装脚本时，提供同版本签名包里的 install-ubuntu-dependencies.sh
@@ -6449,7 +6447,7 @@ EOF
 migrate_remote() { "${MIGRATE_SSH[@]}" "$MIGRATE_SOURCE" "$@"; }
 
 migrate_parse_args() {
-  [ "$#" -ge 1 ] && [[ "$1" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.:-]+$|^[A-Za-z0-9.:-]+$ ]] || { migrate_usage; fail 'migrate-from requires root@OLD_HOST'; }
+  [ "$#" -ge 1 ] && [[ "$1" != -* && "$1" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.:-]+$|^[A-Za-z0-9.:-]+$ ]] || { migrate_usage; fail 'migrate-from requires root@OLD_HOST'; }
   MIGRATE_SOURCE=$1
   shift
   while [ "$#" -gt 0 ]; do
@@ -6493,7 +6491,10 @@ migrate_main() {
   [ "$EUID" -eq 0 ] || fail 'run this installer as root'
   assert_fresh_installation
   command -v ssh >/dev/null 2>&1 && command -v scp >/dev/null 2>&1 || fail 'ssh and scp are required on the new host'
-  install -d -m 0700 /var/lib/cdnca-control-backup "$MIGRATE_STAGE"
+  local previous
+  for previous in "$MIGRATE_STAGE" /var/lib/cdnca-control-backup/{freeze.json,restore/intent.json,bundles}; do
+    [ ! -e "$previous" ] && [ ! -L "$previous" ] || fail "migration state already exists: $previous"
+  done
   # One authenticated connection, reused: the operator types a password once.
   MIGRATE_SSH=(ssh -p "$MIGRATE_SSH_PORT" -o ControlMaster=auto -o "ControlPath=$TEMP_DIR/ssh-%C" -o ControlPersist=30m
     -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30)
@@ -6505,14 +6506,15 @@ migrate_main() {
   status=$(migrate_remote "$old_binary native-backup status") || fail 'old control plane has no native-backup support (needs 1.0.35 or later)'
   signer=$(jq -er '.signer_fingerprint | select(test("^SHA256:[A-Za-z0-9+/]{43}$"))' <<<"$status") || fail 'old control plane signer is unreadable'
   version=$(migrate_remote "jq -er .version /data/cdnca-native-root/cdnca/current/release.manifest.json") || fail 'old release manifest is unreadable'
-  LICENSING_SERVER=$(migrate_remote "awk -F= '\$1==\"LICENSE_SERVICE_URL\"{print \$2}' /etc/cdnca-control/control.env") || true
-  LICENSING_SERVER_FALLBACK=$LICENSING_SERVER
+  jq -e 'has("freeze") and .freeze == null' <<<"$status" >/dev/null || fail 'old control plane is already frozen or its state is unknown'
   log "old control plane: version ${version}, backup signer ${signer}"
   run_preflight
   quiesce_package_automation
   if ! require_commands; then install_dependencies; fi
   acquire_control_install_lock
   assert_fresh_installation
+  install -d -m 0700 /var/lib/cdnca-control-backup
+  mkdir -m 0700 "$MIGRATE_STAGE" || fail 'migration staging area already exists'
   # The exact control-api of the old host performs the restore; check it
   # against the old host's own signed release manifest.
   scp -q -P "$MIGRATE_SSH_PORT" -o "ControlPath=$TEMP_DIR/ssh-%C" ${MIGRATE_SSH_KEY:+-i "$MIGRATE_SSH_KEY"} \
@@ -6532,9 +6534,14 @@ migrate_main() {
   # 宝塔环境：依赖按 run_preflight 规划的替代端口安装（端口档案）。
   write_dependency_ports
   bash "$MIGRATE_STAGE/install-ubuntu-dependencies.sh" install
-  local recipient backup_id
-  rm -f "$MIGRATE_STAGE/identity"
+  local recipient backup_id needs_brotli
+  needs_brotli=$(migrate_remote "awk '/^[[:space:]]*load_module .*ngx_http_brotli_static_module/ {needed=1} END {print needed+0}' /etc/cdnca-control/nginx.conf") || fail 'cannot check the old nginx modules'
+  if [ "$needs_brotli" = 1 ]; then
+    ensure_brotli_static
+    [ -f "$NGINX_BROTLI_STATIC_MODULE" ] || fail 'install the nginx brotli_static module before migrating'
+  fi
   recipient=$("$MIGRATE_STAGE/control-api" native-backup new-identity --file "$MIGRATE_STAGE/identity") || fail 'cannot create the receive identity'
+  [[ "$recipient" =~ ^age1[0-9a-z]{58}$ ]] || fail 'invalid receive identity'
   local gateway_host gateway_args=()
   gateway_host=$(migrate_gateway_host) ||
     fail "$(msg '旧网关按 IP 发布，无法确定本机公网 IP：请加 --gateway-host <本机IP>' 'the old Gateway is published by IP and the public IP of this host is unknown: pass --gateway-host <this host IP>')"
@@ -6547,33 +6554,37 @@ migrate_main() {
     gateway_args=(--gateway-host "$gateway_host")
   fi
   log 'freezing the old control plane and taking the migration backup (the old console stops now)'
-  backup_id=$(migrate_remote "$old_binary native-backup create --reason migration --hold --recipient $recipient" | jq -er .backup_id) ||
-    fail 'migration backup on the old control plane failed; it was restarted'
+  backup_id=$(migrate_remote "$old_binary native-backup create --reason migration --hold --recipient $recipient" |
+    jq -er --arg signer "$signer" 'select(.held == true and .signer_fingerprint == $signer) | .backup_id | select(test("^[0-9]{8}T[0-9]{6}Z-[a-z0-9]{8}$"))') ||
+    fail 'migration backup not confirmed; check the freeze record on the old control plane'
+  [[ "$backup_id" =~ ^[0-9]{8}T[0-9]{6}Z-[a-z0-9]{8}$ ]] || fail 'invalid backup ID; check the source hold'
   migrate_rollback() {
-    warn "migration failed; restarting the old control plane ${MIGRATE_SOURCE}"
-    migrate_remote "$old_binary native-backup unfreeze" || warn "run on the old host: $old_binary native-backup unfreeze"
+    if migrate_remote "$old_binary native-backup status" | jq -e --arg id "$backup_id" '.freeze.mode == "hold" and .freeze.id == $id' >/dev/null; then
+      migrate_remote "$old_binary native-backup unfreeze" || warn 'could not confirm source restart; check its freeze record'
+    else
+      warn 'source hold not confirmed; inspect the source before restarting it'
+    fi
   }
-  install -d -m 0700 "/var/lib/cdnca-control-backup/bundles/$backup_id"
+  install -d -m 0700 /var/lib/cdnca-control-backup/bundles && mkdir -m 0700 "/var/lib/cdnca-control-backup/bundles/$backup_id" ||
+    { migrate_rollback; fail 'cannot create a new backup directory'; }
   migrate_remote "tar -C /var/lib/cdnca-control-backup/bundles/$backup_id -cf - ." |
     tar -C "/var/lib/cdnca-control-backup/bundles/$backup_id" -xf - || { migrate_rollback; fail 'bundle transfer failed'; }
   log "restoring ${backup_id}"
   if ! "$MIGRATE_STAGE/control-api" native-backup restore --bundle "/var/lib/cdnca-control-backup/bundles/$backup_id" \
     --signer "$signer" --identity "$MIGRATE_STAGE/identity" ${gateway_args[@]+"${gateway_args[@]}"}; then
-    migrate_rollback
-    fail 'restore failed and was compensated on this host'
+    fail "$(msg '恢复结果未确认。旧主控保持冻结，请先核实新机的服务和写入状态。' 'restore failed or its result is unknown; keep the source frozen and inspect the target for active writers')"
   fi
-  rm -f "$MIGRATE_STAGE/identity" "$MIGRATE_STAGE/control-api"
+  rm -f "$MIGRATE_STAGE/identity" || fail 'cannot remove the receive identity; the source stays frozen'
   if ! /data/cdnca-native-root/cdnca/current/bin/control-api native-backup verify-migration \
     --bundle "/var/lib/cdnca-control-backup/bundles/$backup_id" --wait-nodes "$MIGRATE_WAIT_NODES"; then
     fail 'restored, but verification failed; the old control plane stays frozen - inspect journalctl -u cdnca-control-api'
   fi
-  log "$(msg '迁移完成。下一步：把管理端与 Gateway 域名的 DNS 改到本机，节点会自动重连。' 'migration finished. Next: point the console and Gateway DNS names at this host (nodes reconnect automatically).')"
-  log "$(msg '切换 DNS 后最长 10 分钟，本机 control-api 自动按新地址重新发布节点安装信任文档（控制台节点安装命令随之更新）；也可立即执行' 'within 10 minutes of the DNS switch control-api republishes the node install trust document for the new address (the console node install command follows); or run now:') /data/cdnca-native-root/cdnca/current/bin/control-api native-backup verify-migration --bundle /var/lib/cdnca-control-backup/bundles/$backup_id"
+  log "$(msg '恢复和本机检查通过。切换管理端和 Gateway 域名后，在新机核对节点：' 'Restore and local checks passed. After switching console and Gateway DNS, verify nodes here:') /data/cdnca-native-root/cdnca/current/bin/control-api native-backup verify-migration --bundle /var/lib/cdnca-control-backup/bundles/$backup_id --wait-nodes 10m"
   if [ "$INSTALL_ENV" = bt ]; then
     # 恢复时 control-api 已按端口档案写好 bt-proxy.conf（与全新安装同文）。
     log "$(msg "宝塔环境：管理端网页只监听 127.0.0.1:${WEB_PORT}；请在宝塔为管理端域名建站点并配置反向代理，配置见 ${CONFIG_DIR}/bt-proxy.conf" "BaoTa environment: the console web listens only on 127.0.0.1:${WEB_PORT}; create a BaoTa site for the console domain and configure the reverse proxy, see ${CONFIG_DIR}/bt-proxy.conf")"
   fi
-  log "$(msg "确认无误前旧主控保持冻结；回切：在旧主控管理端「回退到本机」（或执行 $old_binary native-backup unfreeze），再在本机执行 $MIGRATE_STAGE/control-api native-backup clean-target --bundle /var/lib/cdnca-control-backup/bundles/$backup_id --signer <旧主控签名指纹>" "the old control plane stays frozen until you confirm; to switch back use \"Fall back to this host\" in the old console (or run $old_binary native-backup unfreeze), then run here $MIGRATE_STAGE/control-api native-backup clean-target --bundle /var/lib/cdnca-control-backup/bundles/$backup_id --signer <old control signing fingerprint>")"
+  log "$(msg '旧主控保持冻结。回切前先停新机并禁止自动重启，保留并核对新增数据，再恢复旧主控。' 'Keep the source frozen. Before rollback, stop the target, prevent automatic restarts and reconcile new data before resuming the source.')"
 }
 
 upgrade_usage() {
