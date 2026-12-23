@@ -1195,12 +1195,15 @@ native_dependencies_rhel_check() {
 
 native_dependencies_service() {
   local attempt
-  systemctl is-enabled --quiet "${2:-$1}" || native_dependencies_fail service_not_ready
+  systemctl is-enabled --quiet "${2:-$1}" || native_dependencies_fail "service_not_ready: ${2:-$1} 无法确认服务已启用 / Cannot confirm service is enabled"
   for ((attempt=0; attempt<30; attempt++)); do
     if systemctl is-active --quiet "$1"; then return; fi
     sleep 1
   done
-  native_dependencies_fail service_not_ready
+  if [[ $1 == "${DEPS_CLAM_UNITS[0]}" ]]; then
+    native_dependencies_fail "service_not_ready: $1 请检查服务日志、病毒库和配套签名 / Check service logs, databases and matching signatures"
+  fi
+  native_dependencies_fail "service_not_ready: $1"
 }
 
 native_dependencies_clickhouse() {
@@ -1229,18 +1232,20 @@ native_dependencies_clickhouse() {
 }
 
 native_dependencies_clamav() {
-  local uid gid name path found version
+  local uid gid name path version
+  # FreshClam may exit successfully during a cooldown even though systemd skips clamd.
+  for name in main daily; do
+    for path in "$DEPS_CLAM_DATABASE/$name.cvd" "$DEPS_CLAM_DATABASE/$name.cld"; do
+      if [[ -f "$path" && ! -L "$path" && -s "$path" ]]; then continue 2; fi
+    done
+    native_dependencies_fail "clamav_database_missing: ${DEPS_CLAM_UNITS[0]} 缺少可用病毒库 / missing usable database: $name.cvd / $name.cld
+请检查 FreshClam 日志；如遇 HTTP 429，请等冷却期结束后再更新官方病毒库和配套签名。
+Check FreshClam logs. For HTTP 429, wait for the cooldown to end before updating official databases and matching signatures."
+  done
   for name in "${DEPS_CLAM_UNITS[@]}"; do native_dependencies_service "$name"; done
   uid=$(getent passwd "$DEPS_CLAM_USER" | cut -d: -f3)
   gid=$(getent group "$DEPS_CLAM_GROUP" | cut -d: -f3)
   [[ "$uid" =~ ^[1-9][0-9]*$ && "$gid" =~ ^[1-9][0-9]*$ ]] || native_dependencies_fail clamav_not_ready
-  for name in main daily; do
-    found=false
-    for path in "$DEPS_CLAM_DATABASE/$name.cvd" "$DEPS_CLAM_DATABASE/$name.cld"; do
-      if [[ -s "$path" && ! -L "$path" ]]; then found=true; fi
-    done
-    [[ "$found" == true ]] || native_dependencies_fail clamav_database_missing
-  done
   # VERSION may deliberately be disabled. Inspect local metadata without
   # exposing it, then prove the daemon can accept clean content and reject EICAR.
   version=$(timeout 10 clamd ${DEPS_CLAMD_ARGS[@]+"${DEPS_CLAMD_ARGS[@]}"} --version 2>/dev/null) || native_dependencies_fail clamav_not_ready

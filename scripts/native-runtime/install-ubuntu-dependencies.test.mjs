@@ -431,6 +431,38 @@ native_dependencies_check`
   assert.doesNotMatch(readFileSync(join(root, 'calls'), 'utf8'), /^(start|enable|restart|stop|disable)\b/m)
 })
 
+test('partial FreshClam downloads report the missing database before polling an inactive daemon', async (t) => {
+  const root = dependencyFixture(t)
+  const db = join(root, 'clamdb')
+  mkdirSync(db)
+  for (const name of ['daily.cvd', 'bytecode.cvd']) writeFileSync(join(db, name), 'fixture-db')
+  const body = `systemctl() { printf '%s\\n' "$*"; [[ $1 == is-enabled ]]; }
+native_dependencies_clamav`
+  for (const setup of [() => {}, () => writeFileSync(join(db, 'main.cvd'), ''),
+    () => symlinkSync('daily.cvd', join(db, 'main.cld')), () => mkdirSync(join(db, 'main.cvd'))]) {
+    rmSync(join(db, 'main.cvd'), { force: true })
+    setup()
+    const result = await runDependencyFunction(root, body)
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /clamav_database_missing.*clamav-daemon\.service.*main\.cvd.*main\.cld/)
+    assert.match(result.stderr, /429.*冷却/)
+    assert.match(result.stderr, /cooldown/)
+    assert.equal(result.stdout, '', 'no service polling when the database is incomplete')
+  }
+  rmSync(join(db, 'main.cld'))
+  writeFileSync(join(db, 'main.cld'), 'fixture-db')
+  rmSync(join(db, 'daily.cvd'))
+  let result = await runDependencyFunction(root, body)
+  assert.match(result.stderr, /clamav_database_missing.*daily\.cvd.*daily\.cld/)
+  assert.equal(result.stdout, '')
+  writeFileSync(join(db, 'daily.cvd'), 'fixture-db')
+  result = await runDependencyFunction(root, `DEPS_CLAM_UNITS=(clamd@scan.service clamav-freshclam.service)\n${body}`)
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /service_not_ready.*clamd@scan\.service/)
+  assert.match(result.stderr, /签名.*signature/)
+  assert.equal(result.stdout.match(/^is-active /gm)?.length, 30)
+})
+
 test('ClamAV checks scans with VERSION disabled, actual database files and a 660 socket', async function verifyClamavColdStart(t) {
   const root = dependencyFixture(t)
   mkdirSync(join(root, 'clamdb'))
