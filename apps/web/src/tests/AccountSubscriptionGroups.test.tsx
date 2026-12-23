@@ -45,14 +45,14 @@ const puts = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.calls
 afterEach(() => vi.unstubAllGlobals())
 
 describe('AccountSubscriptionsPage reference groups', () => {
-  it('shows the six reference types first, each defaulted on, with the extra types collapsed', async () => {
+  it('shows the community groups first, each defaulted on, with extra types collapsed', async () => {
     signIn()
     server()
     renderWithProviders(<AccountSubscriptionsPage />, ['/account/subscribe'])
     await screen.findByRole('checkbox', { name: '证书到期 邮件提醒' })
     const main = screen.getAllByRole('table')[0]
     const labels = within(main).getAllByRole('row').slice(1).map((row) => row.querySelector('.account-subscription-item-label')?.textContent)
-    expect(labels).toEqual(['套餐到期', '流量超限', '防护规则切换', '带宽超限', '连接数超限', '证书到期'])
+    expect(labels).toEqual(['防护规则切换', '证书到期'])
     for (const label of labels) {
       expect(screen.getByRole('checkbox', { name: `${label} 手机提醒` })).toBeChecked()
       expect(screen.getByRole('checkbox', { name: `${label} 邮件提醒` })).toBeChecked()
@@ -60,21 +60,22 @@ describe('AccountSubscriptionsPage reference groups', () => {
     // 这里是勾选框，不是开关。
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
     expect(screen.queryByText('手机开启')).not.toBeInTheDocument()
-    // 更多消息类型默认收起：公告、自动续费、攻击、WAF、工单行都不在页面上。
+    // 更多消息类型默认收起：公告、攻击、WAF、工单行都不在页面上。
     const toggle = screen.getByRole('button', { name: /更多消息类型/ })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(screen.getAllByRole('table')).toHaveLength(1)
     expect(screen.queryByText('公告发布')).not.toBeInTheDocument()
-    expect(screen.queryByText('自动续费失败')).not.toBeInTheDocument()
+    expect(screen.queryByText('客服回复')).not.toBeInTheDocument()
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     const more = await screen.findByRole('table', { name: /更多消息类型/ })
-    for (const label of ['公告发布', '自动续费失败', '自动续费成功', 'WAF 自动排除已生效', '工单已提交', '客服回复']) {
+    for (const label of ['公告发布', 'WAF 自动排除已生效', '工单已提交', '客服回复']) {
       expect(within(more).getByText(label)).toBeInTheDocument()
     }
     expect(within(more).getByText(/网站攻击告警/)).toBeInTheDocument()
-    expect(within(more).queryByText('流量超限')).not.toBeInTheDocument()
-    expect(screen.getByRole('checkbox', { name: '自动续费失败 邮件提醒' })).toBeChecked()
+    expect(within(more).queryByText('证书到期')).not.toBeInTheDocument()
+    expect(screen.queryByText(/自动续费|流量超限|套餐到期|带宽超限|连接数超限/)).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: '客服回复 邮件提醒' })).toBeChecked()
   })
 
   // 表格不固定横向滚动宽度、渠道列不写死 136px，窄屏表头短名由 CSS 换；
@@ -92,7 +93,7 @@ describe('AccountSubscriptionsPage reference groups', () => {
     expect(sms.querySelector('[data-short]')).toHaveAttribute('data-short', '短信')
     expect(screen.getByRole('columnheader', { name: '邮件提醒' }).querySelector('[data-short]')).toHaveAttribute('data-short', '邮件')
     const notes = within(main).getAllByRole('row').slice(1).map((row) => row.querySelector('.account-subscription-item-hint')?.textContent ?? null)
-    expect(notes).toEqual([null, null, null, null, null, '证书即将到期、已过期或自动续期失败时通知。'])
+    expect(notes).toEqual([null, '证书即将到期、已过期或自动续期失败时通知。'])
     // 每格勾选框可用键盘到达（原生 checkbox，未被 tabindex 移出）。
     for (const box of within(main).getAllByRole('checkbox')) expect(box).not.toHaveAttribute('tabindex', '-1')
   })
@@ -116,22 +117,22 @@ describe('AccountSubscriptionsPage reference groups', () => {
   it('marks a partly failed group write on its row and retries only what is still off target', async () => {
     signIn()
     let failing = true
-    const { fetchMock } = server({ fail: (event, method) => failing && method === 'PUT' && event === 'package.monitor.traffic.recovered' })
+    const { fetchMock } = server({ fail: (event, method) => failing && method === 'PUT' && event === 'certificate.expired' })
     renderWithProviders(<AccountSubscriptionsPage />, ['/account/subscribe'])
-    const email = await screen.findByRole('checkbox', { name: '流量超限 邮件提醒' })
+    const email = await screen.findByRole('checkbox', { name: '证书到期 邮件提醒' })
     await waitFor(() => expect(email).not.toBeDisabled())
     fireEvent.click(email)
-    const retry = await screen.findByRole('button', { name: '流量超限 重试' })
-    const row = screen.getByText('流量超限').closest('tr')!
+    const retry = await screen.findByRole('button', { name: '证书到期 重试' })
+    const row = screen.getByText('证书到期').closest('tr')!
     expect(within(row).getByText(/保存失败（internal_error）/)).toBeInTheDocument()
     // 其它行不受影响。
-    expect(within(screen.getByText('带宽超限').closest('tr')!).queryByText(/失败/)).not.toBeInTheDocument()
+    expect(within(screen.getByText('防护规则切换').closest('tr')!).queryByText(/失败/)).not.toBeInTheDocument()
     failing = false
     const before = puts(fetchMock).length
     fireEvent.click(retry)
     await waitFor(() => expect(within(row).queryByText(/保存失败/)).not.toBeInTheDocument())
     expect(puts(fetchMock).slice(before)).toEqual([
-      { event: 'package.monitor.traffic.recovered', body: { sms_enabled: true, email_enabled: false } },
+      { event: 'certificate.expired', body: { sms_enabled: true, email_enabled: false } },
     ])
     expect(email).not.toBeChecked()
   })
@@ -141,7 +142,7 @@ describe('AccountSubscriptionsPage reference groups', () => {
     signIn()
     server({ sms: false })
     renderWithProviders(<AccountSubscriptionsPage />, ['/account/subscribe'])
-    await screen.findByRole('checkbox', { name: '套餐到期 邮件提醒' })
+    await screen.findByRole('checkbox', { name: '证书到期 邮件提醒' })
     expect(screen.queryByRole('columnheader', { name: '手机提醒' })).not.toBeInTheDocument()
     expect(screen.queryByText('手机开启')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /更多消息类型/ }))

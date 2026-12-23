@@ -21,10 +21,8 @@ async function openMore() {
   return screen.findByRole('table', { name: /更多消息类型/ })
 }
 
-// tp-b7：原"套餐与工单通知"卡并进消息订阅表，公告是第一行，套餐/证书/工单事件逐行跟在后面，
-// 列是手机提醒 / 邮件提醒两个开关，切换即保存，请求体与原卡相同。
 describe('AccountSubscriptionsPage event rows', () => {
-  it('lists announcement, package, certificate and ticket events in one table and saves one checkbox with the current revision', async () => {
+  it('requests only community events and saves one checkbox with the current revision', async () => {
     const user = principal({})
     useSessionStore.getState().setSession({ ...authResponse(user), access_token: 'sub-token' }, user)
     const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
@@ -36,23 +34,25 @@ describe('AccountSubscriptionsPage event rows', () => {
     renderWithProviders(<AccountSubscriptionsPage />, ['/account/subscribe'])
     await screen.findByRole('checkbox', { name: '证书到期 邮件提醒' })
     expect(screen.getAllByRole('table')).toHaveLength(1)
-    for (const label of ['套餐到期', '流量超限', '防护规则切换', '带宽超限', '连接数超限', '证书到期']) {
+    await waitFor(() => expect(fetchMock.mock.calls.some(([path]) => path.endsWith('/ticket.status_changed'))).toBe(true))
+    const reads = fetchMock.mock.calls.filter(([, i]) => !i?.method).map(([path]) => path)
+    expect(reads).toHaveLength(12)
+    expect(reads.filter((path) => path.includes('/package.'))).toEqual(['/v1/account/notification-subscriptions/package.monitor.cc_rule_auto_switch'])
+    for (const label of ['防护规则切换', '证书到期']) {
       expect(screen.getByText(label)).toBeInTheDocument()
     }
     expect(screen.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['提醒类型', '手机提醒', '邮件提醒'])
-    // 主表 6 个消息类型；公告 + 21 个租户事件各读一次。
-    expect(screen.getAllByRole('row')).toHaveLength(1 + 6)
-    expect(fetchMock.mock.calls.filter(([, i]) => !i?.method)).toHaveLength(22)
+    expect(screen.getAllByRole('row')).toHaveLength(1 + 2)
     expect(screen.queryByText('套餐与工单通知')).not.toBeInTheDocument()
     // 顶部「提醒项 / 邮件开启」计数胶囊已删。
     expect(document.querySelector('.account-subscriptions-stats')).toBeNull()
     expect(screen.queryByText('提醒项')).not.toBeInTheDocument()
     const more = await openMore()
-    for (const label of ['公告发布', '工单已提交', '工单状态变化', '自动续费失败', '自动续费成功', 'WAF 自动排除已生效', 'WAF 自动排除已撤销', 'WAF 自动排除已到期']) {
+    for (const label of ['公告发布', '工单已提交', '工单状态变化', 'WAF 自动排除已生效', 'WAF 自动排除已撤销', 'WAF 自动排除已到期']) {
       expect(within(more).getByText(label)).toBeInTheDocument()
     }
     expect(within(more).getByText(/网站攻击告警/)).toBeInTheDocument()
-    expect(within(more).getAllByRole('row')).toHaveLength(1 + 10)
+    expect(within(more).getAllByRole('row')).toHaveLength(1 + 8)
     const email = screen.getByRole('checkbox', { name: '客服回复 邮件提醒' })
     fireEvent.click(email)
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
@@ -77,14 +77,14 @@ describe('AccountSubscriptionsPage event rows', () => {
     })
     vi.stubGlobal('fetch', fetchMock)
     renderWithProviders(<AccountSubscriptionsPage />, ['/account/subscribe'])
-    await screen.findByRole('checkbox', { name: '流量超限 邮件提醒' })
+    await screen.findByRole('checkbox', { name: '证书到期 邮件提醒' })
     // 主表没有工单事件，不出站内信列。
     expect(screen.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['提醒类型', '手机提醒', '邮件提醒'])
     const more = await openMore()
     const inbox = screen.getByRole('checkbox', { name: '客服回复 站内信' })
     expect(inbox).toBeChecked()
     expect(within(more).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['提醒类型', '手机提醒', '邮件提醒', '站内信'])
-    expect(within(within(more).getByText('自动续费失败').closest('tr')!).getAllByRole('checkbox')).toHaveLength(2)
+    expect(within(within(more).getByText('公告发布').closest('tr')!).getAllByRole('checkbox')).toHaveLength(2)
     fireEvent.click(screen.getByRole('checkbox', { name: '客服回复 邮件提醒' }))
     await waitFor(() => expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'PUT')).toBe(true))
     const [, first] = fetchMock.mock.calls.find(([, i]) => i?.method === 'PUT')!
@@ -118,7 +118,7 @@ describe('AccountSubscriptionsPage event rows', () => {
     renderWithProviders(<AccountSubscriptionsPage />, ['/account/subscribe'])
     expect(await screen.findByRole('checkbox', { name: '有新工单 邮件提醒' })).toBeChecked()
     expect(screen.getByText('用户回复了工单')).toBeInTheDocument()
-    expect(screen.queryByText('流量超限')).not.toBeInTheDocument()
+    expect(screen.queryByText('证书到期')).not.toBeInTheDocument()
     expect(fetchMock.mock.calls.map(([path]) => path).sort()).toEqual([
       '/v1/account/notification-subscriptions/announcement.published',
       '/v1/account/notification-subscriptions/ticket.staff.created',
@@ -137,7 +137,7 @@ describe('AccountSubscriptionsPage event rows', () => {
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/v1/account/notification-subscriptions/announcement.published'])
   })
 
-  // notif-sub A8：22 个事件读取最多同时 4 个。
+  // 公告单独读取，其余事件最多同时读 4 个。
   it('reads the event rows at most four at a time', async () => {
     const user = principal({})
     useSessionStore.getState().setSession({ ...authResponse(user), access_token: 'sub-token' }, user)
@@ -155,7 +155,7 @@ describe('AccountSubscriptionsPage event rows', () => {
     renderWithProviders(<AccountSubscriptionsPage />, ['/account/subscribe'])
     await openMore()
     await screen.findByRole('checkbox', { name: '工单状态变化 邮件提醒' })
-    await waitFor(() => expect(screen.getAllByRole('checkbox', { name: /邮件提醒/ })).toHaveLength(6 + 10))
+    await waitFor(() => expect(screen.getAllByRole('checkbox', { name: /邮件提醒/ })).toHaveLength(2 + 8))
     expect(peak).toBeGreaterThan(1)
     expect(peak).toBeLessThanOrEqual(4)
   })
@@ -179,7 +179,7 @@ describe('AccountSubscriptionsPage event rows', () => {
     const row = screen.getByText('客服回复').closest('tr')!
     expect(within(row).getByText(/读取失败（internal_error）/)).toBeInTheDocument()
     expect(within(row).queryByRole('checkbox')).not.toBeInTheDocument()
-    expect(within(more).getAllByRole('row')).toHaveLength(1 + 10)
+    expect(within(more).getAllByRole('row')).toHaveLength(1 + 8)
     // 一次自动重试：失败事件共读 2 次。
     expect(fetchMock.mock.calls.filter(([path]) => String(path).endsWith('/ticket.replied'))).toHaveLength(2)
     failing = false
@@ -243,12 +243,12 @@ describe('AccountSubscriptionsPage event rows', () => {
     }))
     renderWithProviders(<AccountSubscriptionsPage />, ['/account/subscribe'])
     await screen.findByRole('checkbox', { name: '证书到期 邮件提醒' })
-    const traffic = screen.getByText('流量超限').closest('tr')!
-    expect(within(traffic).getByText('未绑定邮箱，收不到')).toBeInTheDocument()
-    expect(within(traffic).getByRole('link', { name: '去绑定' })).toHaveAttribute('href', '/account/user')
+    const ccSwitch = screen.getByText('防护规则切换').closest('tr')!
+    expect(within(ccSwitch).getByText('未绑定邮箱，收不到')).toBeInTheDocument()
+    expect(within(ccSwitch).getByRole('link', { name: '去绑定' })).toHaveAttribute('href', '/account/user')
     // 手机号已绑定：短信列不提示；未勾选的渠道也不提示。
     expect(within(screen.getByText('证书到期').closest('tr')!).queryByText(/未绑定手机号/)).not.toBeInTheDocument()
-    expect(within(traffic).queryByText(/未绑定手机号/)).not.toBeInTheDocument()
+    expect(within(ccSwitch).queryByText(/未绑定手机号/)).not.toBeInTheDocument()
   })
 
   it('warns about an unbound phone only where SMS is subscribed', async () => {
@@ -261,7 +261,7 @@ describe('AccountSubscriptionsPage event rows', () => {
     renderWithProviders(<AccountSubscriptionsPage />, ['/account/subscribe'])
     await screen.findByRole('checkbox', { name: '证书到期 手机提醒' })
     expect(within(screen.getByText('证书到期').closest('tr')!).getByText('未绑定手机号，收不到')).toBeInTheDocument()
-    expect(within(screen.getByText('流量超限').closest('tr')!).queryByText(/未绑定/)).not.toBeInTheDocument()
+    expect(within(screen.getByText('防护规则切换').closest('tr')!).queryByText(/未绑定/)).not.toBeInTheDocument()
   })
 
   // 没有任何可用渠道（站内信也没有）时才显示"暂未开通提醒方式"。

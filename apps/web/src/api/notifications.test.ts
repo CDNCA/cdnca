@@ -29,22 +29,22 @@ function json(value: unknown, status = 200) {
 afterEach(() => vi.restoreAllMocks())
 
 describe('notifications delivery log API', () => {
-  it('accepts package monitor subscription events backed by the tenant notification queue', async () => {
+  it('accepts CC switch subscriptions and requires the requested event in the response', async () => {
     const subscription = {
-      event_type: 'package.monitor.traffic.triggered',
+      event_type: 'package.monitor.cc_rule_auto_switch',
       sms_enabled: false, email_enabled: true,
       sms_supported: true, email_supported: true, revision: 2, changed: false,
     }
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(() => json(subscription))
 
-    await expect(notificationsApi.getSubscription('token', 'package.monitor.traffic.triggered')).resolves.toEqual(subscription)
+    await expect(notificationsApi.getSubscription('token', 'package.monitor.cc_rule_auto_switch')).resolves.toEqual(subscription)
     expect(fetchMock).toHaveBeenCalledWith(
-      '/v1/account/notification-subscriptions/package.monitor.traffic.triggered',
+      '/v1/account/notification-subscriptions/package.monitor.cc_rule_auto_switch',
       expect.objectContaining({ credentials: 'include' }),
     )
 
-    fetchMock.mockImplementationOnce(() => json({ ...subscription, event_type: 'package.monitor.traffic.recovered' }))
-    await expect(notificationsApi.getSubscription('token', 'package.monitor.traffic.triggered')).rejects.toMatchObject({ code: 'invalid_response' })
+    fetchMock.mockImplementationOnce(() => json({ ...subscription, event_type: 'certificate.expiring' }))
+    await expect(notificationsApi.getSubscription('token', 'package.monitor.cc_rule_auto_switch')).rejects.toMatchObject({ code: 'invalid_response' })
   })
 
   it('accepts runtime health telemetry extensions from the control API', async () => {
