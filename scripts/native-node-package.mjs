@@ -163,6 +163,13 @@ export function createNativeNodeManifest(directory, metadata) {
     platform: { os: 'linux', arch: 'amd64' }, runtime: { ...metadata.runtime }, files }
 }
 
+function copyVerifiedPayload(source, destination, manifest) {
+  // Recursive fs.cpSync can mask immutable file modes on macOS. Both destinations
+  // are fresh children of private work directories; never relax the publisher's umask.
+  execFileSync('cp', ['-pRP', path.resolve(source), destination], { env: { COPYFILE_DISABLE: '1' } })
+  if (JSON.stringify(createNativeNodeManifest(destination, manifest)) !== JSON.stringify(manifest)) throw new Error('payload changed while copying')
+}
+
 export function packageNativeNodeRelease(options) {
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
   const { commit, remoteRef, version, keyID, payloadDir, outputDir } = options
@@ -206,8 +213,7 @@ export function packageNativeNodeRelease(options) {
       provenance.artifact?.sha256 !== manifest.files.find((file) => file.path === 'bin/edge-agent').sha256) throw new Error('Agent provenance does not match the release')
   checkRemote()
   fs.mkdirSync(outputDir, { mode: 0o700 })
-  fs.cpSync(payloadDir, path.join(outputDir, 'payload'), { recursive: true, dereference: false, errorOnExist: true })
-  if (JSON.stringify(createNativeNodeManifest(path.join(outputDir, 'payload'), metadata)) !== JSON.stringify(manifest)) throw new Error('payload changed while copying')
+  copyVerifiedPayload(payloadDir, path.join(outputDir, 'payload'), manifest)
   const raw = Buffer.from(JSON.stringify(manifest, null, 2) + '\n')
   fs.writeFileSync(path.join(outputDir, 'release.manifest.json'), raw, { flag: 'wx', mode: 0o444 })
   fs.writeFileSync(path.join(outputDir, 'release.signing-data'), Buffer.concat([domain, raw]), { flag: 'wx', mode: 0o444 })
@@ -231,12 +237,15 @@ export function finalizeNativeNodePackage({ buildDir, signaturePath, publicKeyPa
   if (fs.existsSync(archive)) throw new Error('archive already exists; refusing to overwrite')
   const work = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'cdnca-native-node-archive-')))
   try {
-    fs.cpSync(payload, path.join(work, 'payload'), { recursive: true, dereference: false })
     const staging = path.join(work, 'payload')
-    if (JSON.stringify(createNativeNodeManifest(staging, manifest)) !== JSON.stringify(manifest)) throw new Error('payload changed during finalization')
-    fs.writeFileSync(path.join(staging, 'release.manifest.json'), raw, { mode: 0o444, flag: 'wx' })
-    fs.writeFileSync(path.join(staging, 'release.manifest.sig'), encoded + '\n', { mode: 0o444, flag: 'wx' })
-    const names = ['release.manifest.json', 'release.manifest.sig', ...manifest.files.map((file) => file.path)]
+    copyVerifiedPayload(payload, staging, manifest)
+    const metadata = { 'release.manifest.json': raw, 'release.manifest.sig': encoded + '\n' }
+    for (const [name, bytes] of Object.entries(metadata)) {
+      const filename = path.join(staging, name)
+      fs.writeFileSync(filename, bytes, { mode: 0o444, flag: 'wx' })
+      fs.chmodSync(filename, 0o444)
+    }
+    const names = [...Object.keys(metadata), ...manifest.files.map((file) => file.path)]
     for (const name of names) fs.utimesSync(path.join(staging, name), 0, 0)
     const list = path.join(work, 'members')
     fs.writeFileSync(list, names.join('\n') + '\n')

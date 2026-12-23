@@ -16,10 +16,11 @@ const admin = principal({ scope_kind: 'platform', tenant_id: null, roles: ['plat
 
 let revision = 'rev-1'
 let statusReads = 0
+let backupRunning = true
 const status = () => ({ data: {
   keys_ready: true, signer_fingerprint: 'SHA256:' + 'A'.repeat(43), recipient: 'age1test', agent_installed: true, migration_ready: true,
-  freeze: null, bundles: [], runs: [{ id: `20261017T030000Z-${String(statusReads).padStart(12, '0')}`, kind: 'backup', reason: 'manual',
-    state: 'running', requested_at: '2026-10-17T03:00:00Z', log: [] }],
+  freeze: null, bundles: [], runs: backupRunning ? [{ id: `20261017T030000Z-${String(statusReads).padStart(12, '0')}`, kind: 'backup', reason: 'manual',
+    state: 'running', requested_at: '2026-10-17T03:00:00Z', log: [] }] : [],
   settings: { schedule: { enabled: false, weekdays: [1], hour: 4, minute: 0 }, keep_local: 7, keep_remote: 14, revision,
     targets: [{ name: 'offsite', kind: 's3', enabled: true, endpoint: 'https://s3.example.com', region: 'us-east-1', bucket: 'cdnca-backups',
       prefix: 'ctl/', path_style: false, access_key_fingerprint: 'abcd1234', has_secret_key: true }] },
@@ -34,6 +35,7 @@ beforeEach(async () => {
   await changeLocale('zh-CN')
   revision = 'rev-1'
   statusReads = 0
+  backupRunning = true
   calls.length = 0
   useSessionStore.getState().setSession({ ...authResponse(admin), access_token: 'token-1' }, admin)
   vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
@@ -184,6 +186,7 @@ describe('存储目标与迁移表单的字段校验和首错聚焦', () => {
   })
 
   it('迁移表单空提交：地址未填时不报「确认内容不一致」，焦点落到新主控地址', async () => {
+    backupRunning = false
     const { user } = await openMaintenance()
     const migration = screen.getByRole('heading', { name: '迁移主控' }).closest('section') as HTMLElement
     await user.click(within(migration).getByRole('button', { name: '开始迁移' }))
