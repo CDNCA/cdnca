@@ -29,6 +29,13 @@ import { ThemeProvider } from './theme/ThemeProvider'
 import { InputNumberStepNames } from './components/InputNumberStepNames'
 import { useTabsConfig } from './components/tabsConfig'
 
+// 旧主控升级后 Nginx 仍在 / 直接返回控制台 HTML，路由启动前对齐新安装的入口。
+if (window.location.pathname === '/') {
+  const entry = new URL(window.location.href)
+  entry.pathname = '/dashboard/'
+  window.history.replaceState(window.history.state, '', entry)
+}
+
 setApiErrorObserver(createGlobalApiErrorReporter({
   getAccessToken:()=>useSessionStore.getState().accessToken,
   getPathname:()=>window.location.pathname,
