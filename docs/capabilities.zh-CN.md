@@ -113,6 +113,7 @@ TCP/UDP 转发的防护规则：按首包内容、TLS 握手中的域名（SNI�
 
 以下能力不在社区版里，由商业版提供，说明见官网：
 
+- AI 网关接入
 - [多 CDN 聚合边缘](https://www.cdnca.com/docs/capabilities/multi-cdn/)、[跨 CDN 调度](https://www.cdnca.com/docs/capabilities/cdn-scheduling/)、[全自动保底链](https://www.cdnca.com/docs/capabilities/fallback-chain/)
 - [智能自动防御](https://www.cdnca.com/docs/capabilities/auto-defense/)（社区版只含 CC 自动切换与 WAF 自动封禁）、[攻击自动升级](https://www.cdnca.com/docs/capabilities/escalate/)
 - [SDK 游戏盾](https://www.cdnca.com/docs/capabilities/sdk-shield/)（游戏和 App 集成 SDK，首包令牌校验、隐藏源站）

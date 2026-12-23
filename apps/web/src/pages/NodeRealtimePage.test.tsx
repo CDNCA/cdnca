@@ -1041,7 +1041,9 @@ describe('NodeRealtimePage', () => {
     await user.click(screen.getByText('连接', { exact: true }))
     const row = screen.getAllByRole('row')[1]!
     expect(row).toHaveTextContent('1234（2 个站点）')
-    expect(within(row).getByTitle(/攻击自动升级 D 级/)).toBeInTheDocument()
+    const hint = within(row).getByTitle(/XDP.*nftables/)
+    expect(hint.title).toContain('不按站点拆分')
+    expect(hint.title).not.toContain('攻击自动升级')
   })
 
   it('shows no site drop when the latest sample has none', async () => {
