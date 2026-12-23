@@ -1635,7 +1635,12 @@ describe('ControlUpgradesPage', () => {
       const url = String(input)
       calls.push([url, init])
       if (url.includes('/v1/admin/control-backup/backups/20261017T030000Z-abcdefgh/restore-commands')) {
-        return Promise.resolve(json({ data: { backup_id: '20261017T030000Z-abcdefgh', signer_fingerprint: backupStatus.signer_fingerprint, version: '1.0.35', commands: ['# step', 'control-api native-backup restore --bundle x'] } }))
+        const bundle = backupStatus.bundles[0]
+        const path = `/var/lib/cdnca-control-backup/bundles/${bundle.backup_id}`
+        return Promise.resolve(json({ data: { ...bundle, commands: [
+          `/root/control-api native-backup restore --bundle ${path} --recovery-kit /root/cdnca-recovery-kit.json --signer ${bundle.signer_fingerprint}`,
+          `/data/cdnca-native-root/cdnca/current/bin/control-api native-backup verify-migration --bundle ${path} --wait-nodes 10m`,
+        ] } }))
       }
       if (url.includes('/v1/admin/control-backup/migrations')) return Promise.resolve(json({ data: { ...backupStatus.runs[0], kind: 'migrate', state: 'queued' } }, 202))
       if (url.includes('/v1/admin/control-backup/backups') && init?.method === 'POST') return Promise.resolve(json({ data: { ...backupStatus.runs[0], state: 'queued' } }, 202))
@@ -1653,9 +1658,10 @@ describe('ControlUpgradesPage', () => {
     await user.click(await screen.findByRole('tab', { name: '维护操作' }))
     expect((await screen.findAllByText('20261017T030000Z-abcdefgh', { selector: 'td' })).length).toBe(2)
     expect(screen.getByText(backupStatus.signer_fingerprint)).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: '恢复' }))
-    expect(await screen.findByText(/control-api native-backup restore --bundle x/)).toBeInTheDocument()
-    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: '恢复指令' }))
+    expect(await screen.findByText(/control-api native-backup restore --bundle .*20261017T030000Z-abcdefgh/)).toBeInTheDocument()
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /close|关闭/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '立即备份' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: '立即备份' }))
     expect(calls.some(([url, init]) => url.endsWith('/v1/admin/control-backup/backups') && init?.method === 'POST')).toBe(false)
     expect(await screen.findByText(/管理后台暂时不可用/)).toBeInTheDocument()

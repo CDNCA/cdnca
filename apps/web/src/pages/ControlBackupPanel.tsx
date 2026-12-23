@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useId, useRef, useState } from 'react'
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { App as AntApp, Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Radio, Space, Switch, Tag, TimePicker, Typography, type TableColumnsType } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
 import { useTranslation } from 'react-i18next'
@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { ApiError } from '../api/auth'
 import {
   controlBackupApi,
+  migrationReachedTarget,
   type ControlBackupApiError,
   type ControlBackupBundle,
   type ControlBackupRun,
@@ -58,11 +59,17 @@ function runError(run: ControlBackupRun, bt: (key: ControlBackupKey) => string):
 // 文案 key 单独取出，i18nSafety 不会把三元里的 key 当成界面字面量。
 const agentStatusKey = (installed: boolean): ControlBackupKey => installed ? 'agentInstalled' : 'agentNotInstalled'
 
+const workKey = ['control-backup-work']
+const validBundle = (bundle: ControlBackupBundle, signer: string) =>
+  bundle.signature_ok && /^[0-9]{8}T[0-9]{6}Z-[a-z0-9]{8}$/.test(bundle.backup_id) &&
+  hostKeyPattern.test(signer) && bundle.signer_fingerprint === signer
+
+type BackupDialog = { kind: 'backup' } | { kind: 'restore' | 'delete'; bundle: ControlBackupBundle }
+
 export default function ControlBackupPanel({ accessToken, canManage, frozen = false }: { accessToken: string; canManage: boolean; frozen?: boolean }) {
   const { i18n } = useTranslation()
   const language = i18n.resolvedLanguage ?? 'zh-CN'
   const bt = (key: ControlBackupKey, values?: Record<string, string>) => controlBackupMessage(language, key, values)
-  const { modal } = AntApp.useApp()
   const feedback = useFeedback()
   const queryClient = useQueryClient()
   // Keyed by the session, not the access token: a token renewal must not
@@ -74,19 +81,23 @@ export default function ControlBackupPanel({ accessToken, canManage, frozen = fa
   const { pending, waiting } = useBackupWait()
   const [finished, setFinished] = useState<{ run?: ControlBackupRun; error?: ApiError } | null>(null)
   // 5 s while a run is queued/running (the opened log follows it), else 15 s.
-  const status = useQuery({ queryKey: ['control-backup', sessionEpoch], queryFn: () => controlBackupApi.status(accessToken),
+  const status = useQuery({ queryKey: ['control-backup', sessionEpoch], queryFn: () => controlBackupApi.status(accessToken), enabled: !waiting,
     refetchInterval: (query) => waiting ? false : query.state.data?.runs.some((run) => run.state === 'queued' || run.state === 'running') ? 5_000 : 15_000 })
   const runQuery = useQuery({ queryKey: ['control-backup-run', sessionEpoch, pending?.runID],
     queryFn: () => controlBackupApi.run(accessToken, pending!.runID), enabled: waiting, retry: false, gcTime: 0,
     refetchInterval: () => pending ? backupPollMs(pending.startedAt) : false })
   const failed = backupFailure(feedback, language, bt('errorGeneric'))
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['control-backup'] })
-  const backupNow = useMutation({ mutationFn: () => controlBackupApi.backupNow(accessToken),
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['control-backup', sessionEpoch] })
+  const busy = useIsMutating({ mutationKey: workKey }) > 0
+  const backupNow = useMutation({ mutationKey: workKey, mutationFn: () => controlBackupApi.backupNow(accessToken),
     onSuccess: (run) => {
-      setFinished(null)
-      if (run.state === 'queued' || run.state === 'running') setPendingBackup({ runID: run.id, startedAt: Date.now(), state: run.state })
-      else setFinished({ run })
-      void refresh()
+      if (run.state === 'queued' || run.state === 'running') {
+        setFinished(null)
+        setPendingBackup({ runID: run.id, startedAt: Date.now(), state: run.state })
+      } else {
+        setFinished({ run })
+        return refresh()
+      }
     },
     onError: backupFailure(feedback, language, bt('backupNowFailed')) })
   useEffect(() => {
@@ -109,9 +120,10 @@ export default function ControlBackupPanel({ accessToken, canManage, frozen = fa
     setFinished({ error })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runQuery.error])
-  const deleteBackup = useMutation({ mutationFn: (id: string) => controlBackupApi.deleteBackup(accessToken, id), onSuccess: refresh,
+  const deleteBackup = useMutation({ mutationKey: workKey, mutationFn: (id: string) => controlBackupApi.deleteBackup(accessToken, id), onSuccess: refresh,
     onError: backupFailure(feedback, language, bt('deleteFailed')) })
-  const [restore, setRestore] = useState<{ commands: string[]; backup_id: string } | null>(null)
+  const [dialog, setDialog] = useState<(BackupDialog & { epoch: number }) | null>(null)
+  const typed = useRef('')
   // The log modal keeps the run id and reads the run from the latest status,
   // so an opened log shows new lines and the final state (X09 同类).
   const [logRunID, setLogRunID] = useState<string | null>(null)
@@ -119,7 +131,16 @@ export default function ControlBackupPanel({ accessToken, canManage, frozen = fa
   const logRun = logRunID ? data?.runs.find((run) => run.id === logRunID) ??
     [runQuery.data, finished?.run].find((run) => run?.id === logRunID) ?? null : null
   const held = data?.freeze?.mode === 'hold'
-  const writable = canManage && Boolean(data?.agent_installed) && !held && !waiting
+  const idle = status.isSuccess && !frozen && !data?.freeze && !waiting && !busy &&
+    !data?.runs.some((run) => run.state === 'running' || run.state === 'queued')
+  const canWrite = Boolean(idle && canManage && data?.agent_installed)
+  const writable = canWrite && !dialog
+  const selected = dialog && dialog.kind !== 'backup' ? dialog.bundle : undefined
+  const current = selected && data?.bundles.find((item) => item.backup_id === selected.backup_id)
+  const active = dialog?.epoch === sessionEpoch && idle && (!selected || (current && current.version === selected.version &&
+    current.signer_fingerprint === selected.signer_fingerprint && current.schema_version === selected.schema_version)) &&
+    (dialog.kind === 'restore' ? current && validBundle(current, data?.signer_fingerprint ?? '') : canWrite)
+  useEffect(() => { if (dialog && !active) setDialog(null) }, [dialog, active])
   const latestMigration = data?.runs.find((run) => run.kind === 'migrate')
   const rollbackRunning = data?.runs.some((run) => run.kind === 'rollback' && (run.state === 'queued' || run.state === 'running'))
   const nextRun = data?.next_run_at ? formatDateTime(data.next_run_at) : ''
@@ -130,17 +151,18 @@ export default function ControlBackupPanel({ accessToken, canManage, frozen = fa
   // fix-btenv2: a finished migration onto a BaoTa host still needs the BaoTa site reverse proxy there.
   const btProxyNeeded = (run: ControlBackupRun) => run.kind === 'migrate' && run.state === 'succeeded' && run.target_env === 'bt'
 
-  const confirmBackup = () => waiting ? undefined : modal.confirm({ title: bt('backupNowConfirmTitle'), content: bt('backupNowConfirm'), onOk: () => backupNow.mutateAsync().catch(() => undefined) })  // 失败已由 onError 弹窗说明
-  const confirmDelete = (bundle: ControlBackupBundle) => {
-    let typed = ''
-    modal.confirm({
-      title: bt('delete'), okButtonProps: { danger: true },
-      content: <Space direction="vertical"><span>{bt('deleteConfirm')}</span><Input aria-label={bt('deleteConfirm')} onChange={(event) => { typed = event.target.value }} /></Space>,
-      onOk: () => typed === bundle.backup_id ? deleteBackup.mutateAsync(bundle.backup_id) : Promise.reject(feedback.error(bt('error_confirmation_mismatch'))),
-    })
+  const open = (next: BackupDialog) => {
+    typed.current = ''
+    setDialog((previous) => previous ?? { ...next, epoch: sessionEpoch })
   }
-  const openRestore = async (bundle: ControlBackupBundle) => {
-    try { setRestore(await controlBackupApi.restoreCommands(accessToken, bundle.backup_id)) } catch (error) { failed(error) }
+  const confirm = () => {
+    if (!active || !canWrite || queryClient.isMutating({ mutationKey: workKey })) return
+    if (dialog.kind === 'backup') backupNow.mutate()
+    else if (dialog.kind === 'delete') {
+      if (typed.current !== dialog.bundle.backup_id) return feedback.error(bt('error_confirmation_mismatch'))
+      deleteBackup.mutate(dialog.bundle.backup_id)
+    }
+    setDialog(null)
   }
 
   const bundleColumns: TableColumnsType<ControlBackupBundle> = [
@@ -151,8 +173,8 @@ export default function ControlBackupPanel({ accessToken, canManage, frozen = fa
     { title: bt('size'), key: 'size', render: (_, item) => formatBytes(item.bytes) },
     { title: bt('signature'), key: 'signature', render: (_, item) => <Tag color={item.signature_ok ? 'success' : 'warning'}>{item.signature_ok ? bt('signatureOk') : bt('signatureBad')}</Tag> },
     { title: bt('action'), key: 'actions', render: (_, item) => <Space size={4}>
-      <Button type="link" size="small" danger onClick={() => void openRestore(item)}>{bt('restore')}</Button>
-      <Button type="link" size="small" danger disabled={!writable} onClick={() => confirmDelete(item)}>{bt('delete')}</Button>
+      <Button type="link" size="small" disabled={!idle || !!dialog || !validBundle(item, data?.signer_fingerprint ?? '')} onClick={() => open({ kind: 'restore', bundle: item })}>{bt('restore')}</Button>
+      <Button type="link" size="small" danger disabled={!writable} onClick={() => open({ kind: 'delete', bundle: item })}>{bt('delete')}</Button>
     </Space> },
   ]
   const runColumns: TableColumnsType<ControlBackupRun> = [
@@ -182,8 +204,8 @@ export default function ControlBackupPanel({ accessToken, canManage, frozen = fa
     <div className="maintenance-section-heading">
       <div><h2 id="control-backup-title">{bt('title')}</h2><p>{bt('description')}</p></div>
       <Space>
-        <Button onClick={() => void refresh()}>{bt('refresh')}</Button>
-        {!frozen && <Button type="primary" disabled={!writable} loading={backupNow.isPending} onClick={confirmBackup}>{bt('backupNow')}</Button>}
+        <Button disabled={waiting || status.isFetching} onClick={() => void refresh()}>{bt('refresh')}</Button>
+        {!frozen && <Button type="primary" disabled={!writable} loading={backupNow.isPending} onClick={() => open({ kind: 'backup' })}>{bt('backupNow')}</Button>}
       </Space>
     </div>
     {waiting && <Alert type="info" showIcon className="control-backup-waiting" message={bt('backupWaitingTitle')}
@@ -204,6 +226,7 @@ export default function ControlBackupPanel({ accessToken, canManage, frozen = fa
     {latestMigration && (latestMigration.state === 'running' || held) ? <div className="control-migration-progress" aria-labelledby="control-migration-progress-title">
       <h3 id="control-migration-progress-title">{bt('latestMigration')}{latestMigration.target ? ` → ${latestMigration.target}` : ''}</h3>
       <MigrationPhases run={latestMigration} />
+      <MigrationOutcome run={latestMigration} bt={bt} />
       <Space wrap>
         <Button onClick={() => setLogRunID(latestMigration.id)}>{bt('viewLog')}</Button>
         <StopMigrationButton accessToken={accessToken} run={latestMigration} canManage={canManage} onStopped={refresh} />
@@ -250,14 +273,19 @@ export default function ControlBackupPanel({ accessToken, canManage, frozen = fa
         </section>
       </aside>
     </div>
-    <Modal open={restore !== null} title={bt('restoreTitle')} footer={null} onCancel={() => setRestore(null)} width={820}>
-      <p>{bt('restoreHint')}</p>
-      <pre className="control-backup-commands cdnca-dialog-scroll">{restore?.commands.join('\n')}</pre>
-      <Typography.Text copyable={{ text: restore?.commands.filter((line) => !line.startsWith('#')).join('\n') ?? '' }}>{bt('copy')}</Typography.Text>
-    </Modal>
+    {active && (dialog.kind === 'restore'
+      ? <RestoreInstructions accessToken={accessToken} bundle={dialog.bundle} language={language} onClose={() => setDialog(null)} />
+      : <Modal open title={bt(dialog.kind === 'backup' ? 'backupNowConfirmTitle' : 'delete')} onCancel={() => setDialog(null)}
+          okButtonProps={{ danger: dialog.kind === 'delete' }} onOk={confirm}>
+          {dialog.kind === 'backup' ? bt('backupNowConfirm') : <Space direction="vertical">
+            <span>{bt('deleteConfirm')}</span><Typography.Text code>{dialog.bundle.backup_id}</Typography.Text>
+            <Input aria-label={bt('deleteConfirm')} onChange={(event) => { typed.current = event.target.value }} />
+          </Space>}
+        </Modal>)}
     <Modal open={logRunID !== null} title={bt('logTitle')} footer={null} onCancel={() => setLogRunID(null)} width={820}>
       {logRun && <p><Tag color={stateColor[logRun.state]}>{bt(`state_${logRun.state}` as ControlBackupKey)}</Tag></p>}
       {logRun?.kind === 'migrate' && <MigrationPhases run={logRun} />}
+      {logRun?.kind === 'migrate' && <MigrationOutcome run={logRun} bt={bt} />}
       {logRun?.error && <Alert type={logRun.state === 'stopped' ? 'warning' : 'error'} message={runError(logRun, bt)} description={failedHint(logRun) || undefined} />}
       {logRun && btProxyNeeded(logRun) && <Alert type="warning" showIcon message={bt('btProxyTitle')} description={bt('btProxySteps')} />}
       <p className="control-backup-log-note">{bt('logRedacted')}</p>
@@ -267,6 +295,48 @@ export default function ControlBackupPanel({ accessToken, canManage, frozen = fa
 }
 
 type Translate = (key: ControlBackupKey) => string
+
+function MigrationOutcome({ run, bt }: { run: ControlBackupRun; bt: Translate }) {
+  if (run.state === 'succeeded') return <Alert type="info" showIcon message={bt('migrationVerify')} />
+  if (run.state === 'failed' && migrationReachedTarget(run.phase)) return <Alert type="warning" showIcon message={bt('migrationCheck')} />
+  return null
+}
+
+function RestoreInstructions({ accessToken, bundle, language, onClose }: {
+  accessToken: string; bundle: ControlBackupBundle; language: string; onClose: () => void
+}) {
+  const bt = (key: ControlBackupKey) => controlBackupMessage(language, key)
+  // A reopened dialog must not reattach to an earlier, still pending request.
+  const instance = useId()
+  const query = useQuery({
+    queryKey: ['control-restore', instance, bundle.backup_id], retry: false, gcTime: 0, staleTime: Infinity,
+    queryFn: async () => {
+      const result = await controlBackupApi.restoreCommands(accessToken, bundle.backup_id)
+      const path = `/var/lib/cdnca-control-backup/bundles/${bundle.backup_id}`
+      const lines = result.commands.filter((line) => !line.startsWith('#'))
+      if (result.backup_id !== bundle.backup_id || result.signer_fingerprint !== bundle.signer_fingerprint ||
+        result.version !== bundle.version || !('schema_version' in result) || result.schema_version !== bundle.schema_version ||
+        lines.length !== 2 || lines[0] !== `/root/control-api native-backup restore --bundle ${path} --recovery-kit /root/cdnca-recovery-kit.json --signer ${bundle.signer_fingerprint}` ||
+        lines[1] !== `/data/cdnca-native-root/cdnca/current/bin/control-api native-backup verify-migration --bundle ${path} --wait-nodes 10m`) return null
+      return lines
+    },
+  })
+  return <Modal open title={bt('restoreTitle')} footer={null} onCancel={onClose} width={760}>
+    <p><Typography.Text code>{bundle.backup_id}</Typography.Text> · {bundle.version}</p>
+    {query.isFetching ? <p role="status">{bt('restoreLoading')}</p> : !query.data
+      ? <Alert type="error" showIcon message={query.isError ? controlBackupError(language, query.error instanceof ApiError ? query.error.code : undefined) : bt('restoreMismatch')}
+          action={<Button onClick={() => void query.refetch()}>{bt('retry')}</Button>} />
+      : <>
+        <Alert type="warning" showIcon message={bt('restoreHint')} />
+        <p>{bt('restorePrepare')}</p>
+        {query.data.map((line, index) => <div key={line}>
+          <Typography.Text strong copyable={{ text: line, tooltips: [bt('copy'), bt('copied')] }}>{bt(index ? 'verifyStep' : 'restoreStep')}</Typography.Text>
+          <pre className="control-backup-commands">{line}</pre>
+        </div>)}
+        <p>{bt('migrationCheck')}</p>
+      </>}
+  </Modal>
+}
 
 type StoredSettings = ControlBackupStatus['settings']
 type TargetValues = ControlBackupTargetInput & { stored_auth?: 'password' | 'private_key' }
@@ -381,8 +451,8 @@ function BackupSettings({ accessToken, canManage, settings, onSaved, bt }: {
         <Checkbox.Group options={[1, 2, 3, 4, 5, 6, 0].map((day) => ({ value: day, label: bt(`weekday${day}` as ControlBackupKey) }))} />
       </Form.Item>}
       <div className="control-backup-retention">
-        <Form.Item name="keep_local" label={bt('keepLocal')}><InputNumber min={1} max={100} precision={0} addonAfter={bt('copies')} /></Form.Item>
-        <Form.Item name="keep_remote" label={bt('keepRemote')}><InputNumber min={1} max={1000} precision={0} addonAfter={bt('copies')} /></Form.Item>
+        <Form.Item name="keep_local" label={bt('keepLocal')}><InputNumber min={1} max={100} precision={0} suffix={bt('copies')} /></Form.Item>
+        <Form.Item name="keep_remote" label={bt('keepRemote')}><InputNumber min={1} max={1000} precision={0} suffix={bt('copies')} /></Form.Item>
       </div>
       <p className="control-backup-hint">{bt('retentionHint')}</p>
     </section>
@@ -528,52 +598,59 @@ interface MigrationValues { host: string; port: number; user: string; auth: 'pas
 const migrationEnvHelp = { auto: 'targetEnvAutoHelp', bt: 'targetEnvBtHelp', plain: 'targetEnvPlainHelp' } as const
 
 function MigrationWizard({ accessToken, canManage, ready, bt, failed, onQueued }: {
-  accessToken: string; canManage: boolean; ready: boolean; bt: Translate; failed: (error: unknown) => void; onQueued: () => void
+  accessToken: string; canManage: boolean; ready: boolean; bt: Translate; failed: (error: unknown) => void; onQueued: () => Promise<void>
 }) {
   const feedback = useFeedback()
+  const queryClient = useQueryClient()
   const [form] = Form.useForm<MigrationValues>()
   const auth = Form.useWatch('auth', form) ?? 'password'
   const host = Form.useWatch('host', form) ?? ''
   const env: ControlMigrationEnv = Form.useWatch('env', form) ?? 'auto'
   // OPB-01: the answer belongs to the host/port it was read for; a later
   // request, an edited host/port or a typed fingerprint makes it stale.
-  const keyRequest = useRef({ request: 0, endpoint: 0, pin: 0 })
-  const mounted = useRef(true)
-  // Set on every mount: StrictMode mounts, unmounts and mounts again.
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const keyRequest = useRef(0)
+  const [reading, setReading] = useState(false)
+  useEffect(() => () => { keyRequest.current++ }, [])
   const fetchKey = async () => {
-    const sent = { ...keyRequest.current, request: ++keyRequest.current.request }
+    if (!canManage || !ready || reading) return
+    const sent = ++keyRequest.current
+    setReading(true)
     try {
-      const values = form.getFieldsValue()
-      const result = await controlBackupApi.hostKey(accessToken, values.host, values.port)
-      const now = keyRequest.current
-      if (!mounted.current || now.request !== sent.request || now.endpoint !== sent.endpoint || now.pin !== sent.pin) return
-      form.setFieldValue('host_key_sha256', result.host_key_sha256)
-    } catch (error) { if (mounted.current && keyRequest.current.request === sent.request) failed(error) }
+      const { host, port } = form.getFieldsValue()
+      const result = await controlBackupApi.hostKey(accessToken, host.trim(), port)
+      if (keyRequest.current === sent) form.setFieldValue('host_key_sha256', result.host_key_sha256)
+    } catch (error) { if (keyRequest.current === sent) failed(error) }
+    finally { if (keyRequest.current === sent) setReading(false) }
   }
   const migrate = useMutation({
+    mutationKey: workKey, gcTime: 0,
     mutationFn: (values: MigrationValues) => controlBackupApi.migrate(accessToken, {
       host: values.host.trim(), port: values.port, user: values.user, host_key_sha256: values.host_key_sha256, env: values.env, confirm: values.confirm,
       ...(values.auth === 'key' ? { private_key: values.private_key } : { password: values.password }),
     }),
-    onSuccess: () => { form.resetFields(['password', 'private_key', 'confirm']); feedback.warning(bt('migrationQueued')); onQueued() },
+    onSuccess: () => { form.resetFields(['password', 'private_key', 'confirm']); feedback.warning(bt('migrationQueued')); return onQueued() },
     onError: failed,
   })
   return <section className="control-backup-card control-backup-migration" aria-labelledby="control-migration-title">
     <h3 id="control-migration-title">{bt('migrationTitle')}</h3>
     <p>{bt('migrationDescription')}</p>
     <Alert type="warning" showIcon message={bt('migrationNotice')} />
-    <p><Typography.Text code>{bt('migrationCli')}</Typography.Text></p>
+    <p>{bt('migrationCli')} <Typography.Text code>bash install-control.sh migrate-from root@old-control.example.com --ssh-port 22 --wait-nodes 10m</Typography.Text></p>
     {!ready && <Alert type="info" showIcon message={bt('migrationNotReady')} />}
-    <Form form={form} layout="vertical" disabled={!canManage || !ready} scrollToFirstError={{ focus: true }} initialValues={{ port: 22, user: 'root', auth: 'password', env: 'auto' }} onFinish={(values) => migrate.mutate(values)}
+    <Form form={form} layout="vertical" disabled={!canManage || !ready} scrollToFirstError={{ focus: true }} initialValues={{ port: 22, user: 'root', auth: 'password', env: 'auto' }}
+      onFinish={(values) => { if (canManage && ready && !reading && !queryClient.isMutating({ mutationKey: workKey })) migrate.mutate(values) }}
       onValuesChange={(changed: Partial<MigrationValues>) => {
-        if ('host' in changed || 'port' in changed) keyRequest.current.endpoint++
-        if ('host_key_sha256' in changed) keyRequest.current.pin++
+        const endpointChanged = 'host' in changed || 'port' in changed
+        if (endpointChanged || 'host_key_sha256' in changed) {
+          keyRequest.current++
+          setReading(false)
+          if (endpointChanged) form.setFieldsValue({ host_key_sha256: '', confirm: '' })
+        }
       }}>
       <Space wrap align="end">
-        <Form.Item name="host" label={bt('newMasterHost')} rules={[{ required: true, message: bt('required') }]}><Input /></Form.Item>
-        <Form.Item name="port" label={bt('sshPort')}><InputNumber min={1} max={65535} precision={0} /></Form.Item>
-        <Form.Item name="user" label={bt('sshUser')}><Input /></Form.Item>
+        <Form.Item name="host" label={bt('newMasterHost')} rules={[{ required: true, whitespace: true, message: bt('required') }]}><Input /></Form.Item>
+        <Form.Item name="port" label={bt('sshPort')} rules={[{ required: true, message: bt('portInvalid') }]}><InputNumber min={1} max={65535} precision={0} /></Form.Item>
+        <Form.Item name="user" label={bt('sshUser')}><Input autoComplete="username" /></Form.Item>
         <Form.Item name="auth" label={bt('sshAuth')}><Radio.Group options={[{ value: 'password', label: bt('authPassword') }, { value: 'key', label: bt('authKey') }]} /></Form.Item>
       </Space>
       <Form.Item name="env" label={bt('targetEnv')} extra={bt(migrationEnvHelp[env])}>
@@ -585,14 +662,14 @@ function MigrationWizard({ accessToken, canManage, ready, bt, failed, onQueued }
         : <Form.Item name="password" label={bt('password')} rules={[{ required: true, message: bt('required') }]}><Input.Password autoComplete="new-password" /></Form.Item>}
       {/* C06/X06: on narrow screens the fingerprint shrinks and the fetch button wraps below, both stay visible. */}
       <Space align="end" wrap className="control-backup-hostkey">
-        <Form.Item name="host_key_sha256" label={bt('hostKey')} rules={[{ required: true, pattern: /^SHA256:[A-Za-z0-9+/]{43}$/, message: bt('hostKeyRequired') }]}><Input placeholder={bt('hostKeyPlaceholder')} style={{ width: 460, maxWidth: '100%' }} /></Form.Item>
-        <Form.Item><Button disabled={!host} onClick={() => void fetchKey()}>{bt('fetchHostKey')}</Button></Form.Item>
+        <Form.Item name="host_key_sha256" label={bt('hostKey')} rules={[{ required: true, pattern: hostKeyPattern, message: bt('hostKeyRequired') }]}><Input placeholder={bt('hostKeyPlaceholder')} style={{ width: 460, maxWidth: '100%' }} /></Form.Item>
+        <Form.Item><Button disabled={!canManage || !ready || !host.trim() || reading} loading={reading} onClick={() => void fetchKey()}>{bt('fetchHostKey')}</Button></Form.Item>
       </Space>
       {/* Compared only once the address is filled; an empty address is reported on its own field. */}
       <Form.Item name="confirm" label={bt('confirmHost')} rules={[{ validator: (_, value?: string) => !host.trim() ? Promise.resolve()
         : !value ? Promise.reject(new Error(bt('required')))
           : value === host.trim() ? Promise.resolve() : Promise.reject(new Error(bt('error_confirmation_mismatch'))) }]}><Input /></Form.Item>
-      <Button type="primary" danger htmlType="submit" loading={migrate.isPending}>{bt('startMigration')}</Button>
+      <Button type="primary" danger htmlType="submit" disabled={!canManage || !ready || reading} loading={migrate.isPending}>{bt('startMigration')}</Button>
     </Form>
   </section>
 }
