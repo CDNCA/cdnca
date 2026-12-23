@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import * as path from 'node:path'
 import { tmpdir } from 'node:os'
+import { generateKeyPairSync } from 'node:crypto'
 import { test } from 'node:test'
 import childProcess from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
@@ -240,7 +241,7 @@ function chainedBuildFixture(t) {
     ...metadata, source: { ...metadata.source, commit: previousCommit, tree: previousTree },
   })))
   fs.writeFileSync(path.join(repo, 'compiler-input.txt'), 'pushed source\n')
-  fs.writeFileSync(path.join(repo, 'scripts/install-node.sh'), '#!/usr/bin/env bash\necho candidate installer\n')
+  fs.writeFileSync(path.join(repo, 'scripts/install-node.sh'), '#!/usr/bin/env bash\nreadonly CDNCA_CE_PACKAGE_SIGNER_SHA256=""\necho candidate installer\n')
   fs.writeFileSync(path.join(repo, 'docs/runbooks/platform-admin-recovery.md'), '# recovery candidate\n')
   git(['add', '--', 'compiler-input.txt', 'scripts', 'docs']); git([...commitArgs, '-m', 'candidate'])
   git(['branch', '-M', 'main'])
@@ -272,10 +273,12 @@ function chainedBuildFixture(t) {
 test('chained build refreshes the served node installer from source and tags the Web build with the commit', (t) => {
   const { previousRelease, parent, commit, previousCommit, webEnv } = chainedBuildFixture(t)
   const outputDir = path.join(parent, 'built')
-  const result = buildNativeRelease({ commit, remoteRef: 'refs/heads/main', previousRelease, outputDir,
+  const artifactPublicKeyPath = path.join(parent, 'release.pem')
+  fs.writeFileSync(artifactPublicKeyPath, generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }))
+  const result = buildNativeRelease({ commit, artifactPublicKeyPath, remoteRef: 'refs/heads/main', previousRelease, outputDir,
     version: '2026.10.9', arch: 'amd64', allowEmptySiteKey: true, keyID: 'fixture-key' })
   assert.equal(result.source.previous_commit, previousCommit)
-  assert.equal(fs.readFileSync(path.join(outputDir, 'payload/static/web/downloads/install-node.sh'), 'utf8'), '#!/usr/bin/env bash\necho candidate installer\n')
+  assert.match(fs.readFileSync(path.join(outputDir, 'payload/static/web/downloads/install-node.sh'), 'utf8'), /readonly CDNCA_CE_PACKAGE_SIGNER_SHA256="[0-9a-f]{64}"\necho candidate installer\n$/)
   assert.equal(fs.existsSync(path.join(outputDir, 'payload/static/web/site')), false)
   const manifest = JSON.parse(fs.readFileSync(path.join(outputDir, 'release.manifest.json'), 'utf8'))
   assert.deepEqual(manifest.files.find((file) => file.path === 'static/web/downloads/install-node.sh').mode, 0o644)
@@ -342,7 +345,7 @@ test('upgrade compilation ignores local Git blob replacements and uses the pushe
   git(['init', '--quiet', '--template='])
   fs.writeFileSync(path.join(repo, 'compiler-input.txt'), 'original source\n')
   fs.mkdirSync(path.join(repo, 'scripts'))
-  fs.writeFileSync(path.join(repo, 'scripts/install-node.sh'), '#!/usr/bin/env bash\n', { mode: 0o755 })
+  fs.writeFileSync(path.join(repo, 'scripts/install-node.sh'), '#!/usr/bin/env bash\nreadonly CDNCA_CE_PACKAGE_SIGNER_SHA256=""\n', { mode: 0o755 })
   fs.mkdirSync(path.join(repo, 'docs/runbooks'), { recursive: true })
   fs.writeFileSync(path.join(repo, 'docs/runbooks/platform-admin-recovery.md'), '# recovery\n')
   fs.mkdirSync(path.join(repo, 'services/control-api/migrations'), { recursive: true })
@@ -383,7 +386,9 @@ test('upgrade compilation ignores local Git blob replacements and uses the pushe
   syncBuiltinESMExports()
   t.after(() => { command.mock.restore(); syncBuiltinESMExports() })
   const outputDir = path.join(parent, 'built')
-  const result = buildNativeRelease({ commit, remoteRef: 'refs/heads/main', previousRelease, outputDir,
+  const artifactPublicKeyPath = path.join(parent, 'release.pem')
+  fs.writeFileSync(artifactPublicKeyPath, generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }))
+  const result = buildNativeRelease({ commit, artifactPublicKeyPath, remoteRef: 'refs/heads/main', previousRelease, outputDir,
     version: '2026.10.9', arch: 'amd64', allowEmptySiteKey: true, keyID: 'fixture-key' })
   assert.deepEqual(result.source, { commit, tree, previous_commit: previousCommit })
   assert.equal(fs.readFileSync(path.join(outputDir, 'payload/bin/control-api'), 'utf8'), 'pushed source\n')

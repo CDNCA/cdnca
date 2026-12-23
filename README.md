@@ -123,6 +123,7 @@ What each capability does, how to turn it on and what you can set: [docs/capabil
 | Plugin marketplace | After registering a free installation identity; official items are not free | ✅ |
 | Official rule packs (OWASP CRS levels, advanced CC, in-house detection rules) | Bought on the plugin marketplace | Bought on the plugin marketplace (paid) |
 | Automatic defense | CC auto-switching and WAF auto-ban only | Learning, observing and alerts free; automatic mitigation paid |
+| AI gateway integration | Not included | Included |
 | Multi-CDN aggregated edge, cross-CDN scheduling, automatic fallback chain | ❌ | ✅ |
 | Attack auto-escalation, SDK Shield, Cloudflare preferred IPs | ❌ | ✅ |
 | Multi-tenant plans and billing, online payments, migration import | ❌ | ✅ |

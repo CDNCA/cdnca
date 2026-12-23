@@ -74,7 +74,7 @@ const zhCN = {
   siteDrops: {
     none: '无',
     value: '{{packets}}（{{sites}} 个站点）',
-    hint: '攻击自动升级 D 级站点在本节点被丢弃的包数（XDP 独占端口/SNI 与 nftables 合计，自上一个样本起）；节点计数不分站点，由所列站点共享。',
+    hint: '自上次采样以来，本节点通过 XDP（独占端口或 SNI）和 nftables 为所列站点丢弃的总包数，不按站点拆分。',
   },
   columns: {
     rank: '排行',
@@ -310,7 +310,7 @@ const enUS: typeof zhCN = {
   siteDrops: {
     none: 'None',
     value: '{{packets}} ({{sites}} sites)',
-    hint: 'Packets this node dropped for level D sites of attack auto escalation (XDP dedicated ports/SNI plus nftables, since the previous sample); the node counters are not per site and are shared by the listed sites.',
+    hint: 'Packets dropped since the last sample by XDP (dedicated ports or SNI) and nftables on this node. The total covers all listed sites, not each site separately.',
   },
   columns: {
     rank: 'Rank',

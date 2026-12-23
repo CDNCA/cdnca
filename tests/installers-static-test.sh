@@ -368,7 +368,9 @@ require_block_fixed verify_agent_connected "$NODE_SCRIPT" 'http://127.0.0.1:1808
 require_regex "$NODE_SCRIPT" '^  setup_service$' 'node install must start the service'
 require_block_fixed main "$NODE_SCRIPT" 'verify_agent_connected' 'node install must verify the Gateway session before completing (PJ-E05)'
 require_block_fixed main "$NODE_SCRIPT" '"$RESUME" || install_state_begin' 'node install must record its state after the blank host gate (PJ-E06)'
-require_block_fixed assert_blank_host "$NODE_SCRIPT" 'resume_owned_path "$path"' 'node --resume must accept only paths this installer leaves (PJ-E06)'
+require_block_fixed assert_blank_host "$NODE_SCRIPT" '  conflict_collect' 'node installer must collect conflicts before touching existing paths'
+require_block_fixed assert_blank_host "$NODE_SCRIPT" 'if conflict_any; then' 'node installer must refuse unresolved conflicts'
+require_block_fixed conflict_collect "$NODE_SCRIPT" 'resume_owned_path "$path"' 'node --resume must accept only paths this installer leaves (PJ-E06)'
 # fz-x13: an interrupted enrollment is resumed by fetching the issued identity
 # with the registration credential instead of registering the host again.
 require_block_fixed main "$NODE_SCRIPT" '[ -n "$REGISTRATION_KEY" ] && recover_registered_identity; then' 'node --resume must fetch an already issued identity before registering again (fz-x13)'
@@ -475,7 +477,7 @@ require_fixed "$NODE_SCRIPT" "--proto '=https' --proto-redir '=https'" 'node dow
 if grep -Eq -- 'NATIVE_SERVICE|evidence/[^[:space:]]*openresty-native|systemctl[[:space:]]+(enable|start|restart)[^#]*openresty-native' "$NODE_SCRIPT"; then
   fail 'node installer must not install or enable the removed cdnca-openresty-native unit'
 fi
-require_block_fixed assert_blank_host "$NODE_SCRIPT" 'cdnca-openresty-native.service' 'first install must refuse a leftover cdnca-openresty-native unit'
+require_block_fixed conflict_collect "$NODE_SCRIPT" 'for unit in "$SERVICE_NAME.service" cdnca-openresty-native.service' 'first install must refuse a leftover cdnca-openresty-native unit'
 if grep -Eq -- 'tar[[:space:]]+-x' "$NODE_SCRIPT"; then
   fail 'node installer must not bypass the signed safe extractor'
 fi

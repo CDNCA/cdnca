@@ -103,6 +103,7 @@ describe('站点 CC/WAF 就地修改', () => {
   it('CC: blacklist / whitelist are edited here and saved as the site\'s own IP rules', async () => {
     render('cc')
     expect(await screen.findByRole('radio', { name: '宽松' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText(/CC 自动切换/)).not.toHaveTextContent('攻击自动升级')
     const list = await screen.findByRole('textbox', { name: '黑名单 IP' })
     await waitFor(() => expect(list).not.toHaveAttribute('readonly'))
     await userEvent.type(list, '203.0.113.9 # bad')

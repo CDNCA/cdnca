@@ -10,6 +10,7 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { hostEd25519Tool, withHostEd25519Pin } from './helpers/ed25519-tool-host.mjs'
+import { renderCEInstaller } from '../scripts/ce-release/package-signers.mjs'
 
 // The installer pins the linux/amd64 tool; tests pin the host build instead and
 // expose it where the management-side verifier passes its copy.
@@ -184,7 +185,70 @@ test('verification-only CLI checks a signed node package without enrollment or h
   } finally { rmSync(value.root, { recursive: true, force: true }) }
 })
 
+test('unrendered verifier requires a dedicated local program key, not a mixed content list', () => {
+  const release = generateKeyPairSync('ed25519').publicKey
+  const value = fixture({ trust(t) { t.keys.push({ key_id: 'ce-release', public_key_pem: release.export({ type: 'spki', format: 'pem' }) }) } })
+  try {
+    const result = spawnSync('bash', [pinnedInstaller, '--verify-native-package', join(value.root, 'package.tar.gz'),
+      join(value.root, 'trust.json'), value.output], { encoding: 'utf8', timeout: 15000 })
+    assert.equal(result.status, 1, result.stderr)
+    assert.equal(existsSync(value.output), false)
+  } finally { rmSync(value.root, { recursive: true, force: true }) }
+})
+
+test('rendered installer accepts only its program key from mixed content trust, including identity and SPKI', () => {
+  const other = generateKeyPairSync('ed25519').publicKey
+  const value = fixture({ trust(t) { t.keys.push({ key_id: 'content', public_key_pem: other.export({ type: 'spki', format: 'pem' }) }) } })
+  try {
+    const pem = join(value.root, 'release.pem'), installer = join(value.root, 'install-node.sh')
+    for (const [id, signer, expected] of [['content', other, 1], ['fixture', other, 1], ['different-id', publicKey, 1], ['fixture', publicKey, 0]]) {
+      writeFileSync(pem, signer.export({ type: 'spki', format: 'pem' }))
+      writeFileSync(installer, renderCEInstaller(pinnedInstaller, id, pem))
+      const result = spawnSync('bash', [installer, '--verify-native-package', join(value.root, 'package.tar.gz'),
+        join(value.root, 'trust.json'), value.output], { encoding: 'utf8', timeout: 15000 })
+      assert.equal(result.status, expected, result.stderr)
+      assert.equal(existsSync(value.output), expected === 0)
+    }
+    assert.equal(JSON.parse(readFileSync(join(value.root, 'trust.json'))).keys.length, 2)
+  } finally { rmSync(value.root, { recursive: true, force: true }) }
+})
+
+test('same-version reissue uses the saved verifier and the unrevoked installed program key only', () => {
+  const content = { key_id: 'content', public_key_pem: generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }) }
+  const value = fixture({ trust(t) { t.keys.push(content) } })
+  try {
+    writeFileSync(join(value.root, 'package-signing.pem'), publicKey.export({ type: 'spki', format: 'pem' }), { mode: 0o444 })
+    writeFileSync(join(value.root, 'manifest'), upgradeManifest)
+    symlinkSync(value.root, join(value.root, 'current'))
+    const ops = readFileSync(new URL('../scripts/ops/node-rerelease-upgrade.sh', import.meta.url), 'utf8')
+      .replace('/etc/cdnca-edge-agent/trust/artifacts.json', '"$DIR/trust.json"')
+      .replace('/etc/cdnca-edge-agent/package-signing.pem', '"$DIR/package-signing.pem"')
+      .replace('/var/lib/cdnca-node-install/install-node.sh', '"$SAVED"')
+      .replace('/usr/lib/cdnca-edge-agent/current', '"$DIR/current"')
+      .replace('/var/tmp/cdnca-rerelease.', '"$DIR"/cdnca-rerelease.')
+    const run = () => spawnSync('bash', ['-c', `DIR=$1 SAVED=$2
+id() { echo 0; }
+stat() { if [[ "$3" == "$SAVED" ]]; then echo 0:700:1; else echo 0:444:1; fi; }
+curl() {
+  echo "$3" >>"$DIR/requests"
+  case "$3" in
+    SHA256SUMS) echo "$CHECKSUM  cdnca-edge-agent.tar.gz" >"$3" ;;
+    cdnca-edge-agent.tar.gz) cp "$DIR/package.tar.gz" "$3" ;;
+    *) exit 87 ;;
+  esac
+}
+${ops}`, 'reissue', value.root, pinnedInstaller], { encoding: 'utf8', env: { ...process.env, CHECKSUM: hash(readFileSync(join(value.root, 'package.tar.gz'))) } })
+    const accepted = run()
+    assert.equal(accepted.status, 0, accepted.stderr)
+    assert.match(accepted.stdout, /无需升级/)
+    writeFileSync(join(value.root, 'trust.json'), JSON.stringify({ version: 1, keys: [content] }))
+    assert.equal(run().status, 2)
+    assert.equal(readFileSync(join(value.root, 'requests'), 'utf8'), 'SHA256SUMS\ncdnca-edge-agent.tar.gz\n')
+  } finally { rmSync(value.root, { recursive: true, force: true }) }
+})
+
 const rejected = [
+  ['different program key in upgrade payload', { files: (fs) => { fs.find((f) => f.path === 'upgrade/package-signing.pem').body = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }) } }],
   ['wrong signature domain', { domain: 'other-domain\n' }],
   ['missing key', { manifest: (m) => { m.key_id = 'unknown' } }],
   ['duplicate trust key', { trust: (t) => { t.keys.push(t.keys[0]) } }],

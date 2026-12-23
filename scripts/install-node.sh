@@ -41,6 +41,7 @@ RESUME=false
 # Static Ed25519 tool (tools/ed25519-tool); same pin as install-control.sh. All
 # Ed25519 verification here and in packaging lib.sh uses it, not host OpenSSL.
 readonly CDNCA_ED25519_TOOL_SHA256="82d8412f72b021d894ed14db2daded74b14f4930a167e307b22131ea067d7d17"
+readonly CDNCA_CE_PACKAGE_SIGNER_SHA256=""
 readonly ED25519_TOOL_INSTALLED="/usr/libexec/cdnca-ed25519"
 ED25519_TOOL=""
 ED25519_TOOL_INSTALLED_NOW=false
@@ -2176,7 +2177,7 @@ verify_native_package() {
   # The verifier is shipped with this installer, never trusted from the archive.
   # Validate the complete signed inventory before creating the destination.
   resolve_ed25519_tool || fail 'the pinned Ed25519 tool is not available'
-  python3 - "$1" "$2" "$3" "$ED25519_TOOL" <<'PY_NATIVE_NODE'
+  python3 -I -B - "$1" "$2" "$3" "$ED25519_TOOL" "$CDNCA_CE_PACKAGE_SIGNER_SHA256" <<'PY_NATIVE_NODE'
 import base64
 import hashlib
 import json
@@ -2266,7 +2267,7 @@ def ed25519_tool(arguments):
     require(result.returncode == 0, 'signature verification failed')
     return result.stdout
 
-archive, trust_path, destination, TOOL = sys.argv[1:]
+archive, trust_path, destination, TOOL, signer_pin = sys.argv[1:]
 created = False
 try:
     require(not os.path.lexists(destination), 'destination already exists')
@@ -2284,6 +2285,18 @@ try:
                 key['key_id'] not in keys and type(key['public_key_pem']) is str and
                 len(key['public_key_pem']) <= 4096, 'invalid trust key')
         keys[key['key_id']] = key['public_key_pem']
+
+    # Content and bootstrap keys remain available to the Agent, never to this verifier.
+    if signer_pin:
+        pinned = {}
+        for key_id, pem in keys.items():
+            match = re.fullmatch(r'-----BEGIN PUBLIC KEY-----\n([A-Za-z0-9+/=\n]+)-----END PUBLIC KEY-----\n?', pem)
+            require(match, 'invalid trust key')
+            public = base64.b64decode(match[1].replace('\n', ''), validate=True)
+            if hashlib.sha256(key_id.encode('ascii') + b'\n' + public).hexdigest() == signer_pin:
+                pinned[key_id] = pem
+        keys = pinned
+    require(len(keys) == 1, 'a dedicated trusted program signer is required')
 
     with tempfile.TemporaryDirectory(prefix='.native-verify-', dir=parent) as scratch:
         with open_input(archive, MAX_ARCHIVE) as compressed, tempfile.TemporaryFile(dir=scratch) as raw:
@@ -2387,6 +2400,10 @@ try:
             require(listed == set(members) - METADATA and
                     EXECUTABLES | REQUIRED_DATA | PACKAGING_SCRIPTS | PACKAGING_DATA <= listed, 'incomplete package')
             require(members['upgrade/manifest.sig'][1] == 64, 'upgrade manifest signature size')
+            offset, size = members['upgrade/package-signing.pem'][:2]
+            raw.seek(offset)
+            require(size <= 4096 and raw.read(size).rstrip(b'\n') == keys[manifest['key_id']].encode('ascii').rstrip(b'\n'),
+                    'upgrade key differs from the trusted program signer')
             require(members['runtime/openresty/bin/openresty'][1:4] ==
                     members['runtime/openresty/nginx/sbin/nginx'][1:4], 'OpenResty aliases differ')
             require(not any('/'.join(path.split('/')[:index]) in listed for path in listed
@@ -2640,6 +2657,9 @@ apply_signer_revocations() {
 install_trust_material() {
   [ -n "$TEMP_DIR" ] || TEMP_DIR=$(mktemp -d -t cdnca-edge-install.XXXXXX)
   local trust="${TEMP_DIR}/artifacts.json" gateway_ca="${TEMP_DIR}/gateway-ca.pem"
+  if [ -z "$CDNCA_CE_PACKAGE_SIGNER_SHA256" ] && [ "$ARTIFACT_TRUST_FILE" = "${TRUST_DIR}/artifacts.json" ]; then
+    fail 'use the release installer or supply a dedicated local program trust file'
+  fi
   if [ -f "$ARTIFACT_TRUST_FILE" ] && [ ! -L "$ARTIFACT_TRUST_FILE" ]; then
     install -m 0400 "$ARTIFACT_TRUST_FILE" "$trust"
   elif [ "$ARTIFACT_TRUST_FILE" = "${TRUST_DIR}/artifacts.json" ]; then

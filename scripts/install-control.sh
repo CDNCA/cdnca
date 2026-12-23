@@ -35,6 +35,7 @@ UPGRADE_TRUST_SHA256=""
 # Ed25519 key, signature and verification of this installer goes through it,
 # never through the host OpenSSL; docs/install/ed25519-tool-security.md.
 readonly CDNCA_ED25519_TOOL_SHA256="82d8412f72b021d894ed14db2daded74b14f4930a167e307b22131ea067d7d17"
+readonly CDNCA_CE_PACKAGE_SIGNER_SHA256=""
 readonly ED25519_TOOL="/usr/local/libexec/cdnca/cdnca-ed25519"
 
 LICENSING_SERVER=""
@@ -3082,7 +3083,7 @@ generate_runtime_secrets() {
 
 verify_native_install_package() {
   # This verifier belongs to the installer, not to the untrusted download.
-  python3 -I -B - "$1" "$2" "$3" "${4:-}" "$CDNCA_ED25519_TOOL_SHA256" <<'PY_NATIVE_CONTROL'
+  python3 -I -B - "$1" "$2" "$3" "${4:-}" "$CDNCA_ED25519_TOOL_SHA256" "${5-${CDNCA_CE_PACKAGE_SIGNER_SHA256:-}}" <<'PY_NATIVE_CONTROL'
 import base64, contextlib, datetime, hashlib, json, os, re, stat, struct, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 
@@ -3197,6 +3198,9 @@ try:
         trust = json.loads(source.read(), object_pairs_hook=native_install_pairs)
     assert type(trust) is dict and set(trust) == {'version', 'keys'} and type(trust['version']) is int and trust['version'] == 1
     assert type(trust['keys']) is list and 0 < len(trust['keys']) <= 32
+    signer_pin = sys.argv[6]
+    if required_schema or signer_pin:
+        assert len(trust['keys']) == 1 and re.fullmatch(r'[0-9a-f]{64}', signer_pin)
     keys = {}
     for key in trust['keys']:
         assert type(key) is dict and set(key) == {'key_id', 'public_key_pem'}
@@ -3206,6 +3210,8 @@ try:
         assert match
         public = base64.b64decode(match[1].replace('\n', ''), validate=True)
         assert len(public) == 44 and public[:12] == bytes.fromhex('302a300506032b6570032100')
+        if signer_pin:
+            assert hashlib.sha256(key['key_id'].encode('ascii') + b'\n' + public).hexdigest() == signer_pin
         keys[key['key_id']] = key['public_key_pem']
     with native_install_open(archive, 1 << 30) as raw:
         assert os.fstat(raw.fileno()).st_size % 512 == 0
@@ -3303,6 +3309,7 @@ download_native_support() {
     trust=$CONTROL_NATIVE_TRUST_FILE
     required_schema=''
   else
+    [ -n "$CDNCA_CE_PACKAGE_SIGNER_SHA256" ] || fail 'use the release installer or supply a local signed package and trust file'
     download_json_verified "$CONTROL_NATIVE_TRUST_URL" "$CONTROL_NATIVE_TRUST_FALLBACK_URL" "$trust" \
       '.version == 1 and (.keys | type == "array" and length > 0)' || fail 'unable to fetch native release trust'
     download_verified "$CONTROL_NATIVE_URL" "$CONTROL_NATIVE_FALLBACK_URL" \
@@ -6616,7 +6623,8 @@ upgrade_main() {
   chmod 0700 "$run"
   log "$(msg '校验整包签名（本机已信任的发布公钥）' 'verifying the package signature with the release keys this host trusts')"
   install -m 0600 "$package" "$run/cdnca-control-native.tar"
-  verify_native_install_package "$run/cdnca-control-native.tar" "$LOCAL_UPGRADE_TRUST" "$run/native-support" '' \
+  # Upgrades use the previously installed release trust, independent of this installer's version.
+  verify_native_install_package "$run/cdnca-control-native.tar" "$LOCAL_UPGRADE_TRUST" "$run/native-support" '' '' \
     >"$run/native-install-facts.json" ||
     fail "$(msg '整包签名校验未通过（不是本机信任的发布公钥签发的整包，或文件已损坏）；本机未做任何改动' 'the package failed verification (not signed by a release key this host trusts, or damaged); nothing was changed')"
   version=$(jq -er .version "$run/native-install-facts.json")

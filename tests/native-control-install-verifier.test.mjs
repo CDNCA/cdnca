@@ -86,9 +86,34 @@ function nativeControlInstallVerificationFixture(options = {}) {
 function nativeControlInstallVerificationRun(fixture, environment = {}) {
   assert.ok(verifier, 'trusted outer verifier must be shipped in install-control.sh')
   return spawnSync('bash', ['-c', 'set -euo pipefail\numask 077\n' + verifier.replace('OWNER = 0', `OWNER = ${process.getuid()}`) +
-    '\nverify_native_install_package "$1" "$2" "$3"', 'fixture', join(fixture.root, 'package.tar'), join(fixture.root, 'trust.json'), fixture.destination],
+    '\nverify_native_install_package "$1" "$2" "$3" "${REQUIRED_SCHEMA:-}" "${TRUST_PIN_OVERRIDE-${CDNCA_CE_PACKAGE_SIGNER_SHA256:-}}"', 'fixture', join(fixture.root, 'package.tar'), join(fixture.root, 'trust.json'), fixture.destination],
   { encoding: 'utf8', timeout: 15000, env: { ...process.env, ...environment } })
 }
+
+for (const origin of ['download', 'Docker']) test(`${origin} CE trust must match the installer program key before unpacking`, () => {
+  const fixture = nativeControlInstallVerificationFixture({ v2: true })
+  try {
+    const result = nativeControlInstallVerificationRun(fixture, { REQUIRED_SCHEMA: origin === 'download' ? 'cdnca.native-management.install/v2' : '', CDNCA_CE_PACKAGE_SIGNER_SHA256: '0'.repeat(64) })
+    assert.equal(result.status, 1, result.stderr)
+    assert.equal(existsSync(fixture.destination), false)
+  } finally { rmSync(fixture.root, { recursive: true }) }
+})
+
+test('public CE trust is a singleton, while a local upgrade retains its trusted historical keys', () => {
+  const pin = createHash('sha256').update('fixture\n').update(key.publicKey.export({ type: 'spki', format: 'der' })).digest('hex')
+  for (const [download, extraKey, expected] of [[true, true, 1], [true, false, 0], [false, true, 0]]) {
+    const fixture = nativeControlInstallVerificationFixture({ v2: true, trust(t) {
+      if (extraKey) t.keys.push({ key_id: 'historical', public_key_pem: generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }) })
+    } })
+    try {
+      const result = nativeControlInstallVerificationRun(fixture, {
+        REQUIRED_SCHEMA: download ? 'cdnca.native-management.install/v2' : '', CDNCA_CE_PACKAGE_SIGNER_SHA256: download ? pin : '0'.repeat(64), ...(download ? {} : { TRUST_PIN_OVERRIDE: '' }),
+      })
+      assert.equal(result.status, expected, result.stderr)
+      assert.equal(existsSync(fixture.destination), expected === 0)
+    } finally { rmSync(fixture.root, { recursive: true }) }
+  }
+})
 
 test('FIFO input is rejected without waiting for a writer', () => {
   const fixture = nativeControlInstallVerificationFixture()

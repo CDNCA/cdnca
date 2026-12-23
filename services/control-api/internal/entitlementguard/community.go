@@ -3,7 +3,7 @@ package entitlementguard
 import (
 	"context"
 	"slices"
-	"sort"
+	"strings"
 	"time"
 
 	"github.com/cdnca/cdnca/libs/entitlement"
@@ -24,49 +24,30 @@ const StatusCommunity = "community"
 // CommunityLeaseSerial is the lease serial of the built-in community entitlement.
 const CommunityLeaseSerial = 1
 
-// communityExcludedModules are the catalog codes of commercial-only modules.
-var communityExcludedModules = []string{
-	entitlement.ModuleAutoDefense,
-	entitlement.ModuleAutoDefenseAuto,
-	// 攻击自动升级: its policies are per package; the community edition has none.
-	entitlement.ModuleEscalate,
-	"module.aggregated_edge",
-	"module.migrate.import",
-	"module.billing.bridge",
-	"module.payment.alipay",
-	"module.payment.codepay",
-	"module.payment.epay",
-	"module.payment.wechat",
+// New catalog entries must not implicitly change community entitlements.
+var communityBuiltins = []string{
+	"module.icp",
+	"module.ipintel.dnspup",
+	"module.mail.aliyun",
+	"module.mail.sendgrid",
+	"module.probe.dnspup",
+	"module.sms.aliyun",
+	"module.sms.submail",
 }
 
-// communityExcluded reports a code the community edition never grants:
-// the commercial modules above, every official rule pack (pack.*) and every
-// official theme (theme.*).
-func communityExcluded(code string) bool {
-	if kind, _, ok := entitlement.ParseModuleFeatureCode(code); ok && (kind == entitlement.ModuleKindPack || kind == entitlement.ModuleKindTheme) {
-		return true
-	}
-	return slices.Contains(communityExcludedModules, code)
-}
-
-// communityModuleCodes are the catalog modules granted in the community edition.
+// GrantedModules filters disabled entries in place.
 func communityModuleCodes() []string {
-	codes := []string{}
-	for _, module := range entitlement.ModuleCatalog() {
-		if !communityExcluded(module.Code) {
-			codes = append(codes, module.Code)
-		}
-	}
-	sort.Strings(codes)
-	return codes
+	return slices.Clone(communityBuiltins)
 }
 
 // communityGrants reports whether the community entitlement grants feature
 // (base features and quotas are always granted; module codes follow the
 // community module list).
 func communityGrants(feature string) bool {
-	if _, _, ok := entitlement.ParseModuleFeatureCode(feature); ok {
-		return slices.Contains(communityModuleCodes(), feature)
+	prefix, _, _ := strings.Cut(feature, ".")
+	switch entitlement.ModuleKind(prefix) {
+	case entitlement.ModuleKindModule, entitlement.ModuleKindPack, entitlement.ModuleKindTheme:
+		return slices.Contains(communityBuiltins, feature)
 	}
 	return true
 }
@@ -77,7 +58,7 @@ func communityFeatures() map[string]bool {
 		FeatureSitesManage: true, FeatureNodesManage: true, FeatureCertificatesIssue: true,
 		FeatureExtensionsWebhooks: true, "packages.manage": true, "builtin.node_monitoring": true,
 	}
-	for _, code := range communityModuleCodes() {
+	for _, code := range communityBuiltins {
 		features[code] = true
 	}
 	return features
@@ -146,7 +127,7 @@ func communityFeaturesWithPurchases(ctx context.Context, tx pgx.Tx, now time.Tim
 }
 
 // communityFeatureDecision is checkFeature for the community edition: no
-// lease, no audit of a denial, unlimited quota. A commercial module code is
+// lease, unlimited quota. A commercial module code is
 // denied as feature_missing so its callers keep their existing "not
 // licensed" behavior.
 func (g *Guard) communityFeatureDecision(ctx context.Context, tx pgx.Tx, check FeatureCheck) (FeatureDecision, error) {
@@ -162,7 +143,8 @@ func (g *Guard) communityFeatureDecision(ctx context.Context, tx pgx.Tx, check F
 	decision.ExpiresAt = decision.EvaluatedAt.AddDate(1, 0, 0)
 	decision.GraceUntil = decision.ExpiresAt
 	granted := communityGrants(check.Feature)
-	if !granted && check.Feature != "" {
+	kind, _, plugin := entitlement.ParseModuleFeatureCode(check.Feature)
+	if plugin && (kind == entitlement.ModuleKindPack || kind == entitlement.ModuleKindTheme) {
 		// A pack/theme the installation bought on the plugin market.
 		purchased, err := communityPurchasedCodes(ctx, tx, g.now())
 		if err != nil {
@@ -174,7 +156,7 @@ func (g *Guard) communityFeatureDecision(ctx context.Context, tx pgx.Tx, check F
 		return FeatureDecision{}, g.denyFeature(ctx, tx, decision, ErrFeatureDenied, StatusCommunity, "feature_missing")
 	}
 	// A plugin code this controller stopped is denied as if it were not granted.
-	if _, _, plugin := entitlement.ParseModuleFeatureCode(check.Feature); plugin {
+	if plugin {
 		stopped, err := LocallyDisabledCodes(ctx, tx)
 		if err != nil {
 			return FeatureDecision{}, err

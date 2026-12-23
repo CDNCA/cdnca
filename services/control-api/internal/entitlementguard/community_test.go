@@ -10,29 +10,36 @@ import (
 
 func TestCommunityModulesExcludeCommercial(t *testing.T) {
 	codes := communityModuleCodes()
-	for _, excluded := range communityExcludedModules {
-		if slices.Contains(codes, excluded) {
-			t.Fatalf("community grants commercial module %s", excluded)
+	want := []string{"module.icp", "module.ipintel.dnspup", "module.mail.aliyun", "module.mail.sendgrid",
+		"module.probe.dnspup", "module.sms.aliyun", "module.sms.submail"}
+	if !slices.Equal(codes, want) {
+		t.Fatalf("unexpected built-in grants: %v", codes)
+	}
+	features := communityFeatures()
+	for _, code := range want {
+		if _, ok := entitlement.LookupModule(code); !ok {
+			t.Fatalf("missing built-in catalog entry %s", code)
 		}
 	}
-	for _, code := range []string{"pack.crs", "pack.cc.advanced", "pack.selfwaf", "module.payment.alipay", "module.billing.bridge"} {
-		if slices.Contains(codes, code) || communityGrants(code) {
-			t.Fatalf("community grants %s", code)
+	for _, item := range entitlement.ModuleCatalog() {
+		allowed := slices.Contains(want, item.Code)
+		if communityGrants(item.Code) != allowed || features[item.Code] != allowed {
+			t.Fatalf("inconsistent grant for %s", item.Code)
 		}
 	}
-	if slices.Contains(codes, entitlement.ModuleEscalate) || communityGrants(entitlement.ModuleEscalate) {
-		t.Fatalf("community grants %s", entitlement.ModuleEscalate)
-	}
-	for _, free := range []string{"module.sms.aliyun", "module.ipintel.dnspup"} {
-		if !slices.Contains(codes, free) {
-			t.Fatalf("community misses %s: %v", free, codes)
+	for _, code := range []string{"module.ai_gateway", "module.cfopt", "module.sdkshield", "module.new",
+		"module.", "module.invalid code", "pack.", "theme.", "theme.test"} {
+		if communityGrants(code) || features[code] {
+			t.Fatalf("unexpected default grant for %q", code)
 		}
 	}
-	if !communityGrants(FeatureSitesManage) || !communityGrants(FeatureNodesManage) || communityGrants("module.aggregated_edge") {
-		t.Fatal("community feature grants are wrong")
+	// One controller's disabled modules must not mutate another's defaults.
+	codes[0] = "module.new"
+	if !slices.Equal(communityModuleCodes(), want) || communityGrants("module.new") {
+		t.Fatal("caller mutated shared community defaults")
 	}
-	if features := communityFeatures(); !features[FeatureSitesManage] || features[entitlement.ModuleAutoDefense] {
-		t.Fatalf("community features %v", features)
+	if !communityGrants(FeatureSitesManage) || !communityGrants(FeatureNodesManage) || !features[FeatureSitesManage] {
+		t.Fatal("missing base capabilities")
 	}
 }
 
