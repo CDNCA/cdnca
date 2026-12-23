@@ -29,7 +29,7 @@
 
 ## 1. 管理端安装
 
-下面以社区版 `1.0.66` 为例。GitHub 发行标签为 `v1.0.66-ce`，Docker 标签为 `1.0.66-ce`，官网下载目录使用 `1.0.66`。[最新发行版](https://github.com/CDNCA/cdnca/releases/latest)提供安装脚本、签名整包、发布公钥和 `SHA256SUMS`。
+下面以社区版 `1.0.68` 为例。GitHub 发行标签为 `v1.0.68-ce`，Docker 标签为 `1.0.68-ce`，官网下载目录使用 `1.0.68`。执行前请在[发行页](https://github.com/CDNCA/cdnca/releases)确认目标版本和所需文件已发布。
 
 ### 1.1 准备程序包
 
@@ -76,13 +76,13 @@ Gateway 的注册端口和 mTLS 通道端口：不传 `--gateway-ports <注册>,
 
 ### 1.5 用 Docker 安装（可选）
 
-与上面的脚本安装并列：容器里运行同一个 `install-control.sh` 和同一套 systemd 单元，验签、升级、备份恢复与原生安装相同。镜像包在发布目录 `control-native/docker/<版本>/`，设置项、compose 写法与运行要求见 [deploy/docker/README.md](../deploy/docker/README.md)。在空目录执行，将示例域名和邮箱换成实际值。
+官方主控镜像首次启动时在容器内运行 `install-control.sh`。镜像包在发布目录 `control-native/docker/<版本>/`，设置项、Compose 写法与运行要求见 [Docker 安装说明](../deploy/docker/README.md)。在空目录执行，将示例域名和邮箱换成实际值。
 
 ```bash
 (
   set -eu
   umask 077
-  V=1.0.66
+  V=1.0.68
   curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downloads/ce/control-native/docker/$V/SHA256SUMS
   curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downloads/ce/control-native/docker/$V/cdnca-control-$V-ce-linux-amd64.tar
   sha256sum -c SHA256SUMS
@@ -101,11 +101,26 @@ Gateway 的注册端口和 mTLS 通道端口：不传 `--gateway-ports <注册>,
 )
 ```
 
-安装器的其他参数（如 `--gateway-ports`、`--public-cert-file`）放进 `CDNCA_INSTALL_ARGS`。程序与数据都在卷 `cdnca-control` 里，删除容器后用同一个卷重新启动即恢复；升级照常在控制台「维护升级」执行。
+安装器的其他参数（如 `--gateway-ports`、`--public-cert-file`）放进 `CDNCA_INSTALL_ARGS`。保留状态卷 `cdnca-control`。复用已完成首装的卷时，首启服务会跳过安装；仅更换镜像不会升级卷内的主控。
 
 ### 1.6 升级主控
 
-在主控上以 root 执行以下命令。脚本在独立目录下载最新安装器和主控整包，校验成功后原地升级。
+升级前先确认有可恢复的备份，并安排服务重启时间。社区版单机主控使用 `upgrade --package`，只接受签名整包 `cdnca-control-native.tar`，不能传入增量包或 Docker 镜像。社区版与商业版使用独立的数据库迁移序列，请勿混用程序包。
+
+- **原生安装**：以 root 登录已安装主控的服务器。
+- **官方 Docker 镜像**：在宿主机执行下面的命令。它会检查容器角色、版本类型、首装标记和主控服务，成功后才进入容器。检查失败请停止，不要在宿主机执行后续升级命令。
+
+```bash
+docker exec -it --user 0 cdnca-control bash -ec '
+  test "$(cat /usr/lib/cdnca-docker/role)" = control
+  test "$(cat /usr/lib/cdnca-docker/edition)" = ce
+  test -f /var/lib/cdnca-docker-state/installed
+  systemctl is-active --quiet cdnca-control-api.service
+  exec bash
+'
+```
+
+在上述主控环境中执行以下命令。`latest` 指向发布站当前提供的社区版整包，不锁定为文中的示例版本。若需指定版本，请从同一发行版取得安装器和整包，核对校验和后，在两者所在目录只执行下方的 `upgrade` 和 `check` 两条命令。
 
 ```bash
 (
@@ -118,30 +133,22 @@ Gateway 的注册端口和 mTLS 通道端口：不传 `--gateway-ports <注册>,
   curl --proto '=https' --proto-redir '=https' -fsSLO "$release/control-native/latest/cdnca-control-native.tar"
   curl --proto '=https' --proto-redir '=https' -fsSLO "$release/control-native/latest/SHA256SUMS"
   sha256sum -c SHA256SUMS
-  bash install-control.sh upgrade --package "$PWD/cdnca-control-native.tar" --release-server "$release"
+  bash install-control.sh upgrade --package "$PWD/cdnca-control-native.tar"
+  bash install-control.sh check
 )
 ```
 
-升级器依次执行：
+安装器用本机已信任的发布公钥验证整包。未配置节点包同步来源时，升级命令默认补入社区版官方发布站；可在 `upgrade` 命令末尾加 `--release-server <HTTPS 发布目录>` 指定其他来源。已有配置保持不变，已安装的节点不会随主控自动升级。
 
-1. 用本机安装时信任的发布公钥校验整包签名，校验不过不做任何改动
-2. 备份数据库（`/var/lib/cdnca-upgrade/database-backups/`）
-3. 停服务、切换到新的发布目录、执行数据库迁移
-4. 启动 control-api、agent-gateway、Web 并自检（健康检查与控制台首页）
+升级任务在 systemd 临时单元中运行，包含数据库备份、服务切换、迁移和自检。核对终端输出中的版本、提交号及 `check` 结果。若连接中断或升级失败，在同一主控环境中用 `journalctl -u cdnca-control-local-upgrade` 核实任务进度和回滚结果。确认任务已经停止且需要续跑时，使用原下载目录里的同一整包重试。
 
-任一步失败自动回滚：恢复数据库备份、切回原发布目录并重启。版本号相同的新构建也按提交号与构建时间升级；已是同一提交时直接提示无需升级。
-
-每一步都会打印在终端；完整记录用 `journalctl -u cdnca-control-local-upgrade` 查看。升级在 systemd 临时单元里运行，SSH 断开不会打断；中途被打断时用同一个整包再执行一次，从中断处继续。升级后用 `bash install-control.sh check` 核对安装状态。节点不需要重装，主控重启后自动重连。
-
-`upgrade --package` 只接受签名整包 `cdnca-control-native.tar`。社区版 1.0.66 的主控和节点增量包都以社区版 1.0.56 为基线，不能作为整包传入。其他版本请使用整包。社区版与商业版的迁移编号独立，请勿混用两种版本的包。
+Docker 用户完成检查后执行 `exit` 回到宿主机。再到管理端核对各节点的在线状态和实际版本。
 
 ## 2. 节点端安装
 
 ### 2.1 获取节点安装命令
 
-**位置**：管理端 web 控制台 → "节点"页（"系统管理 → 维护升级"页显示同一条命令）
-
-1. 登录管理端控制台，打开"节点"页
+1. 登录管理端控制台，进入「节点管理 → 节点列表 → 安装节点 → 复制命令安装」
 2. 页面显示一条对所有节点通用的安装命令，内含作用域级节点注册密钥（`nrk1.` 开头，可在页面重置），复制即可，不需要先创建节点
 3. 在节点服务器上以 root 执行；节点自注册后出现在"待初始化"，在主控上初始化并绑定线路组
 
@@ -171,7 +178,7 @@ printf '%s\n' '<注册密钥>' | bash <(curl --proto '=https' -fsSL 'https://<�
 (
   set -eu
   umask 077
-  V=1.0.66
+  V=1.0.68
   curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downloads/ce/edge-agent/docker/$V/SHA256SUMS
   curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downloads/ce/edge-agent/docker/$V/cdnca-node-$V-ce-linux-amd64.tar
   sha256sum -c SHA256SUMS
@@ -200,7 +207,7 @@ printf '%s\n' '<注册密钥>' | bash <(curl --proto '=https' -fsSL 'https://<�
 | `services/control-api/cmd/control-api/install_community.go` | 社区版安装记录 |
 | `services/control-api/cmd/control-api/community_register.go` | 社区注册与身份刷新 |
 | `services/control-api/cmd/control-api/community_report_runtime.go` | 匿名安装信息上报 |
-| `apps/web/src/pages/NodeInstallCommand.tsx` | 节点安装命令（节点页、维护升级页共用） |
+| `apps/web/src/pages/NodeInstallCommand.tsx` | 生成和复制节点安装命令 |
 | `api/openapi/v1/control.yaml` | 管理端 API |
 | `proto/agent/v1/gateway_service.proto` | 节点 enrollment 与 mTLS 通信契约 |
 
