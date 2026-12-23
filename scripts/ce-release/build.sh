@@ -254,7 +254,7 @@ if ! skip control && [ ! -s "$I/SHA256SUMS" ]; then
   ce_control_env=()
   if [ "${CE_OBFUSCATE:-0}" = 1 ]; then ce_control_env=(env "CE_GARBLE_MAP_DIR=$CE_MAP_ROOT/control"); fi
   step control-prepare ${ce_control_env[@]+"${ce_control_env[@]}"} node "${control_args[@]}" --source-commit "$COMMIT" \
-    --remote-ref "$REMOTE_REF" --version "$VERSION" --arch amd64 --key-id "$KEY_ID" --output-dir "$U" --allow-empty-turnstile-site-key
+    --remote-ref "$REMOTE_REF" --version "$VERSION" --arch amd64 --key-id "$KEY_ID" --artifact-public-key "$K/public.pem" --output-dir "$U" --allow-empty-turnstile-site-key
   sign "$U/release.signing-data" "$OUT/upgrade.sig"
   step control-finalize bash -c "cd '$ROOT' && node scripts/native-release-signature.mjs --build-dir '$U' --remote-ref '$REMOTE_REF' \
     --signature '$OUT/upgrade.sig' --public-key '$K/public.pem' --output-dir '$US'"
@@ -268,12 +268,11 @@ fi
 # ---- /downloads 树（assemble.sh）
 D=$OUT/downloads
 rm -rf "$D"; mkdir -p "$D/control-native/latest" "$D/edge-agent/latest" "$D/edge-agent/$VERSION" "$D/control-api/$VERSION"
-install -m 0644 "$ROOT/scripts/install-control.sh" "$ROOT/scripts/install-node.sh" "$D/"
-cp "$K/artifacts.json" "$D/control-native/artifacts.json"
 # 节点信任清单 = 社区版节点 bootstrap 钥 + 本次发布钥 + 官方发布公钥（官方经制品集下发的
 # CRS 引擎模块、IP 库等由它签名）；不含商业版 cdnca-edge-artifact-bootstrap-v1
 jq -s -e '[.[].keys[]] as $k | select(($k | map(.key_id) | unique | length) == ($k | length)) | {version:1,keys:$k}' \
   "$BK/artifacts.json" "$K/artifacts.json" "$OFFICIAL_KEYS" >"$D/edge-agent/artifacts.json"
+node "$ROOT/scripts/ce-release/package-signers.mjs" "$ROOT" "$D" "$KEY_ID" "$K/public.pem"
 cp "$I/cdnca-control-native.tar" "$I/install.manifest.json" "$I/SHA256SUMS" "$D/control-native/latest/"
 cp "$N/cdnca-edge-agent.tar.gz" "$N/SHA256SUMS" "$D/edge-agent/latest/"
 cp "$N/release.manifest.json" "$D/edge-agent/latest/native.manifest.json"

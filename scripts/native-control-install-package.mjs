@@ -5,6 +5,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+import { renderCEInstaller } from './ce-release/package-signers.mjs'
 import { isDeepStrictEqual } from 'node:util'
 import { reproduceObfuscatedRunner } from './ce-release/obfuscation.mjs'
 import { initialBaselineSemantics, verifyNativeManifestSignature } from './native-release-package.mjs'
@@ -256,7 +257,15 @@ function verifyNativeControlInstallBaseline(payload, metadata, source, artifactP
   }
   validateNativeReleaseWithGo(path.join(payload, 'native-management.tar'), sidecar, source, artifactPublicKeyPath)
   for (const name of sourcePaths) {
-    if (nativeControlInstallFile(path.join(source, name), smallLimit).sha256 !== nativeControlInstallFile(path.join(payload, name), smallLimit).sha256) {
+    const input = path.join(source, name)
+    let expected = nativeControlInstallFile(input, smallLimit).sha256
+    if (signed && name === 'scripts/install-node.sh') {
+      expected = createHash('sha256').update(renderCEInstaller(input, metadata.key_id, artifactPublicKeyPath)).digest('hex')
+      if (sidecar.key_id !== metadata.key_id || sidecar.files.find(f => f.path === 'static/web/downloads/install-node.sh')?.sha256 !== expected) {
+        throw new Error('signed console and install package must carry the same pinned node installer')
+      }
+    }
+    if (expected !== nativeControlInstallFile(path.join(payload, name), smallLimit).sha256) {
       throw new Error('helper differs from exact archived source')
     }
   }
@@ -364,7 +373,10 @@ export function prepareNativeControlInstallPackage({ commit, remoteRef, initialB
     for (const name of sourcePaths) {
       nativeControlInstallFile(path.join(source, name), smallLimit)
       fs.mkdirSync(path.dirname(path.join(payload, name)), { recursive: true })
-      fs.copyFileSync(path.join(source, name), path.join(payload, name), fs.constants.COPYFILE_EXCL); fs.chmodSync(path.join(payload, name), modes[name])
+      const target = path.join(payload, name), input = path.join(source, name)
+      if (signed && name === 'scripts/install-node.sh') fs.writeFileSync(target, renderCEInstaller(input, keyID, artifactPublicKeyPath), { flag: 'wx' })
+      else fs.copyFileSync(input, target, fs.constants.COPYFILE_EXCL)
+      fs.chmodSync(target, modes[name])
     }
     buildNativeAnalyticsHistoryBootstrap(source, path.join(payload, 'analytics-history-bootstrap'))
     buildNativeEd25519Tool(source, path.join(payload, 'cdnca-ed25519'))

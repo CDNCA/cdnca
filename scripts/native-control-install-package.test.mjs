@@ -66,8 +66,8 @@ function nativeControlInstallFixture(t, realGo = false, sourceFault = '', signed
   for (const name of [...helpers, ...sql, 'services/control-api/go.mod', 'services/control-api/cmd/.fixture', ...(realGo ? [] : ['tools/ed25519-tool/build.sh'])]) {
     if (realGo && name.endsWith('go.mod')) continue
     fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true })
-    const pin = name === helpers[0] ? `readonly CDNCA_ED25519_TOOL_SHA256="${realGo ? realToolPin : hash(toolFixture)}"\n` : ''
-    fs.writeFileSync(path.join(repo, name), `committed fixture: ${name}\n${pin}`, { mode: name.endsWith('.sh') ? 0o755 : 0o644 })
+    const pin = name === helpers[0] ? `#!/usr/bin/env bash\nreadonly CDNCA_CE_PACKAGE_SIGNER_SHA256=""\nreadonly CDNCA_ED25519_TOOL_SHA256="${realGo ? realToolPin : hash(toolFixture)}"\n` : ''
+    fs.writeFileSync(path.join(repo, name), `${pin}committed fixture: ${name}\n`, { mode: name.endsWith('.sh') ? 0o755 : 0o644 })
   }
   if (!realGo) {
     fs.mkdirSync(path.join(repo, 'services/control-api/migrations'), { recursive: true })
@@ -114,9 +114,16 @@ function nativeControlInstallFixture(t, realGo = false, sourceFault = '', signed
     if (fs.lstatSync(path.join(release, 'clickhouse', name)).isFile()) fs.chmodSync(path.join(release, 'clickhouse', name), 0o644)
   }
   const source = baseline ? { commit, tree } : { commit, tree, previous_commit: previous }, platform = { os: 'linux', arch: 'amd64' }
+  const artifactKeys = generateKeyPairSync('ed25519'), artifactPublicKeyPath = path.join(directory, 'artifact-public.pem')
+  const signerPin = hash(Buffer.concat([Buffer.from('fixture-key\n'), artifactKeys.publicKey.export({ type: 'spki', format: 'der' })]))
+  if (signed) {
+    const template = fs.readFileSync(path.join(repo, 'scripts/install-node.sh'), 'utf8')
+    fs.mkdirSync(path.join(release, 'static/web/downloads'))
+    fs.writeFileSync(path.join(release, 'static/web/downloads/install-node.sh'),
+      template.replace('CDNCA_CE_PACKAGE_SIGNER_SHA256=""', `CDNCA_CE_PACKAGE_SIGNER_SHA256="${signerPin}"`))
+  }
   const inner = createNativeManifest(release, { version: '1.0.3', built_at: '2026-10-08T00:00:00Z', source, platform, ...(signed ? { key_id: 'fixture-key' } : {}) })
   fs.writeFileSync(path.join(release, 'release.manifest.json'), encode(inner))
-  const artifactKeys = generateKeyPairSync('ed25519'), artifactPublicKeyPath = path.join(directory, 'artifact-public.pem')
   if (signed) {
     fs.writeFileSync(artifactPublicKeyPath, artifactKeys.publicKey.export({ type: 'spki', format: 'pem' }))
     fs.writeFileSync(path.join(release, 'release.manifest.sig'), sign(null, Buffer.from(inner.schema + '\n' + encode(inner)), artifactKeys.privateKey).toString('base64') + '\n')
@@ -143,7 +150,7 @@ function nativeControlInstallFixture(t, realGo = false, sourceFault = '', signed
   fs.writeFileSync(path.join(initial, 'build.json'), encode(build))
   // The working tree is deliberately dirty; only the pushed commit may supply helpers.
   if (!sourceFault) fs.writeFileSync(path.join(repo, helpers[0]), 'dirty helper must never ship\n')
-  return { directory, repo, remote, initial, inner, build, commit, tree, previous, unrelated, realGo, artifactKeys, compiledRunner,
+  return { directory, repo, remote, initial, inner, build, commit, tree, previous, unrelated, realGo, artifactKeys, signerPin, compiledRunner,
     options: { commit, remoteRef: 'refs/heads/main', initialBuildDir: initial, natsBuildDir, keyID: 'fixture-key', outputDir: path.join(directory, 'unsigned'),
       ...(signed ? { artifactPublicKeyPath } : {}) } }
 }
@@ -221,7 +228,7 @@ test('prepare uses only pushed source, exact 37 payload files and a standalone H
     assert.equal(file.mode, ['native-management.tar', 'source.bundle'].includes(file.path) ? 0o600 : file.path.endsWith('.sh') || ['control-upgrade-runner', 'analytics-history-bootstrap', 'nats-server', 'cdnca-ed25519'].includes(file.path) ? 0o755 : 0o644)
     assert.equal(hash(fs.readFileSync(path.join(output, 'payload', file.path))), file.sha256)
   }
-  assert.match(fs.readFileSync(path.join(output, 'payload', helpers[0]), 'utf8'), /^committed fixture:/)
+  assert.match(fs.readFileSync(path.join(output, 'payload', helpers[0]), 'utf8'), /^committed fixture:/m)
   const bare = path.join(fixture.directory, 'independent.git')
   git(fixture.directory, ['init', '--quiet', '--bare', '--template=', bare])
   const bundle = path.join(output, 'payload/source.bundle')
@@ -319,20 +326,21 @@ for (const sourceFault of ['export-ignore', 'export-subst']) {
   })
 }
 
-for (const failure of ['changed migration', 'missing migration', 'missing trust', 'wrong trust', 'changed signature']) {
+for (const failure of ['changed migration', 'missing migration', 'different installer', 'missing trust', 'wrong trust', 'changed signature']) {
   test(`v2 publisher refuses ${failure} before producing signing data`, (t) => {
     const fixture = nativeControlInstallFixture(t, false, '', true)
     withNativeControlInstallCommands(t, fixture)
     if (failure === 'changed migration') fixture.inner.files.find((file) => file.path.startsWith('migrations/')).sha256 = 'a'.repeat(64)
     if (failure === 'missing migration') fixture.inner.files = fixture.inner.files.filter((file) => !file.path.endsWith('.down.sql'))
-    if (failure.includes('migration')) {
+    if (failure === 'different installer') fixture.inner.files.find((file) => file.path === 'static/web/downloads/install-node.sh').sha256 = 'a'.repeat(64)
+    if (failure.includes('migration') || failure === 'different installer') {
       fs.writeFileSync(path.join(fixture.initial, 'release.manifest.json'), encode(fixture.inner))
       fs.writeFileSync(path.join(fixture.initial, 'release.manifest.sig'), sign(null, Buffer.from(fixture.inner.schema + '\n' + encode(fixture.inner)), fixture.artifactKeys.privateKey).toString('base64') + '\n')
     }
     if (failure === 'missing trust') delete fixture.options.artifactPublicKeyPath
     if (failure === 'wrong trust') fs.writeFileSync(fixture.options.artifactPublicKeyPath, generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }))
     if (failure === 'changed signature') fs.writeFileSync(path.join(fixture.initial, 'release.manifest.sig'), Buffer.alloc(64).toString('base64') + '\n')
-    assert.throws(() => prepareNativeControlInstallPackage(fixture.options), /migration|trust|signature/)
+    assert.throws(() => prepareNativeControlInstallPackage(fixture.options), /migration|trust|signature|pinned node installer/)
     assert.equal(fs.existsSync(fixture.options.outputDir), false)
   })
 }
@@ -467,7 +475,7 @@ for (const signed of [false, true]) test(`finalize v${signed ? 2 : 1} validates 
   const trust = path.join(fixture.directory, 'independent-trust.json')
   fs.writeFileSync(trust, JSON.stringify({ version: 1, keys: [{ key_id: 'fixture-key',
     public_key_pem: fs.readFileSync(options.publicKeyPath, 'utf8') }] }), { mode: 0o600 })
-  const accepted = realExec('bash', ['-c', `set -euo pipefail\numask 077\nCDNCA_ED25519_TOOL_SHA256=${hash(toolFixture)}\n` +
+  const accepted = realExec('bash', ['-c', `set -euo pipefail\numask 077\nCDNCA_ED25519_TOOL_SHA256=${hash(toolFixture)}\nCDNCA_CE_PACKAGE_SIGNER_SHA256=${signed ? fixture.signerPin : ''}\n` +
     installer.replace('OWNER = 0', `OWNER = ${process.getuid()}`) + '\nverify_native_install_package "$1" "$2" "$3" "$4"',
   'fixture', path.join(options.buildDir, 'cdnca-control-native.tar'), trust, path.join(options.buildDir, 'accepted'),
   signed ? 'cdnca.native-management.install/v2' : ''],

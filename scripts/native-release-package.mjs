@@ -5,6 +5,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+import { stageNodeInstaller } from './ce-release/package-signers.mjs'
 
 const schema = 'cdnca.native-management.release/v1'
 const signedSchema = 'cdnca.native-management.release/v2'
@@ -285,14 +286,8 @@ export function buildNativeRelease(options) {
     run(source, 'pnpm', ['--filter', '@cdnca/web', 'build'], buildEnv)
     // Community edition: no public website (static/web/site); nginx then serves the console entry at /.
     fs.cpSync(path.join(source, 'apps/web/dist'), path.join(release, 'static/web'), { recursive: true, dereference: false })
-    // The console serves /downloads/install-node.sh from the active release; refresh it from this
-    // source before preserving older Web files, or upgrades keep handing out the previous installer.
-    const nodeInstaller = path.join(source, 'scripts/install-node.sh')
-    if (!fs.lstatSync(nodeInstaller, { throwIfNoEntry: false })?.isFile() || !fs.readFileSync(nodeInstaller, 'utf8').startsWith('#!/usr/bin/env bash\n')) {
-      throw new Error('release must include the node installer')
-    }
-    fs.mkdirSync(path.join(release, 'static/web/downloads'), { recursive: true })
-    fs.copyFileSync(nodeInstaller, path.join(release, 'static/web/downloads/install-node.sh'), fs.constants.COPYFILE_EXCL)
+    // Refresh the signed installer before preserving files from the previous release.
+    stageNodeInstaller(source, release, options)
     preserveNativeWebFiles(previousRelease, release, previous.files)
     copyNativeRecoveryRunbook(source, release)
     for (const name of fs.readdirSync(path.join(source, 'services/control-api/migrations'))) {
@@ -350,7 +345,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     const keys = { '--source-commit': 'commit', '--remote-ref': 'remoteRef', '--previous-release': 'previousRelease',
       '--output-dir': 'outputDir', '--version': 'version', '--arch': 'arch', '--turnstile-site-key': 'siteKey',
-      '--key-id': 'keyID', '--previous-artifact-public-key': 'previousArtifactPublicKeyPath',
+      '--key-id': 'keyID', '--artifact-public-key': 'artifactPublicKeyPath', '--previous-artifact-public-key': 'previousArtifactPublicKeyPath',
       '--rollback-min-version': 'rollbackMinVersion' }
     const options = {}
     for (let index = 2; index < process.argv.length; index++) {

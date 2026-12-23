@@ -169,7 +169,7 @@ U=$OUT/upgrade; US=$OUT/upgrade-signed; I=$OUT/install
 if ! skip control && [ ! -s "$I/SHA256SUMS" ]; then
   rm -rf "$U" "$US" "$I"
   step control-baseline bash -c "cd '$ROOT' && node scripts/native-initial-release-package.mjs --baseline --source-commit '$COMMIT' \
-    --remote-ref '$REMOTE_REF' --version '$VERSION' --arch amd64 --key-id '$KEY_ID' --output-dir '$U' --allow-empty-turnstile-site-key"
+    --remote-ref '$REMOTE_REF' --version '$VERSION' --arch amd64 --key-id '$KEY_ID' --artifact-public-key '$K/public.pem' --output-dir '$U' --allow-empty-turnstile-site-key"
   sign "$U/release.signing-data" "$OUT/upgrade.sig"
   step control-finalize bash -c "cd '$ROOT' && node scripts/native-release-signature.mjs --build-dir '$U' --remote-ref '$REMOTE_REF' \
     --signature '$OUT/upgrade.sig' --public-key '$K/public.pem' --output-dir '$US'"
@@ -183,10 +183,9 @@ fi
 # ---- /downloads 树（assemble.sh）
 D=$OUT/downloads
 rm -rf "$D"; mkdir -p "$D/control-native/latest" "$D/edge-agent/latest" "$D/edge-agent/$VERSION" "$D/control-api/$VERSION"
-install -m 0644 "$ROOT/scripts/install-control.sh" "$ROOT/scripts/install-node.sh" "$D/"
-cp "$K/artifacts.json" "$D/control-native/artifacts.json"
 jq -s -e '[.[].keys[]] as $k | select(($k | map(.key_id) | unique | length) == ($k | length)) | {version:1,keys:$k}' \
   "$ROOT/apps/web/edge-agent-artifacts.json" "$K/artifacts.json" >"$D/edge-agent/artifacts.json"
+node "$ROOT/scripts/ce-release/package-signers.mjs" "$ROOT" "$D" "$KEY_ID" "$K/public.pem"
 cp "$I/cdnca-control-native.tar" "$I/install.manifest.json" "$I/SHA256SUMS" "$D/control-native/latest/"
 cp "$N/cdnca-edge-agent.tar.gz" "$N/SHA256SUMS" "$D/edge-agent/latest/"
 cp "$N/release.manifest.json" "$D/edge-agent/latest/native.manifest.json"
