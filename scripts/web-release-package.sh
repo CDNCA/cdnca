@@ -22,7 +22,8 @@ Options:
   --output-dir DIR          Directory for the archive and manifest
   --turnstile-site-key KEY  Public VITE_TURNSTILE_SITE_KEY build value
   --package-commerce-enabled
-                            Build with VITE_PACKAGE_COMMERCE_ENABLED=true
+                            Set VITE_PACKAGE_COMMERCE_ENABLED=true for manifest
+                            compatibility (default; grants no commercial features)
   --allow-empty-turnstile-site-key
                             Preserve a verified active release with no site key
   --previous-manifest FILE  Active release manifest; candidate must descend from it and retain its hash assets
@@ -75,7 +76,7 @@ while (($# > 0)); do
 done
 
 [[ "$PACKAGE_COMMERCE_ENABLED" == true ]] || {
-  printf 'production Web releases require VITE_PACKAGE_COMMERCE_ENABLED=true; refusing a disabled package menu build\n' >&2
+  printf 'production Web releases require VITE_PACKAGE_COMMERCE_ENABLED=true for manifest compatibility\n' >&2
   exit 2
 }
 
