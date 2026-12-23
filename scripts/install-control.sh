@@ -6276,6 +6276,41 @@ check_gateway_entry() { # <node-install-defaults 内容> <管理端 nginx 端口
   printf '%s %s' "$transport" "$address"
 }
 
+# The first status precedes the plan-source read. Only a newly started runner
+# may need the next 5s heartbeat, or still have its predecessor's status.
+check_upgrade_runner() {
+  local attempt pid state age release version commit tree runner installation
+  for ((attempt=0; ; attempt++)); do
+    pid=$(timeout 2s systemctl show -p MainPID --value cdnca-native-control-upgrade-runner) || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && ((pid > 1)) || return 1
+    [ ! -L "$UPGRADE_STATUS_FILE" ] || return 1
+    if [ -e "$UPGRADE_STATUS_FILE" ]; then
+      [ -f "$UPGRADE_STATUS_FILE" ] || return 1
+      state=$(jq -er --argjson pid "$pid" '
+        if .schema != "cdnca.native-management.runner-status/v1" or (.runner_pid | type) != "number" or .runner_pid <= 1 then empty
+        elif .runner_pid != $pid then "pending"
+        elif .busy != false or .phase != "idle" then empty
+        elif .ready == true and .reason == "ready" then "ready"
+        elif .ready == false and .reason == "control_upgrade_runner_unconfirmed" then "pending"
+        else empty end' "$UPGRADE_STATUS_FILE") || return 1
+      [ "$state" != ready ] || break
+      [ "$state" = pending ] || return 1
+    fi
+    ((attempt < 5)) || return 1
+    age=$(ps -p "$pid" -o etimes=) || return 1
+    [[ "$age" =~ ^[[:space:]]*[0-9]+$ ]] && ((age < 15)) || return 1
+    sleep 2 || return 1
+  done
+  release=$(readlink "$NATIVE_ROOT/current") || return 1
+  [[ "${release%/*}" = "$NATIVE_ROOT/releases" && "${release##*/}" =~ ^[0-9a-f]{64}$ ]] || return 1
+  read -r version commit tree < <(jq -er '[.version, .source.commit, .source.tree] | @tsv' "$release/release.manifest.json") || return 1
+  installation=$(check_env_value "$CONFIG_DIR/control.env" CONTROL_INSTALLATION_ID) || return 1
+  runner=$(sha256sum /usr/local/libexec/cdnca/native-control-upgrade-runner) || return 1
+  timeout 2s "$release/bin/control-api" verify-native-upgrade --installation-id "$installation" --version "$version" \
+    --source-commit "$commit" --source-tree "$tree" --artifact-sha256 "${release##*/}" --runner-sha256 "${runner%% *}" &&
+    [ "$(readlink "$NATIVE_ROOT/current")" = "$release" ]
+}
+
 check_main() {
   local unit origin port body trust_digest defaults_digest key value missing env_files="${CONFIG_DIR}/control.env"
   CHECK_FAILED=0
@@ -6293,7 +6328,7 @@ check_main() {
   done
   if check_fetch http://127.0.0.1:8080/health/ready >/dev/null; then ok 'control-api /health/ready'; else bad 'control-api /health/ready'; fi
   if check_fetch http://127.0.0.1:8082/health/ready >/dev/null; then ok 'agent-gateway /health/ready'; else bad 'agent-gateway /health/ready'; fi
-  if [ "$(jq -r '"\(.ready) \(.reason)"' "$UPGRADE_STATUS_FILE" 2>/dev/null)" = 'true ready' ]; then ok "$(msg '升级 runner 就绪' 'upgrade runner ready')"
+  if check_upgrade_runner >/dev/null 2>&1; then ok "$(msg '升级 runner 就绪' 'upgrade runner ready')"
   else bad "$(msg "升级 runner 未就绪（${UPGRADE_STATUS_FILE}）" "upgrade runner not ready ($UPGRADE_STATUS_FILE)")"; fi
   if grep -Fxq step=done "$CONTROL_INSTALL_STATE_FILE" 2>/dev/null; then ok "$(msg '安装记录已完成' 'install record finished')"
   else bad "$(msg "安装记录未完成（$CONTROL_INSTALL_STATE_FILE 无 step=done）：安装没有走完" "install record unfinished ($CONTROL_INSTALL_STATE_FILE has no step=done): the installation did not complete")"; fi
