@@ -1099,6 +1099,22 @@ PY
   if [[ "$result" == changed ]]; then DEPS_CLAM_CHANGED=true; fi
 }
 
+native_dependencies_enable() {
+  local status=0 code=service_start_failed message='依赖服务启动失败 / Dependency startup failed'
+  timeout -k 5 180 systemctl enable --now "$@" || status=$?
+  [[ $status != 0 ]] || return 0
+  # Bound the diagnostic too. Never dump logs or cancel an existing service's job.
+  timeout -k 1 5 systemctl show --no-pager -p Id -p ActiveState -p SubState -p TasksCurrent -p TasksMax "$@" 2>/dev/null |
+    awk -v RS='' '{gsub(/\n/, " "); print}' >&2 || true
+  if [[ $status == 124 ]]; then
+    code=service_start_timeout
+    message='等待依赖服务启动超过 180 秒，后台任务可能仍在运行 / Startup timed out after 180s; jobs may still be running'
+  fi
+  native_dependencies_fail "$code (exit $status): $message
+请检查未就绪服务的日志。若 ClickHouse 的 TasksCurrent 接近 TasksMax，请核对服务和容器的 PID 上限。
+Check logs for unready units. If ClickHouse TasksCurrent is near TasksMax, check service and container PID limits."
+}
+
 native_dependencies_rhel_install() {
   local state nginx_fresh=false path redis_package=redis
   local base=(jq openssl ca-certificates vim-common util-linux file tar unzip python3 gnupg2 iproute procps-ng policycoreutils-python-utils)
@@ -1111,7 +1127,7 @@ native_dependencies_rhel_install() {
     if [[ "$DEPS_CLAM_CHANGED" == true ]]; then systemctl restart clamd@scan.service; fi
     if ! systemctl is-enabled --quiet clamav-freshclam.service; then systemctl enable clamav-freshclam.service; fi
     # install-control.sh --cleanup-failed stops and disables the services a failed install started (packages kept).
-    systemctl enable --now postgresql-17.service "$DEPS_REDIS_UNIT" clickhouse-server.service
+    native_dependencies_enable postgresql-17.service "$DEPS_REDIS_UNIT" clickhouse-server.service
     native_dependencies_check
     return
   fi
@@ -1149,7 +1165,7 @@ native_dependencies_rhel_install() {
   (umask 022; timeout 900 freshclam --foreground --stdout) || native_dependencies_fail clamav_database_update_failed
   native_dependencies_set_ports
   systemctl daemon-reload
-  systemctl enable --now postgresql-17.service "$DEPS_REDIS_UNIT" clickhouse-server.service clamd@scan.service clamav-freshclam.service
+  native_dependencies_enable postgresql-17.service "$DEPS_REDIS_UNIT" clickhouse-server.service clamd@scan.service clamav-freshclam.service
   native_dependencies_check
 }
 
@@ -1348,7 +1364,7 @@ native_dependencies_install() {
     # Enable the already-running vendor updater without triggering a DB update.
     if ! systemctl is-enabled --quiet clamav-freshclam.service; then systemctl enable clamav-freshclam.service; fi
     # install-control.sh --cleanup-failed stops and disables the services a failed install started (packages kept).
-    systemctl enable --now "${DEPS_PG_UNITS[@]}" redis-server.service clickhouse-server.service
+    native_dependencies_enable "${DEPS_PG_UNITS[@]}" redis-server.service clickhouse-server.service
     native_dependencies_check
     return
   fi
@@ -1395,7 +1411,7 @@ native_dependencies_install() {
   native_dependencies_set_ports
   native_dependencies_release_starts
   systemctl daemon-reload
-  systemctl enable --now "${DEPS_PG_UNITS[@]}" redis-server.service clickhouse-server.service "${DEPS_CLAM_ENABLE[@]}"
+  native_dependencies_enable "${DEPS_PG_UNITS[@]}" redis-server.service clickhouse-server.service "${DEPS_CLAM_ENABLE[@]}"
   if [[ "$DEPS_CLAM_CHANGED" == true ]]; then systemctl restart clamav-daemon.socket clamav-daemon.service; fi
   native_dependencies_check
 }

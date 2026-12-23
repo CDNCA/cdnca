@@ -39,6 +39,7 @@ async function runDependencyFunction(root, body, environment = {}) {
       'DEPS_CLAM_UNOWNED_OVERRIDES=("$TEST_ROOT/unowned-unit")',
       'DEPS_PG_VERSION=17.11-1.pgdg24.04+2 DEPS_PG_SUITE=noble-pgdg DEPS_OS_LABEL=ubuntu=24.04',
       'sleep() { :; }',
+      'timeout() { if [[ $1 == -k ]]; then shift 3; else shift; fi; "$@"; }',
       body,
     ].join('\n')], { env: { ...process.env, TEST_ROOT: root, TEST_UID: String(process.getuid()), TEST_GID: String(process.getgid()), TEST_PACKAGES: packages, ...environment }, maxBuffer: 1024 * 1024 })
     return { status: 0, ...result }
@@ -355,7 +356,7 @@ native_dependencies_repositories() { printf 'signed-repositories\\n' >> "$TEST_R
 native_dependencies_write_new() { printf 'write:%s\\n' "$1" >> "$TEST_ROOT/calls"; }
 native_dependencies_loopback() { printf 'loopback-owned\\n' >> "$TEST_ROOT/calls"; }
 native_dependencies_clamav_config() { DEPS_CLAM_CHANGED=true; printf 'clamav-config\\n' >> "$TEST_ROOT/calls"; }
-timeout() { printf 'freshclam\\n' >> "$TEST_ROOT/calls"; return "$TEST_FRESHCLAM_STATUS"; }
+freshclam() { printf 'freshclam\\n' >> "$TEST_ROOT/calls"; return "$TEST_FRESHCLAM_STATUS"; }
 native_dependencies_check() { printf 'checked\\n' >> "$TEST_ROOT/calls"; }
 native_dependencies_install`
   let result = await runDependencyFunction(root, body, { TEST_NGINX: 'absent', TEST_LISTENERS: '', TEST_FRESHCLAM_STATUS: '0' })
@@ -402,7 +403,7 @@ native_dependencies_rhel_clamav_config() { :; }
 native_dependencies_check() { :; }
 pgsetup() { :; }
 eval "$(declare -f native_dependencies_rhel_install | sed 's#/usr/pgsql-17/bin/postgresql-17-setup#pgsetup#')"
-timeout() { printf 'freshclam umask=%s\\n' "$(umask)" >> "$TEST_ROOT/calls"; }
+freshclam() { printf 'freshclam umask=%s\\n' "$(umask)" >> "$TEST_ROOT/calls"; }
 native_dependencies_install`
   const result = await runDependencyFunction(root, body, {})
   const calls = existsSync(join(root, 'calls')) ? readFileSync(join(root, 'calls'), 'utf8') : ''
@@ -608,6 +609,47 @@ systemctl() { printf '%s\\n' "$*" >> "$TEST_ROOT/calls"; }`
   }
 })
 
+test('dependency startup is bounded and diagnoses a stalled ClickHouse without changing system limits', async (t) => {
+  const root = dependencyFixture(t)
+  const body = `native_dependencies_packages() { printf installed; }
+native_dependencies_loopback() { :; }
+native_dependencies_clamav_config() { DEPS_CLAM_CHANGED=false; }
+native_dependencies_check() { printf 'checked'; }
+timeout() {
+  [[ $1 == -k && $2 -gt 0 && $2 -le 10 && $3 -gt 0 && $3 -le 300 ]] || return 99
+  local deadline=$3; shift 3; "$@"
+}
+systemctl() {
+  case $1 in
+    is-enabled) return 0 ;;
+    enable)
+      [[ -n \${deadline:-} ]] || { printf 'unbounded startup' >&2; return 99; }
+      printf 'start\\n'; return "$TEST_START_STATUS" ;;
+    show)
+      [[ $deadline -le 10 && "$*" == *clickhouse-server.service* ]] || return 99
+      [[ $TEST_SHOW_STATUS == 0 ]] || return "$TEST_SHOW_STATUS"
+      printf 'Id=clickhouse-server.service\\nActiveState=activating\\nTasksCurrent=614\\nTasksMax=614\\n' ;;
+    *) printf 'unexpected mutation' >&2; return 99 ;;
+  esac
+}
+native_dependencies_install`
+  for (const [start, show] of [['124', '0'], ['124', '124'], ['1', '0'], ['0', '0']]) {
+    const result = await runDependencyFunction(root, body, { TEST_START_STATUS: start, TEST_SHOW_STATUS: show })
+    assert.equal(result.stdout, start === '0' ? 'start\nchecked' : 'start\n', result.stderr)
+    if (start === '0') {
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(result.stderr, '')
+      continue
+    }
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, start === '124' ? /service_start_timeout/ : /service_start_failed/)
+    assert.match(result.stderr, /启动/)
+    assert.match(result.stderr, /ClickHouse.*TasksMax/)
+    assert.doesNotMatch(result.stderr, /unexpected mutation/)
+    if (show === '0') assert.match(result.stderr, /TasksCurrent=614[\s\S]*TasksMax=614/)
+  }
+})
+
 // fix-btenv：install-control.sh 在宝塔主机上写端口档案，helper 严格解析（不 source）。
 const btPorts = 'ENV=bt\nWEB_PORT=18443\nNODE_DOWNLOAD_PORT=19445\nPG_PORT=15432\nREDIS_PORT=16379\nCH_HTTP_PORT=18123\nCH_TCP_PORT=19100\nCH_MYSQL_PORT=9004\nCH_POSTGRESQL_PORT=9005\nCH_INTERSERVER_PORT=9009\n'
 const portsSetup = 'DEPS_RUNTIME_ENV="$TEST_ROOT/runtime.env"; native_dependencies_ports'
@@ -687,7 +729,7 @@ native_dependencies_repositories() { :; }
 native_dependencies_write_new() { if [[ $1 == "$DEPS_POLICY_RC" ]]; then printf '%s' "$3" > "$1"; chmod "$2" "$1"; fi; }
 native_dependencies_loopback() { :; }
 native_dependencies_clamav_config() { DEPS_CLAM_CHANGED=false; }
-timeout() { :; }
+freshclam() { :; }
 native_dependencies_check() { printf 'checked\\n' >> "$TEST_ROOT/calls"; }
 native_dependencies_install`
   const result = await runDependencyFunction(root, body)
