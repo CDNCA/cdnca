@@ -11,7 +11,9 @@
 # 必填环境变量：CE_DOWNLOAD_BASE（发布站 /downloads 的 HTTPS 地址，写进节点升级包）、
 #   CE_SOURCE_REPOSITORY（https 源码仓库地址，写进节点二进制来源证明；默认 https://github.com/CDNCA/cdnca.git）
 # 官方发布公钥：CE_OFFICIAL_RELEASE_KEYS=<官方 artifacts.json>（默认 ~/.cache/cdnca-release-inputs/trust/<current-key-id>/artifacts.json）
-# 节点 bootstrap 公钥：CE_BOOTSTRAP_PUBLIC_KEY=<PEM> CE_BOOTSTRAP_KEY_ID=<id>；不设时同测试签名，现场生成测试钥
+# 节点 bootstrap 公钥：CE_BOOTSTRAP_PUBLIC_KEY=<PEM> CE_BOOTSTRAP_KEY_ID=<id>；仅冒烟构建可省略
+# 续版：CE_PREVIOUS_RELEASE=<解包后的前版目录> CE_PREVIOUS_PUBLIC_KEY=<独立信任的前版公钥>；
+#   仅经验证可跨库回滚时设置 CE_ROLLBACK_MIN_VERSION。首版不传这三项。
 # 可选：CDNCA_REMOTE_REF（默认 refs/heads/<当前分支>）、CDNCA_VERSION（默认 1.0.54）、
 #   CE_OBFUSCATE=1、CE_GARBLE_SEED_FILE（包外0600文件）、CE_GARBLE_MAP_DIR（包外全新目录）启用混淆；默认普通Go
 #   CDNCA_NATS_BUILD_DIR、CDNCA_OPENRESTY_ARCHIVE、CDNCA_SKIP=<runtime,edge,control,docker>、CDNCA_DOCKER_BUILDER
@@ -48,11 +50,41 @@ for f in "$NATS_DIR/nats-server-2.12.15-cdnca.1" "$NATS_DIR/NATS-LICENSE" "$OPEN
   [ -s "$f" ] || die "缺输入 $f"
 done
 
+control_args=("$ROOT/scripts/native-initial-release-package.mjs" --baseline)
+previous=baseline
+if [ -n "${CE_PREVIOUS_RELEASE:-}${CE_PREVIOUS_PUBLIC_KEY:-}${CE_ROLLBACK_MIN_VERSION:-}" ]; then
+  : "${CE_PREVIOUS_RELEASE:?续版需要 CE_PREVIOUS_RELEASE}" "${CE_PREVIOUS_PUBLIC_KEY:?续版需要 CE_PREVIOUS_PUBLIC_KEY}"
+  [ "${CE_OBFUSCATE:-0}" = 0 ] || die '续版构建目前只支持普通 Go'
+  [ -s "$CE_PREVIOUS_RELEASE/release.manifest.json" ] && [ -s "$CE_PREVIOUS_RELEASE/release.manifest.sig" ] &&
+    [ -s "$CE_PREVIOUS_PUBLIC_KEY" ] || die '缺前版清单、签名或公钥'
+  previous=$(shasum -a 256 "$CE_PREVIOUS_RELEASE"/release.manifest.{json,sig} "$CE_PREVIOUS_PUBLIC_KEY" | cut -d' ' -f1 | shasum -a 256 | cut -d' ' -f1)
+  control_args=("$ROOT/scripts/native-release-package.mjs" --previous-release "$CE_PREVIOUS_RELEASE" --previous-artifact-public-key "$CE_PREVIOUS_PUBLIC_KEY")
+  if [ -n "${CE_ROLLBACK_MIN_VERSION:-}" ]; then control_args+=(--rollback-min-version "$CE_ROLLBACK_MIN_VERSION"); fi
+fi
+
+# 正式包必须绑定版本、前版和信任来源。输入变化时保留旧目录，避免误删或混用已签文件。
+OFFICIAL_KEYS=${CE_OFFICIAL_RELEASE_KEYS:-$HOME/.cache/cdnca-release-inputs/trust/$(cat "$HOME/.cache/cdnca-release-inputs/trust/current-key-id" 2>/dev/null)/artifacts.json}
+if [ -n "${CE_SIGNER:-}" ]; then
+  : "${CE_PUBLIC_KEY:?CE_SIGNER 需要 CE_PUBLIC_KEY}" "${CE_KEY_ID:?CE_SIGNER 需要 CE_KEY_ID}"
+  : "${CE_BOOTSTRAP_PUBLIC_KEY:?正式签名需要 CE_BOOTSTRAP_PUBLIC_KEY}" "${CE_BOOTSTRAP_KEY_ID:?正式签名需要 CE_BOOTSTRAP_KEY_ID}"
+  [ -s "$CE_PUBLIC_KEY" ] && [ -s "$CE_BOOTSTRAP_PUBLIC_KEY" ] && [ -s "$OFFICIAL_KEYS" ] || die '缺发布、节点引导或官方公钥'
+  identity=$({
+    printf '%s\0' "$COMMIT" "$REMOTE_REF" "$VERSION" "$OBFUSCATION_ID" "$DOWNLOAD_BASE" "$SOURCE_REPOSITORY" \
+      "$CE_KEY_ID" "$CE_BOOTSTRAP_KEY_ID" "$previous" "${CE_ROLLBACK_MIN_VERSION:-}"
+    shasum -a 256 "$CE_PUBLIC_KEY" "$CE_BOOTSTRAP_PUBLIC_KEY" "$OFFICIAL_KEYS" \
+      "$NATS_DIR/nats-server-2.12.15-cdnca.1" "$NATS_DIR/NATS-LICENSE" "$OPENRESTY_ARCHIVE" | cut -d' ' -f1
+  } | shasum -a 256 | cut -d' ' -f1)
+else
+  identity=smoke:$VERSION:$previous:${CE_ROLLBACK_MIN_VERSION:-}
+fi
+if [ -e "$OUT/BUILD" ] || [ -e "$OUT/install" ] || [ -e "$OUT/node" ]; then
+  grep -qxF "inputs=$identity" "$OUT/BUILD" || die '构建输入已变化或缺少旧构建凭据，请使用新的输出目录'
+fi
+
 # ---- 签名密钥：正式发布用外部签名器（CE_SIGNER），否则一次性测试密钥
 K=$OUT/keys/release
 if [ -n "${CE_SIGNER:-}" ]; then
-  KEY_ID=${CE_KEY_ID:?CE_SIGNER 需要 CE_KEY_ID}
-  [ -s "${CE_PUBLIC_KEY:?CE_SIGNER 需要 CE_PUBLIC_KEY}" ] || die "缺公钥 $CE_PUBLIC_KEY"
+  KEY_ID=$CE_KEY_ID
   rm -rf "$K"; mkdir -p "$K"; chmod 0700 "$OUT/keys" "$K"
   cp "$CE_PUBLIC_KEY" "$K/public.pem"
   jq -n --arg id "$KEY_ID" --rawfile pem "$K/public.pem" '{version:1,keys:[{key_id:$id,public_key_pem:$pem}]}' >"$K/artifacts.json"
@@ -68,7 +100,6 @@ else
   fi
 fi
 # ---- 官方发布公钥（节点验签官方制品用；只含公钥）
-OFFICIAL_KEYS=${CE_OFFICIAL_RELEASE_KEYS:-$HOME/.cache/cdnca-release-inputs/trust/$(cat "$HOME/.cache/cdnca-release-inputs/trust/current-key-id" 2>/dev/null)/artifacts.json}
 jq -e '.version == 1 and (.keys | length > 0) and all(.keys[]; (.public_key_pem | startswith("-----BEGIN PUBLIC KEY-----")) and (has("private_key_pem") | not))' \
   "$OFFICIAL_KEYS" >/dev/null 2>&1 || die "缺官方发布公钥清单 $OFFICIAL_KEYS（设 CE_OFFICIAL_RELEASE_KEYS）"
 # ---- 社区版节点 bootstrap 公钥：CE_BOOTSTRAP_PUBLIC_KEY + CE_BOOTSTRAP_KEY_ID，否则一次性测试钥
@@ -89,12 +120,12 @@ fi
 printf '%s\n' "$BOOT_ID" >"$BK/key-id"
 jq -n --arg id "$BOOT_ID" --rawfile pem "$BK/public.pem" '{version:1,keys:[{key_id:$id,public_key_pem:$pem}]}' >"$BK/artifacts.json"
 [ "$BOOT_ID" != cdnca-edge-artifact-bootstrap-v1 ] || die '社区版不得使用商业版节点 bootstrap 钥'
-# 换提交后，带源码身份的产物全部重建；运行时载荷只依赖 edge/openresty 输入，验收会逐项核对，可复用。
+# 冒烟构建换提交或混淆模式后重建；正式构建已在写入密钥前核对全部输入。
 if [ -s "$OUT/BUILD" ] && { [ "$(sed -n 's/^commit=//p' "$OUT/BUILD")" != "$COMMIT" ] ||
   [ "$(sed -n 's/^obfuscation=//p' "$OUT/BUILD")" != "$OBFUSCATION_ID" ]; }; then
   rm -rf "$OUT/edge" "$OUT/edge-payload" "$OUT/node" "$OUT/bundle" "$OUT/bundle-v1" "$OUT/runtime-evidence" "$OUT/upgrade" "$OUT/upgrade-signed" "$OUT/install"
 fi
-printf 'commit=%s\ntree=%s\nversion=%s\nkey_id=%s\nremote_ref=%s\nobfuscation=%s\n' "$COMMIT" "$TREE" "$VERSION" "$KEY_ID" "$REMOTE_REF" "$OBFUSCATION_ID" >"$OUT/BUILD"
+printf 'commit=%s\ntree=%s\nversion=%s\nkey_id=%s\nremote_ref=%s\nobfuscation=%s\ninputs=%s\n' "$COMMIT" "$TREE" "$VERSION" "$KEY_ID" "$REMOTE_REF" "$OBFUSCATION_ID" "$identity" >"$OUT/BUILD"
 log "commit $COMMIT version $VERSION key $KEY_ID → $OUT"
 sign() { # <signing-data> <out.sig>: base64 签名（sign.sh 同格式），落盘前用公钥验证
   if [ -n "${CE_SIGNER:-}" ]; then
@@ -216,14 +247,14 @@ if ! skip edge && [ ! -s "$N/SHA256SUMS" ]; then
     die 'v2 升级包没有沿用 v1 的 manifest'
 fi
 
-# ---- 主控：基线内包（upgrade-package --baseline）→ 签名 finalize → 外包 prepare/签名/finalize（stage3、finalize-install）
+# ---- 主控：首版或与前版衔接的内包 → 签名 → 封装同一份内包
 U=$OUT/upgrade; US=$OUT/upgrade-signed; I=$OUT/install
 if ! skip control && [ ! -s "$I/SHA256SUMS" ]; then
   rm -rf "$U" "$US" "$I"
   ce_control_env=()
   if [ "${CE_OBFUSCATE:-0}" = 1 ]; then ce_control_env=(env "CE_GARBLE_MAP_DIR=$CE_MAP_ROOT/control"); fi
-  step control-baseline ${ce_control_env[@]+"${ce_control_env[@]}"} bash -c "cd '$ROOT' && node scripts/native-initial-release-package.mjs --baseline --source-commit '$COMMIT' \
-    --remote-ref '$REMOTE_REF' --version '$VERSION' --arch amd64 --key-id '$KEY_ID' --output-dir '$U' --allow-empty-turnstile-site-key"
+  step control-prepare ${ce_control_env[@]+"${ce_control_env[@]}"} node "${control_args[@]}" --source-commit "$COMMIT" \
+    --remote-ref "$REMOTE_REF" --version "$VERSION" --arch amd64 --key-id "$KEY_ID" --output-dir "$U" --allow-empty-turnstile-site-key
   sign "$U/release.signing-data" "$OUT/upgrade.sig"
   step control-finalize bash -c "cd '$ROOT' && node scripts/native-release-signature.mjs --build-dir '$U' --remote-ref '$REMOTE_REF' \
     --signature '$OUT/upgrade.sig' --public-key '$K/public.pem' --output-dir '$US'"
