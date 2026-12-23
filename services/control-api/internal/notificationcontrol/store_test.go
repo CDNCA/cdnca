@@ -28,9 +28,9 @@ func TestSupportedNotificationEventTypes(t *testing.T) {
 			t.Fatalf("%s must be supported", eventType)
 		}
 	}
-	// Community edition: no package monitor, auto-renew or payment events.
 	for _, eventType := range []string{"", "announcement.created", "Announcement.Published",
-		"package.monitor.traffic.triggered", "package.auto_renew.failed", "payment.reconcile.mismatch"} {
+		"package.monitor.traffic.triggered", "package.auto_renew.failed", "payment.reconcile.mismatch",
+		"aggregated_edge.schedule.alert", "aggregated_edge.tenant.switch", "security.escalate.blackhole"} {
 		if SupportedEventType(eventType) {
 			t.Fatalf("unexpected supported event type %q", eventType)
 		}
@@ -39,6 +39,9 @@ func TestSupportedNotificationEventTypes(t *testing.T) {
 	// event type would be offered twice.
 	seen := map[string]bool{}
 	for _, eventType := range supportedEventTypes {
+		if commercialNotification(eventType) {
+			t.Fatalf("commercial event %q offered for subscription", eventType)
+		}
 		if seen[eventType] {
 			t.Fatalf("event type %q listed twice", eventType)
 		}

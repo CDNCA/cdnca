@@ -465,9 +465,18 @@ func scanJob(row pgx.Row) (Job, error) {
 	err := row.Scan(&job.ID, &job.BatchID, &job.Host, &job.Port, &job.Username, &job.AuthKind, &job.NodeName,
 		&job.HostKeySHA256, &job.HostKeyConfirmed, &job.State, &job.FailureCode, &job.Progress,
 		&job.NodeID, &job.Attempts, &job.CreatedAt, &job.StartedAt, &job.FinishedAt, &job.RestrictSSH)
-	if job.Progress == nil {
-		job.Progress = []string{}
+	// Historical jobs may contain arbitrary installer output. Reduce it in
+	// place before returning a job to list, detail or mutation callers.
+	progress := job.Progress[:0]
+	for _, raw := range job.Progress {
+		if line := safeInstallerProgress(raw); line != "" && (len(progress) == 0 || progress[len(progress)-1] != line) {
+			progress = append(progress, line)
+		}
 	}
+	if progress == nil {
+		progress = []string{}
+	}
+	job.Progress = progress
 	return job, err
 }
 

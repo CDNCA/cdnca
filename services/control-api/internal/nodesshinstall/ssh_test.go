@@ -15,7 +15,7 @@ func TestInstallCommandQuotesAndSudo(t *testing.T) {
 	}
 	for _, want := range []string{
 		"umask 077; d=$(mktemp -d) || exit 1; trap 'rm -rf -- \"$d\"' EXIT; IFS= read -r k || exit 1; ",
-		"curl --proto '=https' -fsSL -o \"$d/install-node.sh\" 'https://console.example.com/downloads/install-node.sh' && ",
+		"curl --proto '=https' -fsSL -o \"$d/install-node.sh\" 'https://console.example.com/downloads/install-node.sh' || { echo '[cdnca-edge] event: script_download_failed' >&2; exit 1; }; ",
 		"printf '%s\\n' \"$k\" | bash \"$d/install-node.sh\" ",
 		"--control-plane 'https://console.example.com'", "--registration-key-stdin",
 		"--public-ip '203.0.113.7'", `--node-name 'edge '"'"'a'"'"''`, " -y",
@@ -28,12 +28,13 @@ func TestInstallCommandQuotesAndSudo(t *testing.T) {
 		t.Fatalf("the node takes its region from the control plane (fz-x12): %s", root)
 	}
 	sudo, _ := InstallCommand("https://console.example.com", key, "edge.example.net", "", false, true, "", "", Gateway{})
-	if !strings.Contains(sudo, "&& sudo -S -p '' -v && printf '%s\\n' \"$k\" | sudo -n bash \"$d/install-node.sh\"") ||
+	if !strings.Contains(sudo, "sudo -S -p '' -v || { echo '[cdnca-edge] event: permission_denied' >&2; exit 1; }; ") ||
+		!strings.Contains(sudo, `run_installer bash "$d/install-node.sh"`) ||
 		strings.Contains(sudo, "--public-ip") {
 		t.Fatalf("sudo command: %s", sudo)
 	}
 	keyOnly, _ := InstallCommand("https://console.example.com", key, "203.0.113.7", "", false, false, "", "", Gateway{})
-	if strings.Contains(keyOnly, "sudo -S") || !strings.Contains(keyOnly, "| sudo -n bash") {
+	if strings.Contains(keyOnly, "sudo -S") || !strings.Contains(keyOnly, `printf '%s\n' "$k" | sudo -n "$@"`) {
 		t.Fatalf("key login command: %s", keyOnly)
 	}
 	// The registration key never reaches a process argument list.

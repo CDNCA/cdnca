@@ -4,7 +4,7 @@
   "api/openapi/v1/sites.yaml",
   "api/openapi/v1/dns-acme.yaml"
  ],
- "total": 742,
+ "total": 744,
  "api_key_count": 161,
  "groups": [
   {
@@ -644,8 +644,8 @@
     {
      "method": "GET",
      "path": "/v1/admin/analytics/logs/blocks/current",
-     "summary": "List current ACL blocks across the customer control plane",
-     "summary_zh": "列出全平台当前生效的 ACL 封禁",
+     "summary": "List active ACL blocks and CC automatic bans across the customer control plane",
+     "summary_zh": "列出全平台当前生效的 ACL 拉黑和 CC 自动封禁",
      "auth": [
       "bearer"
      ],
@@ -3788,8 +3788,8 @@
     {
      "method": "GET",
      "path": "/v1/analytics/logs/blocks/current",
-     "summary": "List current ACL blocks for the authenticated tenant",
-     "summary_zh": "列出当前租户生效中的 ACL 封禁",
+     "summary": "List active ACL blocks and CC automatic bans for the authenticated tenant",
+     "summary_zh": "列出当前租户生效中的 ACL 拉黑和 CC 自动封禁",
      "auth": [
       "apiKey",
       "bearer"
@@ -8487,7 +8487,7 @@
   {
    "id": "sites",
    "prefix": "/v1/sites",
-   "count": 32,
+   "count": 34,
    "api_key_count": 6,
    "operations": [
     {
@@ -8600,6 +8600,30 @@
      "api_key": false,
      "source": "api/openapi/v1/sites.yaml",
      "operation_id": "syncSiteAutoDNS"
+    },
+    {
+     "method": "PUT",
+     "path": "/v1/sites/{id}/cname",
+     "summary": "Replace a site CNAME",
+     "summary_zh": "随机或指定更换网站 CNAME",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "source": "api/openapi/v1/sites.yaml",
+     "operation_id": "changeSiteCNAME"
+    },
+    {
+     "method": "GET",
+     "path": "/v1/sites/{id}/cname-options",
+     "summary": "Read available site CNAME domains",
+     "summary_zh": "读取网站可用的 CNAME 域名",
+     "auth": [
+      "bearer"
+     ],
+     "api_key": false,
+     "source": "api/openapi/v1/sites.yaml",
+     "operation_id": "getSiteCNAMEOptions"
     },
     {
      "method": "GET",

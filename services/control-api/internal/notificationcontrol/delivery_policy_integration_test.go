@@ -16,6 +16,85 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+func TestCommunityDeliveryPolicyScope(t *testing.T) {
+	pool := databasetest.MigratedPool(t, nil)
+	now := func() time.Time { return controlTestNow }
+	store, err := NewStoreWithDependencies(pool, audit.NewWithClock(pool, now), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	actor := seedControlActor(t, pool, "platform", permissionRead, permissionManage)
+	policy, err := store.GetDeliveryPolicy(ctx, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	templates, err := store.ListTemplates(ctx, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden := []string{
+		"security.escalate.blackhole", "security.escalate.blackhole_drop_confirmed",
+		"security.escalate.cname_change_required", "security.escalate.unlimited",
+		"aggregated_edge.schedule.alert", "aggregated_edge.tenant.switch",
+		"package.monitor.traffic.triggered", "package.auto_renew.failed", "payment.reconcile.mismatch",
+		"payment.market_topup.rejected", "reseller.prepaid.low_balance", "identity.migrated_account",
+	}
+	events := make(map[string]bool)
+	for i, event := range policy.Events {
+		events[event.EventType] = event.Supported
+		if event.EventType == "node.availability.offline" {
+			policy.Events[i].RepeatCount = event.RepeatCount%10 + 1
+		}
+	}
+	for _, event := range []string{"node.availability.offline", "node.availability.recovered", "package.monitor.cc_rule_auto_switch", "security.attack.detected"} {
+		if !events[event] {
+			t.Errorf("missing supported event %s", event)
+		}
+	}
+	request := UpdateDeliveryPolicyRequest{ExpectedRevision: policy.Revision, WindowMode: policy.WindowMode,
+		WindowStart: policy.WindowStart, WindowEnd: policy.WindowEnd, Timezone: policy.Timezone, Events: policy.Events, RequestID: "ce-node-policy"}
+	for _, event := range hidden {
+		if _, listed := events[event]; listed {
+			t.Errorf("commercial policy listed: %s", event)
+		}
+		for _, template := range templates {
+			if strings.HasPrefix(template.TemplateID, event+".") {
+				t.Errorf("commercial template listed: %s", template.TemplateID)
+				break
+			}
+		}
+		forged := request
+		forged.Events = append(forged.Events, DeliveryPolicyEvent{EventType: event, Supported: true, RepeatCount: 1, IntervalHours: 1})
+		if _, err := store.UpdateDeliveryPolicy(ctx, actor, forged); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("policy %s: %v, want invalid input", event, err)
+		}
+	}
+	if _, err := store.PutTemplate(ctx, actor, "security.escalate.blackhole.en-us", 999, ChannelEmail,
+		TemplateInput{Subject: "subject", Body: "body", Variables: []string{}}, "ce-template"); !errors.Is(err, ErrInvalidInput) {
+		t.Errorf("commercial template write = %v", err)
+	}
+	if _, err := store.GetSubscription(ctx, actor, "aggregated_edge.schedule.alert"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("commercial subscription read = %v", err)
+	}
+	if _, err := store.UpdateSubscription(ctx, actor, "aggregated_edge.schedule.alert", UpdateSubscriptionRequest{RequestID: "ce-subscribe"}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("commercial subscription write = %v", err)
+	}
+	updated, err := store.UpdateDeliveryPolicy(ctx, actor, request)
+	if err != nil || !updated.Changed || !reflect.DeepEqual(updated.Events, request.Events) {
+		t.Fatalf("saving a node policy: changed=%t err=%v", updated.Changed, err)
+	}
+	var total, preserved, writes int
+	if err := pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE event_type=ANY($1) AND updated_at<>$2),
+		count(*) FILTER (WHERE updated_at=$2) FROM notification_event_policies`, hidden, controlTestNow).Scan(&total, &preserved, &writes); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("raw policies=%d visible=%d visible templates=%d writes=%d", total, len(events), len(templates), writes)
+	if preserved != len(hidden) || writes != 1 {
+		t.Errorf("untouched hidden policies=%d/%d, writes=%d; want one node policy write", preserved, len(hidden), writes)
+	}
+}
+
 func TestDeliveryPolicyCloudSaveReplayAndReadback(t *testing.T) {
 	pool := deliveryPolicyMigrationPool(t, 250)
 	now := func() time.Time { return controlTestNow }
@@ -40,18 +119,18 @@ func TestDeliveryPolicyCloudSaveReplayAndReadback(t *testing.T) {
 	found := false
 	for index := range request.Events {
 		event := &request.Events[index]
-		if event.EventType == "package.monitor.traffic.triggered" {
+		if event.EventType == EventTypeAnnouncementPublished {
 			event.Enabled, event.EmailEnabled, event.SMSEnabled = true, true, false
 			event.RepeatCount, event.IntervalHours = 3, 6
 			found = true
 		}
 	}
 	if !found {
-		t.Fatal("traffic notification policy was not seeded")
+		t.Fatal("announcement notification policy was not seeded")
 	}
 	updated, err := store.UpdateDeliveryPolicy(t.Context(), actor, request)
 	if err != nil {
-		t.Fatalf("save overnight traffic notification policy: %v", err)
+		t.Fatalf("save overnight announcement notification policy: %v", err)
 	}
 	if !updated.Changed || updated.Revision != initial.Revision+1 ||
 		updated.WindowMode != request.WindowMode || updated.WindowStart != request.WindowStart ||

@@ -15,7 +15,7 @@ import (
 
 // VerifyReport is printed after a restore or migration. Version, schema and
 // health are hard requirements; node reconnection and DNS depend on the
-// operator switching DNS, so they are reported, not failed.
+// operator switching DNS. A positive wait makes reconnection mandatory.
 type VerifyReport struct {
 	Version         string `json:"version"`
 	SchemaVersion   uint64 `json:"schema_version"`
@@ -74,11 +74,21 @@ func (verifier Verifier) ready(ctx context.Context, url string) bool {
 }
 
 func (verifier Verifier) Verify(ctx context.Context, manifest Manifest, since time.Time) (VerifyReport, error) {
+	return verifier.VerifyWithWait(ctx, manifest, since, 0)
+}
+
+func (verifier Verifier) VerifyWithWait(ctx context.Context, manifest Manifest, since time.Time, wait time.Duration) (VerifyReport, error) {
+	if since.IsZero() || wait < 0 {
+		return VerifyReport{}, errors.New("invalid migration verification time")
+	}
 	facts, err := NativeFacts(ctx, verifier.Host)
 	if err != nil {
 		return VerifyReport{}, err
 	}
 	report := VerifyReport{Version: facts.Version, ControlDomain: facts.ControlDomain, GatewayEndpoint: facts.GatewayEndpoint, Warnings: []string{}}
+	if manifest.Control.InstallationID != "" && facts.InstallationID != manifest.Control.InstallationID {
+		return report, errors.New("restored installation does not match backup")
+	}
 	var failures []string
 	if facts.Version != manifest.Control.Version {
 		failures = append(failures, fmt.Sprintf("version %s != backup %s", facts.Version, manifest.Control.Version))
@@ -98,12 +108,11 @@ func (verifier Verifier) Verify(ctx context.Context, manifest Manifest, since ti
 	if report.SchemaVersion != manifest.Control.SchemaVersion {
 		failures = append(failures, fmt.Sprintf("schema %d != backup %d", report.SchemaVersion, manifest.Control.SchemaVersion))
 	}
-	counts, err := component.psql(ctx, verifier.Host, verifier.Host.Database.Name,
-		"SELECT (SELECT count(*) FROM nodes WHERE admin_state IN ('active','draining'))||','||"+
-			"(SELECT count(*) FROM node_presence WHERE status='online' AND last_seen_at > '"+since.UTC().Format(time.RFC3339)+"')")
-	if active, online, found := strings.Cut(counts, ","); err == nil && found {
-		report.ActiveNodes, _ = strconv.Atoi(active)
-		report.OnlineNodes, _ = strconv.Atoi(online)
+	if len(failures) > 0 {
+		return report, errors.New(strings.Join(failures, "; "))
+	}
+	if err := verifier.checkNodes(ctx, &report, since, wait); err != nil {
+		return report, err
 	}
 	host := facts.GatewayEndpoint
 	if split, _, err := net.SplitHostPort(host); err == nil {
@@ -120,17 +129,50 @@ func (verifier Verifier) Verify(ctx context.Context, manifest Manifest, since ti
 			report.Warnings = append(report.Warnings, fmt.Sprintf("%s 仍解析到 %s，请把控制台与 Gateway 域名的 DNS 改到本机，节点会自动重连", host, strings.Join(resolved, ",")))
 		}
 	}
-	if report.ControlReady && report.GatewayReady {
-		verifier.republishNodeInstallTrust(ctx, &report)
-	}
+	verifier.republishNodeInstallTrust(ctx, &report)
 	if report.OnlineNodes < report.ActiveNodes {
 		report.Warnings = append(report.Warnings, fmt.Sprintf("已重连节点 %d/%d", report.OnlineNodes, report.ActiveNodes))
 	}
-	report.Warnings = append(report.Warnings, "授权门户“我的授权”里把主控 IP 改为本机出口 IP（授权续期不受影响，但升级包下载按主控 IP 校验）")
-	if len(failures) > 0 {
-		return report, errors.New(strings.Join(failures, "; "))
-	}
 	return report, nil
+}
+
+// Only poll presence. DNS, service probes and trust publication are per run.
+func (verifier Verifier) checkNodes(ctx context.Context, report *VerifyReport, since time.Time, wait time.Duration) error {
+	if wait > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, wait)
+		defer cancel()
+	}
+	// PostgreSQL timestamps have microsecond precision. Truncate instead of
+	// rounding up and excluding the first heartbeat after the boundary.
+	query := `SELECT count(*)||','||count(p.node_id)
+        FROM nodes n LEFT JOIN node_presence p ON p.node_id=n.id AND p.status='online'
+            AND p.last_seen_at > '` + since.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano) + `'
+        WHERE n.admin_state IN ('active','draining')`
+	for {
+		counts, err := (postgresComponent{}).psql(ctx, verifier.Host, verifier.Host.Database.Name, query)
+		if err != nil {
+			return fmt.Errorf("read node counts: %w", err)
+		}
+		left, right, ok := strings.Cut(counts, ",")
+		active, aerr := strconv.Atoi(left)
+		online, oerr := strconv.Atoi(right)
+		if !ok || aerr != nil || oerr != nil || online < 0 || online > active {
+			return errors.New("invalid migration node counts")
+		}
+		report.ActiveNodes, report.OnlineNodes = active, online
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if wait == 0 || online == active {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for nodes (%d/%d online): %w", online, active, ctx.Err())
+		case <-time.After(min(15*time.Second, max(time.Second, wait/10))):
+		}
+	}
 }
 
 // republishNodeInstallTrust points the node install command at this host:

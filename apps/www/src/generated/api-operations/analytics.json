@@ -1626,13 +1626,13 @@
    "operation_id": "listTenantCurrentBlocks",
    "method": "GET",
    "path": "/v1/analytics/logs/blocks/current",
-   "summary": "List current ACL blocks for the authenticated tenant",
-   "summary_zh": "列出当前租户生效中的 ACL 封禁",
+   "summary": "List active ACL blocks and CC automatic bans for the authenticated tenant",
+   "summary_zh": "列出当前租户生效中的 ACL 拉黑和 CC 自动封禁",
    "auth": [
     "apiKey",
     "bearer"
    ],
-   "description": "Scope comes only from the authenticated tenant identity. Supplying a tenant_id is rejected rather than re-scoping the request.",
+   "description": "Returns ACL blocks and active CC automatic bans. CC rows are released through the security ban endpoint. Scope comes only from the authenticated tenant identity. Supplying a tenant_id is rejected rather than re-scoping the request.",
    "permissions": [
     "sites.read"
    ],
@@ -1662,7 +1662,7 @@
      "fields": [
       {
        "name": "data",
-       "type": "array<CurrentBlock>",
+       "type": "array<ACLCurrentBlock | CCCurrentBanBlock>",
        "required": true
       },
       {

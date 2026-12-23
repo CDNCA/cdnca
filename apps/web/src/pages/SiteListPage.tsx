@@ -6,6 +6,7 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 
+import '../i18n/siteAutoCertificate'
 import { ApiError, type Principal } from '../api/auth'
 import { usersApi, type ManagedUser } from '../api/users'
 import { siteGroupsApi } from '../api/siteGroups'
@@ -83,12 +84,17 @@ const marketTenantName = (name: string) => name.startsWith('市场订阅 ')
 type SiteFilters = Omit<SiteListParams, 'page' | 'limit'>
 
 const siteUUIDPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+function siteIDField(text: string) {
+  const ids = text.split(/[\s,]+/).filter(Boolean)
+  if (!ids.length) return
+  return ids.every((id) => siteUUIDPattern.test(id)) ? 'site_ids' : 'site'
+}
+
 // 网站ID 未选联想项时按名称过滤——site_ids 里不是
 // UUID 列表的文本改发 site（域名或展示 ID）。
 function siteRequestFilters(filters: SiteFilters): SiteFilters {
   const next = { ...filters }
-  const ids = next.site_ids?.split(/[\s,]+/).filter(Boolean) ?? []
-  if (ids.length > 0 && !ids.every((id) => siteUUIDPattern.test(id))) {
+  if (next.site_ids && siteIDField(next.site_ids) === 'site') {
     next.site = next.site_ids
     delete next.site_ids
   }
@@ -115,7 +121,7 @@ type Dialog = 'create' | 'batch' | null
 type SiteCreateMode = 'single' | 'batch'
 type LockAction = 'lock' | 'unlock'
 type SiteStatusTarget = Pick<SiteListItem, 'id' | 'domain' | 'version'>
-type SitePermission = 'sites.read' | 'sites.manage' | 'sites.export' | 'dns.manage' | 'dns.read'
+type SitePermission = 'sites.read' | 'sites.manage' | 'certificates.manage' | 'sites.export' | 'dns.manage' | 'dns.read'
   | 'identity.users.manage' | 'billing.adjustments.manage' | 'package_subscriptions.read'
 type SiteSessionOwner = readonly [Principal['scope_kind'], string, string | null, string, number]
 
@@ -218,7 +224,7 @@ function joinValues(values: string[], language: string, placeholder: string): st
 }
 
 // 按实测内容宽度（14px 字号，单元格左右内边距各 8px）规划的列宽。1440 下表格可用
-// 约 1100（Windows 竖向滚动条再占 17），管理员与租户合计都按 1080 排，1440 起不出横向滚动，
+// 约 1100（Windows 竖向滚动条再占 17），英文操作列为 Manage 多留 32px，
 // 更宽时各列按比例放宽。1280 下可用约 940，保留横向滚动，操作列固定在右侧。
 // 域名、CNAME、源站、分组、区域放不下时省略并悬浮看全。
 const siteListColumnWidths = {
@@ -232,13 +238,13 @@ const siteListColumnWidths = {
   region: 74,
   status: 66,
   createdAt: 90,
-  actions: 76,
+  actions: (language: string) => language === 'en-US' ? 108 : 76,
 } as const
 
-function siteListTableWidth(role: 'admin' | 'user'): number {
+function siteListTableWidth(role: 'admin' | 'user', language: string): number {
   const w = siteListColumnWidths
   return w.selection + w.id + w.domain[role] + w.cname[role] + w.https + w.originListen[role] + w.group +
-    (role === 'admin' ? w.region : 0) + w.status + w.createdAt + w.actions
+    (role === 'admin' ? w.region : 0) + w.status + w.createdAt + w.actions(language)
 }
 
 function displayDate(value: string, language: string, placeholder: string): string {
@@ -714,6 +720,8 @@ function SiteCreateModal({
   // （分组 > 全局）> 系统默认 > 80 / 443 / 轮询 填；填了的优先。
   const [httpPorts, setHTTPPorts] = useState('')
   const [httpsEnabled, setHTTPSEnabled] = useState(false)
+  const [autoCertificate, setAutoCertificate] = useState(true)
+  const { t: tCert } = useTranslation('siteAutoCertificate')
   const [httpsPorts, setHTTPSPorts] = useState('')
   const [cname, setCNAME] = useState('')
   const [balanceMethod, setBalanceMethod] = useState<OriginBalanceMethod | undefined>(undefined)
@@ -738,6 +746,7 @@ function SiteCreateModal({
 
   const canReadUsers = Boolean(sessionAccess('identity.users.manage'))
   const canAutoDNS = !platform && Boolean(sessionAccess('dns.manage'))
+  const canAutoCertificate = !platform && mode === 'single' && Boolean(sessionAccess('certificates.manage'))
   const dnsProviders = useQuery({
     queryKey: ['site-create-dns-providers', owner],
     enabled: canAutoDNS && advancedOpen,
@@ -1134,6 +1143,7 @@ function SiteCreateModal({
           origins: normalizedOrigins,
           cname: normalizedCNAME!,
           https_enabled: httpsEnabled,
+          ...(canAutoCertificate && httpsEnabled && autoCertificate ? { auto_certificate: true as const } : {}),
           enabled: true,
           status: 'active',
           is_default: false,
@@ -1367,6 +1377,12 @@ function SiteCreateModal({
               <Switch aria-label={t('httpsEnabled.label')} checked={httpsEnabled} disabled={formLocked}
                 onChange={(checked) => changeAdditional(() => setHTTPSEnabled(checked))} />
             </AdvancedField>
+            {canAutoCertificate && httpsEnabled && (
+              <AdvancedField label={tCert('enable')}>
+                <Switch aria-label={tCert('enable')} checked={autoCertificate} disabled={formLocked}
+                  onChange={(checked) => changeAdditional(() => setAutoCertificate(checked))} />
+              </AdvancedField>
+            )}
             <AdvancedField label={t('httpsPorts.label')}>
               <Input aria-label={t('httpsPorts.label')} value={httpsPorts} placeholder={t('httpsPorts.placeholder')}
                 disabled={formLocked || !httpsEnabled} onChange={(event) => changeAdditional(() => setHTTPSPorts(event.target.value))} />
@@ -2702,7 +2718,7 @@ function SiteListPageSession({
       {
         title: t('columns.actions'),
         key: 'actions',
-        width: siteListColumnWidths.actions,
+        width: siteListColumnWidths.actions(language),
         fixed: 'right',
         render: (_, item) => {
           const tenantLocked = role === 'user' && item.lock.locked
@@ -2784,7 +2800,7 @@ function SiteListPageSession({
           )
         },
       },
-    ], [batchLocked, canManageLock, canManageSites, canReadDNSReconcile, canRegenerateCname, i18nInstance, language, loadLockDetail, managementLocked, modal, navigate, openBatchAction, openSiteRegenerate, role, t, tCname, tn, tQuick])
+    ], [batchLocked, canManageLock, canManageSites, canReadDNSReconcile, canRegenerateCname, canTransferSite, i18nInstance, language, loadLockDetail, managementLocked, modal, navigate, openBatchAction, openSiteRegenerate, role, t, tCname, tn, tQuick, tTransfer])
 
   const updateDraft = (key: keyof SiteFilters, value: string) => {
     setAdvancedDraft((current) => ({ ...current, [key]: value }))
@@ -2813,6 +2829,8 @@ function SiteListPageSession({
   const idSearches = useMemo<Partial<Record<keyof SiteFilters, ReturnType<typeof userSearch>>>>(() => role === 'admin'
     ? { owner: userSearch(idSearchToken), site_ids: siteSearch(idSearchToken, 'id') }
     : { site_ids: siteSearch(idSearchToken, 'id') }, [idSearchToken, role])
+  const filterSearch = (key: keyof SiteFilters, value = '') =>
+    key === 'site_ids' && siteIDField(value) === 'site_ids' ? undefined : idSearches[key]
 
   const removeAdvancedFilter = (key: string) => {
     const next = { ...advancedDraft }
@@ -2870,7 +2888,7 @@ function SiteListPageSession({
       field: options
         ? <Select aria-label={label} value={advancedDraft[key] ?? ''} options={options} onChange={(next: string) => updateDraft(key, next)} />
         : idSearches[key]
-          ? <IdOrNameInput aria-label={label} value={advancedDraft[key] ?? ''} placeholder={placeholder} freeText search={idSearches[key]} onChange={(next) => updateDraft(key, next)} />
+          ? <IdOrNameInput aria-label={label} value={advancedDraft[key] ?? ''} placeholder={placeholder} freeText search={filterSearch(key, advancedDraft[key])} onChange={(next) => updateDraft(key, next)} />
           : <Input aria-label={label} value={advancedDraft[key] ?? ''} placeholder={placeholder} onChange={(event) => updateDraft(key, event.target.value)} />,
     }
   })
@@ -3118,7 +3136,7 @@ function SiteListPageSession({
                   value={quickValue}
                   placeholder={t('search.quickPlaceholder')}
                   freeText
-                  search={idSearches[quickField]}
+                  search={filterSearch(quickField, quickValue)}
                   onChange={setQuickValue}
                   onPressEnter={() => runSearch()}
                 />
@@ -3323,7 +3341,7 @@ function SiteListPageSession({
                   : undefined
               }
               tableLayout="fixed"
-              scroll={{ x: siteListTableWidth(role) }}
+              scroll={{ x: siteListTableWidth(role, language) }}
             />
           </div>
           <Pagination

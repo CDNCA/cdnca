@@ -144,7 +144,7 @@ function ownerKey(principal: Principal, epoch: number) {
 function currentAccess(owner: string, manage = false) {
   const { accessToken, principal, sessionEpoch, status } = useSessionStore.getState()
   if (status !== 'authenticated' || !accessToken || !principal || ownerKey(principal, sessionEpoch) !== owner ||
-    principal.scope_kind !== 'platform' || !principal.permissions.includes('system_configuration.read') ||
+    principal.scope_kind !== 'platform' || principal.tenant_id !== null || !principal.permissions.includes('system_configuration.read') ||
     (manage && !principal.permissions.includes('system_configuration.manage'))) return null
   return accessToken
 }
@@ -186,6 +186,24 @@ function parseWindow(value: string): [string, string] | null {
 export type ChannelState = 'ready' | 'off' | 'not_configured' | 'unavailable'
 export type ChannelAvailability = { email: ChannelState; sms: ChannelState }
 
+function policyQuery(owner: string) {
+  return {
+    queryKey: ['notification-delivery-policy', owner] as const,
+    staleTime: Infinity, retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
+    queryFn: () => {
+      const token = currentAccess(owner)
+      if (!token) throw new ApiError('Session changed', 401, 'authentication_required')
+      return notificationsApi.getDeliveryPolicy(token)
+    },
+  }
+}
+
+export function DeliveryPolicyPrefetch({ principal, epoch }: { principal: Principal; epoch: number }) {
+  // 模板仍在加载时保持订阅；即使未观察的查询立即回收，也不会在编辑器挂载时重复读取。
+  useQuery({ ...policyQuery(ownerKey(principal, epoch)), notifyOnChangeProps: [] })
+  return null
+}
+
 export default function NotificationDeliveryPolicyPanel({ channelAvailability }: { channelAvailability?: ChannelAvailability }) {
   const { t } = useTranslation('notificationPolicy')
   const principal = useSessionStore((state) => state.principal)
@@ -203,7 +221,7 @@ export default function NotificationDeliveryPolicyPanel({ channelAvailability }:
 function PolicyContent({ owner, canManage, available }: { owner: string; canManage: boolean; available: ChannelAvailability }) {
   const { t } = useTranslation('notificationPolicy')
   const client = useQueryClient()
-  const queryKey = ['notification-delivery-policy', owner] as const
+  const options = policyQuery(owner)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [customWindow, setCustomWindow] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<string[]>([])
@@ -216,14 +234,7 @@ function PolicyContent({ owner, canManage, available }: { owner: string; canMana
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>('all')
   const [stateFilter, setStateFilter] = useState<StateFilter>('all')
   const { i18n } = useTranslation()
-  const query = useQuery({
-    queryKey, staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false, retry: false,
-    queryFn: () => {
-      const token = currentAccess(owner)
-      if (!token) throw new ApiError('Session changed', 401, 'authentication_required')
-      return notificationsApi.getDeliveryPolicy(token)
-    },
-  })
+  const query = useQuery({ ...options, retryOnMount: false })
   const mutation = useMutation({
     mutationKey: ['notification-delivery-policy-write', owner], gcTime: 0, retry: false,
     mutationFn: (attempt: Attempt) => {
@@ -233,7 +244,7 @@ function PolicyContent({ owner, canManage, available }: { owner: string; canMana
     },
     onSuccess: (value) => {
       if (!currentAccess(owner)) return
-      client.setQueryData(queryKey, value)
+      client.setQueryData(options.queryKey, value)
       setDraft(null)
       setCustomWindow(null)
       setPending(null)

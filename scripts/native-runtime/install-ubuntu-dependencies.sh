@@ -1099,6 +1099,22 @@ PY
   if [[ "$result" == changed ]]; then DEPS_CLAM_CHANGED=true; fi
 }
 
+native_dependencies_enable() {
+  local status=0 code=service_start_failed message='依赖服务启动失败 / Dependency startup failed'
+  timeout -k 5 180 systemctl enable --now "$@" || status=$?
+  [[ $status != 0 ]] || return 0
+  # Bound the diagnostic too. Never dump logs or cancel an existing service's job.
+  timeout -k 1 5 systemctl show --no-pager -p Id -p ActiveState -p SubState -p TasksCurrent -p TasksMax "$@" 2>/dev/null |
+    awk -v RS='' '{gsub(/\n/, " "); print}' >&2 || true
+  if [[ $status == 124 ]]; then
+    code=service_start_timeout
+    message='等待依赖服务启动超过 180 秒，后台任务可能仍在运行 / Startup timed out after 180s; jobs may still be running'
+  fi
+  native_dependencies_fail "$code (exit $status): $message
+请检查未就绪服务的日志。若 ClickHouse 的 TasksCurrent 接近 TasksMax，请核对服务和容器的 PID 上限。
+Check logs for unready units. If ClickHouse TasksCurrent is near TasksMax, check service and container PID limits."
+}
+
 native_dependencies_rhel_install() {
   local state nginx_fresh=false path redis_package=redis
   local base=(jq openssl ca-certificates vim-common util-linux file tar unzip python3 gnupg2 iproute procps-ng policycoreutils-python-utils)
@@ -1111,7 +1127,7 @@ native_dependencies_rhel_install() {
     if [[ "$DEPS_CLAM_CHANGED" == true ]]; then systemctl restart clamd@scan.service; fi
     if ! systemctl is-enabled --quiet clamav-freshclam.service; then systemctl enable clamav-freshclam.service; fi
     # install-control.sh --cleanup-failed stops and disables the services a failed install started (packages kept).
-    systemctl enable --now postgresql-17.service "$DEPS_REDIS_UNIT" clickhouse-server.service
+    native_dependencies_enable postgresql-17.service "$DEPS_REDIS_UNIT" clickhouse-server.service
     native_dependencies_check
     return
   fi
@@ -1149,7 +1165,7 @@ native_dependencies_rhel_install() {
   (umask 022; timeout 900 freshclam --foreground --stdout) || native_dependencies_fail clamav_database_update_failed
   native_dependencies_set_ports
   systemctl daemon-reload
-  systemctl enable --now postgresql-17.service "$DEPS_REDIS_UNIT" clickhouse-server.service clamd@scan.service clamav-freshclam.service
+  native_dependencies_enable postgresql-17.service "$DEPS_REDIS_UNIT" clickhouse-server.service clamd@scan.service clamav-freshclam.service
   native_dependencies_check
 }
 
@@ -1179,12 +1195,15 @@ native_dependencies_rhel_check() {
 
 native_dependencies_service() {
   local attempt
-  systemctl is-enabled --quiet "${2:-$1}" || native_dependencies_fail service_not_ready
+  systemctl is-enabled --quiet "${2:-$1}" || native_dependencies_fail "service_not_ready: ${2:-$1} 无法确认服务已启用 / Cannot confirm service is enabled"
   for ((attempt=0; attempt<30; attempt++)); do
     if systemctl is-active --quiet "$1"; then return; fi
     sleep 1
   done
-  native_dependencies_fail service_not_ready
+  if [[ $1 == "${DEPS_CLAM_UNITS[0]}" ]]; then
+    native_dependencies_fail "service_not_ready: $1 请检查服务日志、病毒库和配套签名 / Check service logs, databases and matching signatures"
+  fi
+  native_dependencies_fail "service_not_ready: $1"
 }
 
 native_dependencies_clickhouse() {
@@ -1213,18 +1232,20 @@ native_dependencies_clickhouse() {
 }
 
 native_dependencies_clamav() {
-  local uid gid name path found version
+  local uid gid name path version
+  # FreshClam may exit successfully during a cooldown even though systemd skips clamd.
+  for name in main daily; do
+    for path in "$DEPS_CLAM_DATABASE/$name.cvd" "$DEPS_CLAM_DATABASE/$name.cld"; do
+      if [[ -f "$path" && ! -L "$path" && -s "$path" ]]; then continue 2; fi
+    done
+    native_dependencies_fail "clamav_database_missing: ${DEPS_CLAM_UNITS[0]} 缺少可用病毒库 / missing usable database: $name.cvd / $name.cld
+请检查 FreshClam 日志；如遇 HTTP 429，请等冷却期结束后再更新官方病毒库和配套签名。
+Check FreshClam logs. For HTTP 429, wait for the cooldown to end before updating official databases and matching signatures."
+  done
   for name in "${DEPS_CLAM_UNITS[@]}"; do native_dependencies_service "$name"; done
   uid=$(getent passwd "$DEPS_CLAM_USER" | cut -d: -f3)
   gid=$(getent group "$DEPS_CLAM_GROUP" | cut -d: -f3)
   [[ "$uid" =~ ^[1-9][0-9]*$ && "$gid" =~ ^[1-9][0-9]*$ ]] || native_dependencies_fail clamav_not_ready
-  for name in main daily; do
-    found=false
-    for path in "$DEPS_CLAM_DATABASE/$name.cvd" "$DEPS_CLAM_DATABASE/$name.cld"; do
-      if [[ -s "$path" && ! -L "$path" ]]; then found=true; fi
-    done
-    [[ "$found" == true ]] || native_dependencies_fail clamav_database_missing
-  done
   # VERSION may deliberately be disabled. Inspect local metadata without
   # exposing it, then prove the daemon can accept clean content and reject EICAR.
   version=$(timeout 10 clamd ${DEPS_CLAMD_ARGS[@]+"${DEPS_CLAMD_ARGS[@]}"} --version 2>/dev/null) || native_dependencies_fail clamav_not_ready
@@ -1348,7 +1369,7 @@ native_dependencies_install() {
     # Enable the already-running vendor updater without triggering a DB update.
     if ! systemctl is-enabled --quiet clamav-freshclam.service; then systemctl enable clamav-freshclam.service; fi
     # install-control.sh --cleanup-failed stops and disables the services a failed install started (packages kept).
-    systemctl enable --now "${DEPS_PG_UNITS[@]}" redis-server.service clickhouse-server.service
+    native_dependencies_enable "${DEPS_PG_UNITS[@]}" redis-server.service clickhouse-server.service
     native_dependencies_check
     return
   fi
@@ -1395,7 +1416,7 @@ native_dependencies_install() {
   native_dependencies_set_ports
   native_dependencies_release_starts
   systemctl daemon-reload
-  systemctl enable --now "${DEPS_PG_UNITS[@]}" redis-server.service clickhouse-server.service "${DEPS_CLAM_ENABLE[@]}"
+  native_dependencies_enable "${DEPS_PG_UNITS[@]}" redis-server.service clickhouse-server.service "${DEPS_CLAM_ENABLE[@]}"
   if [[ "$DEPS_CLAM_CHANGED" == true ]]; then systemctl restart clamav-daemon.socket clamav-daemon.service; fi
   native_dependencies_check
 }

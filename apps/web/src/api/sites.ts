@@ -278,6 +278,8 @@ export function withDefaultHTTPSPorts<T extends Pick<SiteBasicConfig, 'https_ena
 }
 
 export interface SiteBasicConfig {
+  /** Write only: one request for this domain set. */
+  auto_certificate?: true
   package_id: string | null
   package_subscription_id?: string | null
   cname_mode?: 'site' | 'package' | ''
@@ -541,6 +543,7 @@ export function originKeepalive(pool: SiteOriginPool): { enabled: boolean; idleT
 }
 
 export interface SiteDetail {
+  auto_certificate?: { state: 'queued' | 'issuing' | 'publishing' | 'ready' | 'failed'; failure_code?: string }
   id: string
   scope_id?: string
   version: number
@@ -1102,6 +1105,11 @@ function originCompatibilityEndpoint(origin: Pick<SiteOrigin, 'host' | 'port'>):
 }
 
 export function siteDetail(body: unknown): SiteDetail {
+  const cert = (body as SiteDetail | null)?.auto_certificate
+  if (cert !== undefined && (!cert || !['queued', 'issuing', 'publishing', 'ready', 'failed'].includes(cert.state) ||
+    (cert.state === 'failed' ? typeof cert.failure_code !== 'string' || !/^[a-z0-9_]{1,80}$/.test(cert.failure_code) : cert.failure_code !== undefined))) {
+    throw new ApiError('Invalid site certificate status', 502, 'invalid_response')
+  }
   const rawDomains = typeof body === 'object' && body !== null && (body as SiteDetail).basic
     ? (body as SiteDetail).basic.domains
     : null
@@ -1117,6 +1125,7 @@ export function siteDetail(body: unknown): SiteDetail {
     !Number.isInteger((body as SiteDetail).version) ||
     (body as SiteDetail).version < 1 ||
     !(body as SiteDetail).basic ||
+    (body as SiteDetail).basic.auto_certificate !== undefined ||
     typeof (body as SiteDetail).basic.ipv6_enabled !== 'boolean' ||
     !validListenerState(
       (body as SiteDetail).listener_state,

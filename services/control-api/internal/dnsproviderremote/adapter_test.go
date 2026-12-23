@@ -1753,12 +1753,14 @@ func TestCloudflareTXTFailureDetails(t *testing.T) {
 			if tt.kind == "zone" && calls != 1 || tt.kind != "zone" && calls != 2 {
 				t.Fatalf("calls = %d", calls)
 			}
-			got := acmeworker.PublicReason(acmeworker.TerminalFailure(acmeworker.CodeChallengePublishFailed, err))
-			if want := "dns01|" + tt.kind + "|example.test|_acme-challenge.example.test"; got != want {
+			want := "dns01|" + tt.kind + "|example.test|_acme-challenge.example.test"
+			if got := acmeworker.PublicReason(acmeworker.TerminalFailure(acmeworker.CodeChallengePublishFailed, err)); got != want {
 				t.Fatalf("got %q, want %q", got, want)
 			}
-			if got := acmeworker.PublicReason(acmeworker.TerminalFailure(acmeworker.CodeChallengeCleanupFailed, err)); got != "" {
-				t.Fatal(got)
+			// Cleanup failures carry the same classified detail (#9), so a
+			// stock order stuck in cleanup retry still shows why.
+			if got := acmeworker.PublicReason(acmeworker.TerminalFailure(acmeworker.CodeChallengeCleanupFailed, err)); got != want {
+				t.Fatalf("cleanup got %q, want %q", got, want)
 			}
 		})
 	}

@@ -32,4 +32,6 @@ GOWORK=off go -C services/control-api list -mod=readonly -deps ./cmd/control-upg
 
 包外 `control/reverse.json` 和 `edge/reverse.json` 保留 seed、组件目标、链接选项和源码身份，权限分别为目录 `0700`、文件 `0600`。这些记录供匹配源码及工具链后执行 `garble reverse` 使用，不会复制到下载目录。失败构建保留已写的包外诊断记录，不宣称发行成功；再次构建使用新的映射目录。
 
-`BUILD` 记录构建模式与 seed 摘要；同一个输出目录切换模式或 seed 时，带源码身份的载荷会重新构建，避免复用普通 Go 旧包。无开关及 `CE_OBFUSCATE=0` 使用原先普通 Go 路径。全新安装、升级、运行时、实际版本回读与签名校验仍属于正式发布门禁；构建契约测试不替代这些验收。
+`BUILD` 记录构建模式与 seed 摘要。冒烟构建切换模式或 seed 时重新构建；正式构建还绑定版本、提交、下载地址、签名和引导公钥、前版清单及运行时输入。相同输入可续跑，输入改变或旧目录缺少凭据时改用新目录，保留原包。外部签名须同时提供 `CE_BOOTSTRAP_PUBLIC_KEY` 和 `CE_BOOTSTRAP_KEY_ID`，不能在正式构建中临时生成引导密钥。
+
+首版使用基线模式。续版用 `CE_OBFUSCATE=0`，设置 `CE_PREVIOUS_RELEASE` 为前版已签主控内包解包目录，`CE_PREVIOUS_PUBLIC_KEY` 为独立信任的前版公钥。构建器验证前版签名、文件和连续迁移，并记录 `previous_commit`。仅在已验证跨数据库版本回滚后设置 `CE_ROLLBACK_MIN_VERSION`。全新安装、升级、运行时、实际版本回读与签名校验仍须分别验收。

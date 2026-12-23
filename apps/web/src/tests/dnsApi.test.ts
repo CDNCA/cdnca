@@ -9,6 +9,23 @@ function response(value: unknown, status = 200): Promise<Response> {
 }
 
 describe('dnsApi', () => {
+  it('only exposes positive integer reference counts for a DNS provider deletion conflict', async () => {
+    const details = {
+      certificate_orders: 1, zones: 2, certificate_defaults: 3, cname_references: -1,
+      issuance_operations: '4', retry_states: 0.5, unexpected: 42, raw: 'private',
+    }
+    const fetch = vi.spyOn(globalThis, 'fetch')
+    fetch.mockImplementationOnce(() => response({ error: { code: 'dns_provider_in_use', details } }, 409))
+    const error = await dnsApi.remove('token', 'id', 1, 'delete').catch((err) => err)
+    expect(error.dnsProviderInUse).toEqual([
+      { kind: 'certificate_orders', count: 1 }, { kind: 'zones', count: 2 }, { kind: 'certificate_defaults', count: 3 },
+    ])
+    for (const [status, code] of [[409, 'dns_resource_conflict'], [403, 'dns_provider_in_use']] as const) {
+      fetch.mockImplementationOnce(() => response({ error: { code, details } }, status))
+      await expect(dnsApi.remove('token', 'id', 1, 'delete')).rejects.not.toHaveProperty('dnsProviderInUse')
+    }
+  })
+
   it('uses only tenant-safe provider routes and preserves write preconditions', async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = []
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {

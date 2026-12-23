@@ -22,7 +22,7 @@ VITE_TURNSTILE_SITE_KEY='本次构建使用的公开 site key' \
 
 如果已经从当前线上全部 JavaScript 制品和运行环境确认 `VITE_TURNSTILE_SITE_KEY` 原本就是空值，可在本次兼容发布中显式使用 `--allow-empty-turnstile-site-key` 保持现有行为。默认仍拒绝空值；不得为了让构建通过而填入测试 key 或猜测生产 key。
 
-生产 Web 发布必须保持 `VITE_PACKAGE_COMMERCE_ENABLED=true`。未设置该变量时前端默认开启；显式设置为 `false` 只允许用于受控测试或开发降级，Vite、Docker 构建、release 打包和 manifest 校验都会拒绝将其带入生产制品。
+`VITE_PACKAGE_COMMERCE_ENABLED=true` 是历史构建兼容参数，不会在社区版中启用套餐交易或其他商业版功能。`pnpm web:release` 默认使用 `true`，发布清单中的 `build.package_commerce_enabled` 必须为布尔值 `true`。社区版首装和升级打包脚本会自动设置该参数，无需手动配置。
 
 脚本会从 `--source-ref` 的 commit 归档出干净源码，执行 frozen install 和 Web production build，然后生成两个必须成对传输的文件：
 

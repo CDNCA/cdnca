@@ -179,13 +179,19 @@ case "$1" in
   *) exit 8 ;;
 esac
 `, { mode: 0o755 })
-    const result = spawnSync(process.execPath, ['scripts/native-node-package.mjs', 'prepare',
+    const injection = path.join(directory, 'private-umask.mjs')
+    fs.writeFileSync(injection, 'process.umask(0o077)\n')
+    const result = spawnSync(process.execPath, ['--import', injection, 'scripts/native-node-package.mjs', 'prepare',
       '--source-commit', metadata.source.commit, '--remote-ref', 'refs/heads/test', '--version', metadata.version,
       '--key-id', metadata.key_id, '--payload-dir', payload, '--output-dir', path.join(directory, 'unsigned')], {
       cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8',
       env: { ...process.env, PATH: `${path.join(directory, 'tools')}:${process.env.PATH}`, FIXTURE_SOURCE_LOCK: path.join(directory, 'source-lock') },
     })
     assert.equal(result.status === 0, failure === 'none', result.stderr)
+    if (failure === 'none') {
+      assert.equal(fs.statSync(path.join(directory, 'unsigned')).mode & 0o777, 0o700)
+      assert.equal(fs.statSync(path.join(directory, 'unsigned/release.signing-data')).mode & 0o777, 0o400)
+    }
     if (failure !== 'none') assert.match(result.stderr, /runtime.*(?:source|evidence|payload)/)
   })
 }
@@ -343,7 +349,14 @@ test('valid external signature creates a deterministic complete USTAR package on
   fs.mkdirSync(second)
   fs.cpSync(payload, path.join(second, 'payload'), { recursive: true })
   fs.writeFileSync(path.join(second, 'release.manifest.json'), raw)
-  const secondResult = finalizeNativeNodePackage({ buildDir: second, signaturePath, publicKeyPath })
-  assert.equal(secondResult.sha256, result.sha256)
+  const previousMask = process.umask(0o077)
+  try {
+    const secondResult = finalizeNativeNodePackage({ buildDir: second, signaturePath, publicKeyPath })
+    assert.equal(process.umask(), 0o077)
+    assert.equal(fs.statSync(path.join(second, 'cdnca-edge-agent.tar.gz')).mode & 0o777, 0o400)
+    assert.equal(secondResult.sha256, result.sha256, 'publisher umask must not change signed package modes')
+  } finally {
+    process.umask(previousMask)
+  }
   assert.throws(() => finalizeNativeNodePackage({ buildDir: directory, signaturePath, publicKeyPath }), /already exists/)
 })

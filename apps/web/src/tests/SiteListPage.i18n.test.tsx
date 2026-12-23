@@ -117,6 +117,10 @@ describe('SiteListPage internationalization', () => {
     expect(screen.getByRole('columnheader', { name: 'Origin / listen' })).toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: 'Group' })).toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: 'Region' })).toBeInTheDocument()
+    const table = screen.getByRole('button', { name: 'More' }).closest('table')!
+    const actions = table.querySelector<HTMLTableColElement>('colgroup col:last-child')!
+    // Manage (53px), gap (8px), More (24px) and cell padding (16px).
+    expect(parseFloat(actions.style.width)).toBeGreaterThanOrEqual(101)
     expect(screen.queryByRole('columnheader', { name: 'User' })).not.toBeInTheDocument()
     expect(screen.getByText('Active')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Add site' })).toBeInTheDocument()

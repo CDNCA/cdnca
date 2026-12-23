@@ -5,7 +5,8 @@ import { ApiError } from '../api/auth'
 import { renderWithProviders } from '../test/render'
 import i18n from '../i18n'
 import './NodeListPage.locale'
-import NodeInstallCommand, { buildNodeInstallCommand, buildNodeReinstallCommand } from './NodeInstallCommand'
+import NodeInstallCommand from './NodeInstallCommand'
+import { buildNodeInstallCommand, buildNodeReinstallCommand } from './nodeInstallCommands'
 
 const upgradeTrust = { __CDNCA_NODE_UPGRADE_TRUST_SHA256__: 'cd'.repeat(32) }
 const credential = (suffix = 'A') => ({
@@ -73,15 +74,30 @@ describe('reusable node installation command', () => {
     expect(clipboard).not.toHaveBeenCalled()
   })
 
-  it('does not show a late credential after the session ends', async () => {
+  it.each([null, 'new-session'])('ends pending Gateway checks and discards a late credential on a session change: %s', async (next) => {
     Object.assign(window, upgradeTrust)
     let finish!: (value: ReturnType<typeof credential>) => void
     vi.spyOn(nodesApi, 'getRegistrationCredential').mockImplementation(() => new Promise((resolve) => { finish = resolve }))
     const getAccessToken = vi.fn((): string | null => 'fixture-access')
-    renderWithProviders(<NodeInstallCommand getAccessToken={getAccessToken} errorText={(error) => error.code} />)
-    getAccessToken.mockReturnValue(null)
+    const onGateway = vi.fn()
+    renderWithProviders(<NodeInstallCommand onGateway={onGateway} getAccessToken={getAccessToken} errorText={(error) => error.code} />)
+    expect(onGateway).toHaveBeenLastCalledWith('pending')
+    getAccessToken.mockReturnValue(next)
     await act(async () => finish(credential()))
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(onGateway).toHaveBeenLastCalledWith('unavailable')
+  })
+
+  it('does not retain a possibly revoked registration command after a failed reset', async () => {
+    const { user, reset, clipboard } = setup()
+    await commandBox()
+    reset.mockRejectedValueOnce(new ApiError('failed', 503, 'reset_unknown'))
+    await user.click(screen.getByRole('button', { name: '重置注册凭据' }))
+    await user.click(await screen.findByRole('button', { name: '确认重置' }))
+    expect(await screen.findByText('reset_unknown')).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: '节点安装命令' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '复制安装命令' })).toBeDisabled()
+    expect(clipboard).not.toHaveBeenCalled()
   })
 
   it('refuses a malformed credential response', async () => {
@@ -144,8 +160,17 @@ describe('reusable node installation command', () => {
     expect(buildNodeInstallCommand(credential().credential, 'https://control.example', upgradeTrust, 'zh-CN', undefined)).toBe(plain)
   })
 
-  it.each([{ ...gateway, address: "a:1'; id" }, { ...gateway, server_name: '' }, { ...gateway, enrollment_address: 'no-port' }])('refuses a malformed Gateway entry %o', (bad) => {
-    expect(() => buildNodeInstallCommand(credential().credential, 'https://control.example', upgradeTrust, undefined, bad)).toThrow()
+  it.each([
+    null as unknown as typeof gateway, { ...gateway, address: "a:1'; id" }, { ...gateway, server_name: '' }, { ...gateway, enrollment_address: 'no-port' },
+  ])('refuses a malformed Gateway entry %o', (bad) => {
+    expect(() => buildNodeInstallCommand(credential().credential, 'https://control.example', upgradeTrust, undefined, bad)).toThrow('invalid gateway entry')
+    expect(() => buildNodeReinstallCommand('T'.repeat(43), 'https://control.example', upgradeTrust, undefined, bad)).toThrow('invalid gateway entry')
+  })
+
+  it.each(['gw.example:0', '[2001:db8::9]:65536', 'gw.example:443 '])('rejects a non-canonical Gateway endpoint %s on install and reinstall', (address) => {
+    expect(() => buildNodeInstallCommand(credential().credential, 'https://control.example', upgradeTrust, undefined, { ...gateway, address })).toThrow()
+    expect(() => buildNodeReinstallCommand('T'.repeat(43), 'https://control.example', upgradeTrust, undefined,
+      { ...gateway, enrollment_address: address })).toThrow()
   })
 
   it('shows the Gateway arguments returned with the credential', async () => {

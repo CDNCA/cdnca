@@ -202,7 +202,20 @@ func ReadSignedManifest(directory string) (SignedManifest, error) {
 	return signed, nil
 }
 
+// OpenLocalBundle binds a named backup to this installation, never to the
+// fingerprint supplied by the bundle itself. It does not decrypt data.
+func OpenLocalBundle(layout Layout, directory string) (Bundle, error) {
+	keys, err := LoadKeys(layout)
+	if err != nil {
+		return Bundle{}, err
+	}
+	return OpenBundle(directory, keys.Fingerprint())
+}
+
 func OpenBundle(directory, pinnedFingerprint string) (Bundle, error) {
+	if info, err := os.Lstat(filepath.Clean(directory)); err != nil || !info.IsDir() {
+		return Bundle{}, ErrManifestInvalid
+	}
 	signed, err := ReadSignedManifest(directory)
 	if err != nil {
 		return Bundle{}, err
@@ -211,17 +224,22 @@ func OpenBundle(directory, pinnedFingerprint string) (Bundle, error) {
 	if err != nil {
 		return Bundle{}, err
 	}
+	// Manually copied bundles may live under custom names. An actual backup
+	// ID, however, must never silently resolve to a different signed backup.
+	if id := filepath.Base(directory); backupIDPattern.MatchString(id) && id != manifest.BackupID {
+		return Bundle{}, ErrManifestInvalid
+	}
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return Bundle{}, err
 	}
-	want := map[string]bool{manifestFile: true}
-	for _, component := range manifest.Components {
-		want[component.File] = true
+	if len(entries) != len(manifest.Components)+1 {
+		return Bundle{}, ErrArtifactCorrupt
 	}
-	for _, entry := range entries {
-		if !want[entry.Name()] {
-			return Bundle{}, fmt.Errorf("unexpected file in backup: %s", entry.Name())
+	for _, component := range manifest.Components {
+		info, err := os.Lstat(filepath.Join(directory, component.File))
+		if err != nil || !info.Mode().IsRegular() || info.Size() != component.CiphertextBytes {
+			return Bundle{}, ErrArtifactCorrupt
 		}
 	}
 	return Bundle{Directory: directory, Manifest: manifest, Signed: signed}, nil
@@ -353,9 +371,9 @@ func ListBundles(directory, localFingerprint string) ([]BundleSummary, error) {
 				continue
 			}
 		}
-		summary := BundleSummary{BackupID: manifest.BackupID, Reason: manifest.Reason, CreatedAt: manifest.CreatedAt,
+		summary := BundleSummary{BackupID: entry.Name(), Reason: manifest.Reason, CreatedAt: manifest.CreatedAt,
 			Version: manifest.Control.Version, SchemaVersion: manifest.Control.SchemaVersion,
-			Signer: manifest.SignerKeyHint, SignatureOK: verifyErr == nil}
+			Signer: manifest.SignerKeyHint, SignatureOK: verifyErr == nil && manifest.BackupID == entry.Name()}
 		for _, component := range manifest.Components {
 			summary.Bytes += component.CiphertextBytes
 			summary.Components = append(summary.Components, string(component.Name))

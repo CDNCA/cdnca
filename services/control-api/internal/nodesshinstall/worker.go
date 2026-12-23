@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,100 @@ import (
 // progressPrefix marks install-node.sh's own log lines; nothing else of the
 // remote output is kept (it could echo anything the shell printed).
 const progressPrefix = "[cdnca-edge] "
+
+const eventPrefix = progressPrefix + "event: "
+
+var installerStageLine = regexp.MustCompile(`^(?:[✓✗!] )?\[([1-8])/8\] `)
+
+// Reduce even old, free-form progress to fixed diagnostic events. The same
+// allowlist applies to both persistence and API reads (including old jobs).
+func safeInstallerProgress(line string) string {
+	line = strings.TrimSpace(line)
+	body, ok := strings.CutPrefix(line, progressPrefix)
+	if !ok {
+		return ""
+	}
+	body = strings.TrimSpace(body)
+	if event, ok := strings.CutPrefix(body, "event: "); ok {
+		switch event {
+		case "stage:1", "stage:2", "stage:3", "stage:4", "stage:5", "stage:6", "stage:7", "stage:8",
+			"downloading", "installed", "existing_cdnca", "existing_path", "nginx_service", "third_party_service", "unknown_service",
+			"port_conflict", "unsupported_os", "preflight_failed", "download_failed", "package_rejected", "install_failed",
+			"permission_denied", "ssh_disconnected", "script_download_failed":
+			return eventPrefix + event
+		}
+		return ""
+	}
+	if state, ok := strings.CutPrefix(line, installStatePrefix); ok {
+		switch state {
+		case "serving", ResultPendingInitialization, ResultPendingTicket, ResultBanned, ResultTicketExpired, ResultResumeFailed:
+			return line
+		}
+		return ""
+	}
+	if stage := installerStageLine.FindStringSubmatch(body); stage != nil {
+		return eventPrefix + "stage:" + stage[1]
+	}
+	if strings.HasPrefix(body, "[不通过] ") || strings.HasPrefix(body, "[FAIL] ") {
+		_, item, _ := strings.Cut(body, "] ")
+		switch {
+		case strings.HasPrefix(item, "端口占用："), strings.HasPrefix(item, "Ports: "):
+			return eventPrefix + "port_conflict"
+		case strings.HasPrefix(item, "操作系统：") && strings.Contains(item, "未适配的发行版"),
+			strings.HasPrefix(item, "Operating system: ") && strings.Contains(item, "unsupported distribution"):
+			return eventPrefix + "unsupported_os"
+		default:
+			return eventPrefix + "preflight_failed"
+		}
+	}
+	switch {
+	case body == "downloading signed native node release", body == "downloading":
+		return eventPrefix + "downloading"
+	case body == "edge-agent installed and enrolled":
+		return eventPrefix + "installed"
+	case strings.HasPrefix(body, "[NODE_CONFLICT_PORT] "), strings.HasPrefix(body, "端口占用 "), strings.HasPrefix(body, "port in use "):
+		return eventPrefix + "port_conflict"
+	case strings.HasPrefix(body, "[NODE_CONFLICT_CDNCA_UNIT] "), strings.HasPrefix(body, "[NODE_CONFLICT_CDNCA_PATH] "),
+		strings.HasPrefix(body, "服务 [归属：CDNCA] "), strings.HasPrefix(body, "service [owner: CDNCA] "),
+		strings.HasPrefix(body, "路径 [归属：CDNCA] "), strings.HasPrefix(body, "path [owner: CDNCA] "):
+		return eventPrefix + "existing_cdnca"
+	case strings.HasPrefix(body, "[NODE_CONFLICT_UNKNOWN_UNIT] "):
+		return eventPrefix + "unknown_service"
+	case strings.HasPrefix(body, "[NODE_CONFLICT_OTHER_UNIT] "), strings.HasPrefix(body, "服务 [归属：非 CDNCA] "), strings.HasPrefix(body, "service [owner: not CDNCA] "):
+		return eventPrefix + "third_party_service"
+	case strings.HasPrefix(body, "[NODE_CONFLICT_OTHER_PATH] "), strings.HasPrefix(body, "路径 [归属：非 CDNCA] "), strings.HasPrefix(body, "path [owner: not CDNCA] "):
+		return eventPrefix + "existing_path"
+	}
+	reason, ok := strings.CutPrefix(body, "error: ")
+	if !ok {
+		return ""
+	}
+	switch {
+	case strings.HasPrefix(reason, "first install refused: existing path "):
+		path := strings.TrimPrefix(reason, "first install refused: existing path ")
+		for _, root := range []string{"/etc/cdnca", "/etc/cdnca-edge-agent", "/opt/cdnca", "/opt/cdnca-node",
+			"/usr/lib/cdnca-edge-agent", "/usr/local/bin/cdnca", "/usr/local/share/cdnca", "/usr/sbin/cdnca",
+			"/var/lib/cdnca-edge", "/var/lib/cdnca-edge-agent",
+			"/var/lib/cdnca-edge-agent-backups", "/var/lib/cdnca-edge-agent-helper", "/var/lib/cdnca-edge-agent-packaging",
+			"/var/lib/cdnca-node-monitoring", "/var/lib/site-runtime", "/var/log/cdnca-edge-agent"} {
+			if path == root || strings.HasPrefix(path, root+"/") {
+				return eventPrefix + "existing_cdnca"
+			}
+		}
+		return eventPrefix + "existing_path"
+	case strings.HasPrefix(reason, "first install refused: existing service cdnca-"):
+		return eventPrefix + "existing_cdnca"
+	case reason == "first install refused: existing service nginx.service":
+		return eventPrefix + "nginx_service"
+	case strings.HasPrefix(reason, "first install refused: existing service "):
+		return eventPrefix + "third_party_service"
+	case reason == "unable to download a valid native node release", strings.HasPrefix(reason, "cannot download the Ed25519 tool matching this installer"):
+		return eventPrefix + "download_failed"
+	case strings.HasPrefix(reason, "native node signature or package validation failed"):
+		return eventPrefix + "package_rejected"
+	}
+	return eventPrefix + "install_failed"
+}
 
 // installStatePrefix / installerFirstTicketExitCode: install-node.sh
 // wait_first_ticket ("[cdnca-edge] install-state: <state>", exit 3).
@@ -64,7 +159,7 @@ func (service *Service) dispatch(ctx context.Context, slots chan struct{}, runni
 		go func(job claimed) {
 			defer running.Done()
 			defer func() { <-slots }()
-			service.execute(ctx, job)
+			service.execute(ctx, job, installTimeout)
 		}(job)
 	}
 }
@@ -76,7 +171,7 @@ func (service *Service) RunOnce(ctx context.Context) error {
 		if err != nil || !ok {
 			return err
 		}
-		service.execute(ctx, job)
+		service.execute(ctx, job, installTimeout)
 	}
 }
 
@@ -113,7 +208,7 @@ func (service *Service) claim(ctx context.Context) (claimed, bool, error) {
 	return job, err == nil, err
 }
 
-func (service *Service) execute(ctx context.Context, job claimed) {
+func (service *Service) execute(ctx context.Context, job claimed, timeout time.Duration) {
 	defer clear(job.ciphertext)
 	fail := func(code string) { service.finish(ctx, job, StateFailed, code) }
 	credential, err := service.open(job.id, job.username, job.keyID, job.ciphertext)
@@ -143,7 +238,7 @@ func (service *Service) execute(ctx context.Context, job claimed) {
 	defer clear(stdin)
 	var mu sync.Mutex
 	var lines []string
-	installState := ""
+	var last, installState string
 	flush := func() {
 		mu.Lock()
 		pending := lines
@@ -153,11 +248,13 @@ func (service *Service) execute(ctx context.Context, job claimed) {
 			service.appendProgress(ctx, job.id, pending)
 		}
 	}
-	runCtx, cancel := context.WithTimeout(ctx, installTimeout)
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	ticker := time.NewTicker(2 * time.Second)
 	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
@@ -165,46 +262,54 @@ func (service *Service) execute(ctx context.Context, job claimed) {
 				if service.cancelled(ctx, job.id) {
 					cancel()
 				}
-			case <-stopped:
+			case <-runCtx.Done():
 				return
 			}
 		}
 	}()
+	record := func(line string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if line == "" || line == last {
+			return
+		}
+		last = line
+		if len(lines) == MaxProgressLines {
+			lines = lines[1:]
+		}
+		lines = append(lines, line)
+		if state, ok := strings.CutPrefix(line, installStatePrefix); ok {
+			installState = state
+		}
+	}
 	err = service.dialer.Run(runCtx, job.host, job.port, credential, job.hostKey, command, stdin, func(line string) {
 		line = strings.TrimSpace(line)
-		// Keep only the installer's own lines; never echo a secret.
+		// Accept only safe diagnostic events; never persist remote text or a secret.
 		if !strings.HasPrefix(line, progressPrefix) || strings.Contains(line, registration.Credential) ||
 			credential.Password != "" && strings.Contains(line, credential.Password) {
 			return
 		}
-		if len(line) > maxProgressBytes {
-			line = line[:maxProgressBytes]
-		}
-		mu.Lock()
-		lines = append(lines, line)
-		if state, ok := strings.CutPrefix(line, installStatePrefix); ok {
-			installState = strings.TrimSpace(state)
-		}
-		mu.Unlock()
+		record(safeInstallerProgress(line))
 	})
-	ticker.Stop()
-	close(stopped)
+	cancel()
+	<-stopped // A periodic write must not race the final flush or job completion.
+	if errors.Is(err, errInstallDisconnected) {
+		record(eventPrefix + "ssh_disconnected")
+	}
 	flush()
 	if service.cancelled(ctx, job.id) {
 		return
 	}
-	mu.Lock()
-	finalState := installState
-	mu.Unlock()
+	finalState := installedNotServing(err, installState)
 	switch {
 	case err == nil:
 		service.finish(ctx, job, StateSucceeded, "")
-	case installedNotServing(err, finalState) != "":
+	case finalState != "":
 		// Installed, enrolled and connected, but not serving yet: not
 		// initialized, waiting for the first license ticket, installation
 		// banned, or ticket expired.
 		// The node serves once the cause is fixed (not a failure).
-		service.finish(ctx, job, StateSucceeded, installedNotServing(err, finalState))
+		service.finish(ctx, job, StateSucceeded, finalState)
 	case errors.Is(err, errHostKeyMismatch):
 		fail(FailHostKeyMismatch)
 	case isAuthFailure(err):

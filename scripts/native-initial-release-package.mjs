@@ -5,6 +5,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+import { stageNodeInstaller } from './ce-release/package-signers.mjs'
 import { createObfuscatedBuilder, obfuscationOptions } from './ce-release/obfuscation.mjs'
 import { copyNativeClickHouse, copyNativeRecoveryRunbook, createNativeManifest, initialBaselineSemantics, nativeSchemaGateFacts } from './native-release-package.mjs'
 
@@ -120,14 +121,8 @@ export function buildInitialNativeRelease(options) {
         !fs.existsSync(path.join(web, 'runtime-config.js'))) throw new Error('Web must include the external runtime-config hook and default file')
     // Community edition: no public website (static/web/site); nginx then serves the console entry at /.
     fs.cpSync(web, path.join(release, 'static/web'), { recursive: true, dereference: false })
-    // The console serves /downloads/install-node.sh from the active release, so
-    // a management upgrade also refreshes the node installer it hands out.
-    const nodeInstaller = path.join(source, 'scripts/install-node.sh')
-    if (!fs.lstatSync(nodeInstaller).isFile() || !fs.readFileSync(nodeInstaller, 'utf8').startsWith('#!/usr/bin/env bash\n')) {
-      throw new Error('release must include the node installer')
-    }
-    fs.mkdirSync(path.join(release, 'static/web/downloads'), { recursive: true })
-    fs.copyFileSync(nodeInstaller, path.join(release, 'static/web/downloads/install-node.sh'), fs.constants.COPYFILE_EXCL)
+    // Refresh the signed installer before preserving files from the previous release.
+    stageNodeInstaller(source, release, options)
     const migrationDirectory = path.join(source, 'services/control-api/migrations')
     if (!fs.lstatSync(migrationDirectory).isDirectory() ||
         JSON.stringify(fs.readdirSync(migrationDirectory).filter((name) => migrationName.test(name)).sort()) !== JSON.stringify(migrations)) {
@@ -184,7 +179,7 @@ export function buildInitialNativeRelease(options) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const keys = { '--source-commit': 'commit', '--remote-ref': 'remoteRef', '--previous-source-commit': 'previousSourceCommit',
-      '--output-dir': 'outputDir', '--version': 'version', '--arch': 'arch', '--turnstile-site-key': 'siteKey', '--key-id': 'keyID' }
+      '--output-dir': 'outputDir', '--version': 'version', '--arch': 'arch', '--turnstile-site-key': 'siteKey', '--key-id': 'keyID', '--artifact-public-key': 'artifactPublicKeyPath' }
     const options = {}
     for (let index = 2; index < process.argv.length; index++) {
       const flag = process.argv[index]

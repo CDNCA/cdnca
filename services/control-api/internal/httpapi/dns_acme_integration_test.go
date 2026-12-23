@@ -418,10 +418,88 @@ func TestDNSAndCertificateHTTPFlow(t *testing.T) {
 		assertError(t, conflictingReplay, http.StatusConflict, "idempotency_conflict", "")
 		conflictingReplay.Body.Close()
 
-		response := siteRequest(t, client, http.MethodDelete, server.URL+"/v1/dns/providers/"+providerA.ID.String(), nil,
-			tenantAAuth.AccessToken, "provider-delete-referenced", `"1"`)
-		assertError(t, response, http.StatusConflict, "dns_resource_conflict", "")
+		if _, err := pool.Exec(t.Context(), `UPDATE certificate_orders SET status='failed', failure_code='acme_order_rejected',
+			revision=revision+1, updated_at=statement_timestamp() WHERE id=$1`, orderA.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(t.Context(), `INSERT INTO certificate_user_defaults
+			(scope_id,user_id,certificate_type,dns_provider_id,updated_by_user_id) VALUES ($1,$2,'acme',$3,$2)`,
+			tenantA.scopeID, tenantA.userID, providerA.ID); err != nil {
+			t.Fatal(err)
+		}
+		path := server.URL + "/v1/dns/providers/" + providerA.ID.String()
+		for _, tc := range []struct {
+			token, key, version, code string
+			status                    int
+		}{
+			{readerAuth.AccessToken, "provider-denied", `"1"`, "permission_denied", http.StatusForbidden},
+			{tenantBAuth.AccessToken, "provider-other", `"1"`, "dns_resource_not_found", http.StatusNotFound},
+			{tenantAAuth.AccessToken, "provider-stale", `"2"`, "version_conflict", http.StatusConflict},
+		} {
+			response := siteRequest(t, client, http.MethodDelete, path, nil, tc.token, tc.key, tc.version)
+			var refusal errorEnvelope
+			decodeResponse(t, response, tc.status, &refusal)
+			response.Body.Close()
+			if refusal.Error.Code != tc.code || refusal.Error.Details != nil {
+				t.Fatalf("%s: unexpected refusal %+v", tc.key, refusal.Error)
+			}
+		}
+		response := siteRequest(t, client, http.MethodDelete, path, nil, tenantAAuth.AccessToken, "provider-delete-referenced", `"1"`)
+		var refusal errorEnvelope
+		decodeResponse(t, response, http.StatusConflict, &refusal)
 		response.Body.Close()
+		details, _ := refusal.Error.Details.(map[string]any)
+		if refusal.Error.Code != "dns_provider_in_use" || refusal.Error.RequestID == "" || len(details) != 3 ||
+			details["certificate_orders"] != float64(1) || details["zones"] != float64(2) || details["certificate_defaults"] != float64(1) {
+			t.Fatalf("unexpected references: %+v", refusal.Error)
+		}
+		response = siteRequest(t, client, http.MethodPatch, path, updateDNSProviderRequest{
+			ExpectedVersion: 1, Name: providerA.Name, Status: "disabled",
+		}, tenantAAuth.AccessToken, "provider-disable-referenced", "")
+		var disabled dnsacme.Provider
+		decodeResponse(t, response, http.StatusOK, &disabled)
+		response.Body.Close()
+		var revoked bool
+		if err := pool.QueryRow(t.Context(), `SELECT p.credential_revoked FROM dns_providers p
+			JOIN certificate_orders o ON o.scope_id=p.scope_id AND o.dns_provider_id=p.id
+			WHERE p.id=$1 AND o.id=$2 AND o.status='failed'`, providerA.ID, orderA.ID).Scan(&revoked); err != nil ||
+			!revoked || disabled.Status != "disabled" || disabled.Revision != 2 {
+			t.Fatalf("disable did not preserve order and revoke credentials: %t, %v", revoked, err)
+		}
+	})
+
+	t.Run("unreferenced provider deletion replays", func(t *testing.T) {
+		for range 2 {
+			response := siteRequest(t, client, http.MethodDelete, server.URL+"/v1/dns/providers/"+providerB.ID.String(), nil,
+				tenantBAuth.AccessToken, "provider-delete-unused", `"1"`)
+			response.Body.Close()
+			if response.StatusCode != http.StatusNoContent {
+				t.Fatalf("delete unreferenced provider: %d", response.StatusCode)
+			}
+		}
+	})
+
+	t.Run("DNS manager cannot read certificate reference counts without certificates.read", func(t *testing.T) {
+		limited := insertDNSTenant(t, pool, "dns-limited", "dns-limited-user", passwordHash, []string{"dns.manage", "dns.read"})
+		user := loginForScope(t, client, server.URL, limited.username, limited.scopeID)
+		p := createDNSProvider(t, client, server.URL, user.AccessToken, "limited-provider", createDNSProviderRequest{
+			Name: "Limited", ProviderType: "cloudflare", Credentials: map[string]string{"api_token": "limited-fixture"},
+		})
+		createDNSZone(t, client, server.URL, user.AccessToken, "limited-zone", createDNSZoneRequest{ProviderID: p.ID.String(), Name: "limited.example.org"})
+		if _, err := pool.Exec(t.Context(), `INSERT INTO certificate_user_defaults
+			(scope_id,user_id,certificate_type,dns_provider_id,updated_by_user_id) VALUES ($1,$2,'acme',$3,$2)`,
+			limited.scopeID, limited.userID, p.ID); err != nil {
+			t.Fatal(err)
+		}
+		response := siteRequest(t, client, http.MethodDelete, server.URL+"/v1/dns/providers/"+p.ID.String(), nil,
+			user.AccessToken, "limited-delete", `"1"`)
+		var refusal errorEnvelope
+		decodeResponse(t, response, http.StatusConflict, &refusal)
+		response.Body.Close()
+		details, _ := refusal.Error.Details.(map[string]any)
+		if refusal.Error.Code != "dns_provider_in_use" || len(details) != 1 || details["zones"] != float64(1) {
+			t.Fatalf("unexpected references for limited manager: %+v", refusal.Error)
+		}
 	})
 
 	if err := audit.New(pool).VerifyScope(context.Background(), tenantA.scopeID); err != nil {

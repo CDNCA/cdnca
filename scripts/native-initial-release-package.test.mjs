@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import * as path from 'node:path'
 import { tmpdir } from 'node:os'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
 import { test } from 'node:test'
 import childProcess from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
@@ -29,7 +29,7 @@ function initialReleaseFixture(t) {
     'go.work': 'go 1.24\n',
     'apps/web/index.html': '<script src="/runtime-config.js"></script><main>committed entry</main>\n',
     'apps/web/public/runtime-config.js': '// installer serves its external public configuration\n',
-    'scripts/install-node.sh': '#!/usr/bin/env bash\necho fixture node installer\n',
+    'scripts/install-node.sh': '#!/usr/bin/env bash\nreadonly CDNCA_CE_PACKAGE_SIGNER_SHA256=""\necho fixture node installer\n',
     'docs/runbooks/platform-admin-recovery.md': '# 主控平台管理员本地恢复\nfixture\n',
     'services/control-api/migrations/001_fixture.up.sql': 'SELECT 1;\n',
     'services/control-api/migrations/001_fixture.down.sql': 'SELECT 2;\n',
@@ -56,7 +56,9 @@ function initialReleaseFixture(t) {
   git(repo, ['remote', 'add', 'origin', remote])
   // A release must use committed archive bytes, not even this tracked dirty entry.
   fs.writeFileSync(path.join(repo, 'apps/web/index.html'), '<main>dirty, no runtime hook</main>')
-  return { root, repo, remote, tree, commit, files,
+  const artifactPublicKeyPath = path.join(root, 'release.pem')
+  fs.writeFileSync(artifactPublicKeyPath, generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }))
+  return { root, repo, remote, tree, commit, files, artifactPublicKeyPath,
     options: { commit, remoteRef: 'refs/heads/main', previousSourceCommit: predecessor,
       outputDir: path.join(root, 'output'), version: '1.0.3', arch: 'amd64', allowEmptySiteKey: true } }
 }
@@ -225,7 +227,8 @@ test('invalid arguments and unapproved or self lineage fail before any Git or co
 test('v2 signing candidate retains only validated release payload and raw domain-separated signing bytes', (t) => {
   const fixture = initialReleaseFixture(t)
   withInitialBuildCommands(t, fixture)
-  const result = buildInitialNativeRelease({ ...fixture.options, keyID: 'artifact-key-1' })
+  const result = buildInitialNativeRelease({ ...fixture.options, keyID: 'artifact-key-1', artifactPublicKeyPath: fixture.artifactPublicKeyPath })
+  assert.match(fs.readFileSync(path.join(fixture.options.outputDir, 'payload/static/web/downloads/install-node.sh'), 'utf8'), /^readonly CDNCA_CE_PACKAGE_SIGNER_SHA256="[0-9a-f]{64}"$/m)
   assert.equal(result.schema, 'cdnca.native-management.unsigned-build/v2')
   assert.equal(result.file, 'native-management.unsigned.tar')
   assert.equal(result.signing_required, true)
@@ -394,7 +397,7 @@ test('--baseline builds an initial release with no predecessor, ancestry check o
   const orphan = git(fixture.repo, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
     'commit-tree', fixture.tree, '-m', 'initial baseline without lineage'])
   git(fixture.remote, ['update-ref', 'refs/heads/main', orphan])
-  const { previousSourceCommit, ...options } = { ...fixture.options, commit: orphan, baseline: true, keyID: 'artifact-key-1' }
+  const { previousSourceCommit, ...options } = { ...fixture.options, commit: orphan, baseline: true, keyID: 'artifact-key-1', artifactPublicKeyPath: fixture.artifactPublicKeyPath }
   fixture.options.commit = orphan
   const { calls } = withInitialBuildCommands(t, fixture)
   const result = buildInitialNativeRelease(options)

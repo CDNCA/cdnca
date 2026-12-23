@@ -1709,12 +1709,12 @@
    "operation_id": "listPlatformCurrentBlocks",
    "method": "GET",
    "path": "/v1/admin/analytics/logs/blocks/current",
-   "summary": "List current ACL blocks across the customer control plane",
-   "summary_zh": "列出全平台当前生效的 ACL 封禁",
+   "summary": "List active ACL blocks and CC automatic bans across the customer control plane",
+   "summary_zh": "列出全平台当前生效的 ACL 拉黑和 CC 自动封禁",
    "auth": [
     "bearer"
    ],
-   "description": "Returns only CIDRs present in the active site ACL policy. A newer unpublished policy revision or open activation makes the item non-unlockable. tenant_id optionally narrows the platform-wide read; every row carries its tenant_id so write actions stay explicitly scoped.",
+   "description": "Returns CIDRs present in the active site ACL policy and active CC automatic bans. A newer unpublished ACL policy revision or open activation makes an ACL item non-unlockable. CC rows are released through the security ban endpoint. tenant_id optionally narrows the platform-wide read; every row carries its tenant_id so write actions stay explicitly scoped.",
    "permissions": [
     "sites.read"
    ],
@@ -1750,7 +1750,7 @@
      "fields": [
       {
        "name": "data",
-       "type": "array<CurrentBlock>",
+       "type": "array<ACLCurrentBlock | CCCurrentBanBlock>",
        "required": true
       },
       {

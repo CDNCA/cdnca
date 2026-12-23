@@ -56,6 +56,13 @@ if [ "${runtime}" != none ] && [ -f "${runtime}/modules/ngx_http_modsecurity_mod
 else
 	echo "NOTE: no ModSecurity runtime, managed WAF part skipped" >&2
 fi
-# shellcheck disable=SC2086
-${CDNCA_D13_WRAP:-} docker run --rm --init --network none --cap-add SYS_PTRACE --tmpfs /run/cdnca:mode=0755 ${CDNCA_D13_DOCKER_ARGS:-} -v "${work}:/d13:ro" -v "${work}/l4geo:/opt/cdnca/l4geo:ro" ${waf_volume} \
-	--entrypoint /d13/check "${image}" -lua /d13/lua -official /d13/official -workers "${WORKERS:-2}" ${waf_flag}
+run_checks() {
+	# shellcheck disable=SC2086
+	${CDNCA_D13_WRAP:-} docker run --rm --init --network none --cap-add SYS_PTRACE --tmpfs /run/cdnca:mode=0755 ${CDNCA_D13_DOCKER_ARGS:-} -v "${work}:/d13:ro" -v "${work}/l4geo:/opt/cdnca/l4geo:ro" ${waf_volume} \
+		--entrypoint /d13/check "${image}" -lua /d13/lua -official /d13/official -workers "${WORKERS:-2}" ${waf_flag} "$@"
+}
+# This suite replaces the overlay and restarts the agent in its own container.
+if [ "$#" -eq 0 ]; then
+	run_checks -suite node-locations
+fi
+run_checks "$@"

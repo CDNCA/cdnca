@@ -7,6 +7,7 @@ import { themeColor } from '../theme/themeColor'
 export type TerminalStatus = 'connecting' | 'open' | 'closed' | 'error'
 
 export interface TerminalLogin {
+  access_token: string
   port: number
   username?: string
   password?: string
@@ -18,10 +19,9 @@ export interface TerminalLogin {
 // NodeSSHTerminal is the xterm.js view of one session. The login travels in
 // the first WebSocket frame (never in the URL) and is dropped from memory
 // once sent; keystrokes go to the node as binary frames.
-export default function NodeSSHTerminal({ socketURL, accessToken, login, onStatus, label }: {
+export default function NodeSSHTerminal({ socketURL, takeLogin, onStatus, label }: {
   socketURL: string
-  accessToken: string
-  login: TerminalLogin
+  takeLogin: () => TerminalLogin | null
   /** remembered: the login was saved on the controller for the next connection. */
   onStatus: (status: TerminalStatus, code?: string, opened?: { remembered: boolean }) => void
   label: string
@@ -49,22 +49,24 @@ export default function NodeSSHTerminal({ socketURL, accessToken, login, onStatu
     // The WebSocket itself came up (the open frame was sent): a close or an
     // error before that is the handshake failing (proxy, network), not SSH.
     let connected = false
-    let pendingLogin: TerminalLogin | null = login
     const encoder = new TextEncoder()
-    let failed = false
-    const fail = (code: string) => {
-      if (failed) return
-      failed = true
-      status.current('error', code)
+    let finished = false
+    const finish = (value: 'closed' | 'error', code?: string) => {
+      if (finished) return
+      finished = true
+      opened = false
+      takeLogin() // Discard an unsent login on handshake failure.
+      setReady(false)
+      status.current(value, code)
     }
     socket.onopen = () => {
+      const login = takeLogin()
+      if (!login) return
       connected = true
-      if (!pendingLogin) return
-      socket.send(JSON.stringify({ type: 'open', access_token: accessToken, ...pendingLogin, cols: terminal.cols, rows: terminal.rows }))
-      // The secret is not kept once sent.
-      pendingLogin = null
+      socket.send(JSON.stringify({ type: 'open', ...login, cols: terminal.cols, rows: terminal.rows }))
     }
     socket.onmessage = (event) => {
+      if (finished) return
       if (event.data instanceof ArrayBuffer) {
         terminal.write(new Uint8Array(event.data))
         return
@@ -75,25 +77,23 @@ export default function NodeSSHTerminal({ socketURL, accessToken, login, onStatu
       } catch {
         return
       }
-      if (frame.type === 'error') failed = true
       if (frame.type === 'opened') {
         opened = true
         setReady(true)
         status.current('open', undefined, { remembered: frame.remembered === true })
         terminal.focus()
       } else if (frame.type === 'error') {
-        status.current('error', frame.code)
+        finish('error', frame.code || 'unavailable')
       } else if (frame.type === 'closed') {
-        status.current('closed', frame.reason)
+        finish('closed', frame.reason)
       }
     }
     socket.onclose = () => {
-      setReady(false)
-      if (opened) status.current('closed')
-      else if (!connected) fail('websocket_failed')
+      if (opened) finish('closed')
+      else finish('error', connected ? 'unavailable' : 'websocket_failed')
     }
     socket.onerror = () => {
-      if (!opened) fail(connected ? 'unavailable' : 'websocket_failed')
+      if (!opened) finish('error', connected ? 'unavailable' : 'websocket_failed')
     }
     const input = terminal.onData((data) => {
       if (socket.readyState === WebSocket.OPEN && opened) socket.send(encoder.encode(data))
@@ -106,11 +106,11 @@ export default function NodeSSHTerminal({ socketURL, accessToken, login, onStatu
     }
     const observer = new ResizeObserver(() => sendSize())
     observer.observe(element)
-    status.current('connecting')
     return () => {
       observer.disconnect()
       input.dispose()
-      pendingLogin = null
+      // A closing socket can still deliver queued events to the next session.
+      socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null
       socket.close()
       terminal.dispose()
     }

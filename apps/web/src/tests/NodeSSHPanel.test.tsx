@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 
@@ -145,6 +145,14 @@ describe('NodeSSHPanel', () => {
     message(value: unknown) { this.onmessage?.({ data: JSON.stringify(value) }) }
   }
 
+  beforeEach(() => {
+    // jsdom has no canvas. Use xterm's normal no-context color fallback.
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+    vi.stubGlobal('WebSocket', Object.assign(FakeSocket, { OPEN: 1 }))
+    FakeSocket.last = null
+  })
+  afterEach(() => { vi.unstubAllGlobals() })
+
   async function chooseNode(user: ReturnType<typeof userEvent.setup>) {
     await user.click(screen.getByRole('combobox', { name: '节点' }))
     await user.click(await screen.findByText('edge-1（203.0.113.7）'))
@@ -153,7 +161,6 @@ describe('NodeSSHPanel', () => {
   it('connects without reading the host key and remembers the login for next time', async () => {
     vi.spyOn(nodesApi, 'list').mockResolvedValue({ items: [node] })
     terminalFetch()
-    vi.stubGlobal('WebSocket', Object.assign(FakeSocket, { OPEN: 1 }))
     const user = userEvent.setup()
     renderWithProviders(<NodeSSHPanel canManage canTerminal errorText={errorText} getAccessToken={() => 'token'} />)
     await chooseNode(user)
@@ -168,23 +175,27 @@ describe('NodeSSHPanel', () => {
     const socket = await waitFor(() => { expect(FakeSocket.last).not.toBeNull(); return FakeSocket.last! })
     expect(socket.url).toBe(`ws://localhost:3000/v1/nodes/${node.id}/ssh-terminal`.replace('localhost:3000', window.location.host))
     socket.open()
+    socket.open()
+    expect(socket.sent).toHaveLength(1)
     const open = JSON.parse(socket.sent[0])
     expect(open).toMatchObject({ type: 'open', access_token: 'token', port: 22, username: 'root', password: 'pw', use_saved: false, remember: true })
     expect(open).not.toHaveProperty('host_key_sha256')
-    socket.message({ type: 'opened', session_id: 's', host_key_sha256: fingerprint, remembered: true })
+    act(() => socket.message({ type: 'opened', session_id: 's', host_key_sha256: fingerprint, remembered: true }))
     expect(await screen.findByText('已记住此登录，下次选择该节点可直接连接。')).toBeInTheDocument()
     // The remembered login is now the selected way in: no password field.
     expect(screen.getByRole('radio', { name: '使用已记住的登录' })).toBeChecked()
     expect(screen.queryByLabelText('SSH 密码')).toBeNull()
-    vi.unstubAllGlobals()
+    act(() => {
+      socket.message({ type: 'closed', reason: 'remote_exit' })
+      socket.onclose?.()
+    })
+    expect(screen.getByText('远端 shell 已退出')).toBeInTheDocument()
   })
 
   it('uses and forgets a remembered login', async () => {
     vi.spyOn(nodesApi, 'list').mockResolvedValue({ items: [node] })
     const calls: Array<{ url: string; init?: RequestInit }> = []
     terminalFetch({ calls, saved: { port: 2222, username: 'deploy', auth_kind: 'password', host_key_sha256: fingerprint, updated_at: '2026-11-01T00:00:00Z' } })
-    vi.stubGlobal('WebSocket', Object.assign(FakeSocket, { OPEN: 1 }))
-    FakeSocket.last = null
     const user = userEvent.setup()
     renderWithProviders(<NodeSSHPanel canManage canTerminal errorText={errorText} getAccessToken={() => 'token'} />)
     await chooseNode(user)
@@ -196,29 +207,42 @@ describe('NodeSSHPanel', () => {
     expect(JSON.parse(socket.sent[0])).toMatchObject({ type: 'open', port: 2222, use_saved: true })
     expect(JSON.parse(socket.sent[0])).not.toHaveProperty('password')
     await user.click(screen.getByRole('button', { name: '断开' }))
+    expect(socket.readyState).toBe(3)
+    act(() => socket.message({ type: 'error', code: 'unavailable' }))
+    expect(screen.queryByText('连接失败')).toBeNull()
     await user.click(screen.getByRole('button', { name: '忘记此登录' }))
     expect(await screen.findByText('已忘记此登录。')).toBeInTheDocument()
     expect(calls.some((call) => call.url.endsWith('/ssh-credential') && call.init?.method === 'DELETE')).toBe(true)
     expect(screen.getByLabelText('SSH 密码')).toBeInTheDocument()
-    vi.unstubAllGlobals()
   })
 
-  it('says the WebSocket handshake failed when it never opens', async () => {
+  it.each([
+    { stage: 'handshake', message: /无法建立终端连接（WebSocket 被代理拒绝或网络中断）/ },
+    { stage: 'ssh', message: /终端连接中断，主控未返回结果/ },
+    { stage: 'unknown', message: /终端连接中断，主控未返回结果/ },
+    { stage: 'auth', message: /SSH 登录失败/ },
+  ])('finishes an interrupted connection with the correct message: $stage', async ({ stage, message }) => {
     vi.spyOn(nodesApi, 'list').mockResolvedValue({ items: [node] })
     terminalFetch()
-    vi.stubGlobal('WebSocket', Object.assign(FakeSocket, { OPEN: 1 }))
-    FakeSocket.last = null
     const user = userEvent.setup()
     renderWithProviders(<NodeSSHPanel canManage canTerminal errorText={errorText} getAccessToken={() => 'token'} />)
     await chooseNode(user)
     await user.type(screen.getByLabelText('SSH 密码'), 'pw')
     await user.click(screen.getByRole('button', { name: '连接' }))
     const socket = await waitFor(() => { expect(FakeSocket.last).not.toBeNull(); return FakeSocket.last! })
-    socket.onerror?.()
-    socket.onclose?.()
-    expect(await screen.findByText(/无法建立终端连接（WebSocket 被代理拒绝或网络中断）/)).toBeInTheDocument()
+    act(() => {
+      if (stage === 'handshake') socket.onerror?.()
+      else socket.open()
+      if (stage === 'unknown') socket.message({ type: 'error', code: 'PRIVATE_MARKER' })
+      if (stage === 'auth') socket.message({ type: 'error', code: 'ssh_auth_failed' })
+      socket.onclose?.()
+    })
+    expect(screen.getByText(message)).toBeInTheDocument()
     expect(screen.queryByText('SSH 终端暂不可用')).toBeNull()
-    vi.unstubAllGlobals()
+    expect(screen.queryByText('PRIVATE_MARKER')).toBeNull()
+    expect(screen.getByRole('button', { name: '连接' })).toBeEnabled()
+    socket.open()
+    expect(socket.sent).toHaveLength(stage === 'handshake' ? 0 : 1)
   })
 
   it('turns controller-only SSH on before connecting, with the allowlist when no egress is known', async () => {

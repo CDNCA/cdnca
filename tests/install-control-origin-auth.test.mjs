@@ -25,7 +25,7 @@ function block(name) {
   const end = lines.findIndex((line, index) => index > start && line === '}')
   return lines.slice(start, end + 1).join('\n')
 }
-const helpers = ['log', 'fail', 'need_value', 'origin_auth_valid_header', 'origin_auth_check_header', 'origin_auth_secret',
+const helpers = ['log', 'fail', 'cleanup', 'need_value', 'origin_auth_valid_header', 'origin_auth_check_header', 'origin_auth_secret',
   'origin_auth_write_conf', 'origin_auth_apply_nginx', 'origin_auth_usage', 'origin_auth_main',
   'control_nginx_bin', 'control_nginx_mime_types', 'node_download_server'].map(block).join('\n') + '\n' +
   // heredoc 里有顶格的 }，与 install-control-nginx-request-line.test.mjs 同样按下一个函数定界。
@@ -34,12 +34,15 @@ const secret = 'Ab0_-'.repeat(8) + 'cdnca-origin-test-key'
 const nginxBinary = process.env.CDNCA_TEST_NGINX_BIN
 
 function shell(root, script, env = {}) {
-  return spawnSync('bash', ['-c', ['set -Eeuo pipefail', helpers, script].join('\n')], { encoding: 'utf8', timeout: 10000, env: {
+  return spawnSync('bash', ['-c', ['set -Eeuo pipefail', helpers,
+    'TEMP_DIR=$(mktemp -d "$CONFIG_DIR/temp.XXXXXX"); PAUSED_APT_TIMERS=(); control_install_failed_hint() { :; }; trap cleanup EXIT',
+    'acquire_control_install_lock() { [ ! -e "$CONFIG_DIR/busy" ] || fail "another control installation is running"; }',
+    script].join('\n')], { encoding: 'utf8', timeout: 10000, env: {
     ...process.env, CONFIG_DIR: root, NGINX_CONF: join(root, 'nginx.conf'), NGINX_RUNTIME_DIR: join(root, 'runtime'),
     ORIGIN_AUTH_CONF: join(root, 'origin-auth.conf'), ORIGIN_AUTH_SECRET_FILE: join(root, 'origin-auth.secret'),
     MASTER_PORT: '8443', WEB_LISTEN: '8443', WEB_REAL_IP: '', INSTALL_ENV: 'plain', BT_ROOT: '', WEB_ROOT: root, DATA_DIR: root,
     NATIVE_ROOT: root, DOWNLOAD_DIR: join(root, 'downloads'), PUBLIC_CERT_PATH: join(root, 'server.crt'),
-    PUBLIC_KEY_PATH: join(root, 'server.key'), ORIGIN_AUTH: 'false', REAL_IP_HEADER: 'X-Forwarded-For', WEB_SERVICE_NAME: 'cdnca-control-web', TEMP_DIR: root, EUID: '0', ...env,
+    PUBLIC_KEY_PATH: join(root, 'server.key'), ORIGIN_AUTH: 'false', REAL_IP_HEADER: 'X-Forwarded-For', WEB_SERVICE_NAME: 'cdnca-control-web', EUID: '0', ...env,
   } })
 }
 // nginx -t 由桩函数代替（语法由真实 nginx 用例验证）。
@@ -278,13 +281,38 @@ test('origin-auth subcommand changes nothing on a foreign config and restores on
   writeFileSync(join(root, 'nginx.conf'), before)
   assert.equal(subcommand(root).status, 0)
   const enabled = readFileSync(join(root, 'nginx.conf'), 'utf8'), authBefore = readFileSync(join(root, 'origin-auth.conf'), 'utf8')
-  const script = [`systemctl() { printf '%s\\n' "$*" >>"$CONFIG_DIR/systemctl.log"; }`, 'awk() { return 2; }',
+  const script = [`systemctl() { printf '%s\\n' "$*" >>"$CONFIG_DIR/systemctl.log"; }`,
+    'awk() { if [[ "$1" == -v && "$2" == include_line=* ]]; then return 2; fi; command awk "$@"; }',
+    'printf "%s" "$TEMP_DIR" >"$CONFIG_DIR/temp-dir"',
+    'PROGRESS_PREFIX=origin-auth; progress_on_exit() { printf "%s" "$1" >"$CONFIG_DIR/status"; }',
     block('origin_auth_main').replace('"/etc/systemd/system/${WEB_SERVICE_NAME}.service"', '"$CONFIG_DIR/web.service"'),
     'origin_auth_main --real-ip-header True-Client-IP'].join('\n')
   result = shell(root, script)
-  assert.notEqual(result.status, 0)
+  assert.equal(result.status, 2, result.stderr)
   assert.equal(readFileSync(join(root, 'nginx.conf'), 'utf8'), enabled, 'nginx.conf restored after the rewrite failed')
   assert.equal(readFileSync(join(root, 'origin-auth.conf'), 'utf8'), authBefore, 'origin-auth.conf restored after the rewrite failed')
+  assert.ok(!existsSync(readFileSync(join(root, 'temp-dir'), 'utf8')), 'backup folder removed on error')
+  assert.equal(readFileSync(join(root, 'status'), 'utf8'), '2', 'cleanup receives the original exit status')
+  assert.ok(!existsSync(join(root, 'nginx.conf.next')), 'incomplete rewrite removed')
+}))
+
+test('origin-auth never overwrites a pending rewrite from another operation', () => withRoot((root) => {
+  const before = installed(root)
+  for (const file of ['nginx.conf.next', 'origin-auth.conf.next']) {
+    const pending = join(root, file)
+    writeFileSync(pending, 'previous operation')
+    assert.notEqual(subcommand(root).status, 0)
+    assert.equal(readFileSync(pending, 'utf8'), 'previous operation')
+    assert.equal(readFileSync(join(root, 'nginx.conf'), 'utf8'), before)
+    assert.ok(!existsSync(join(root, 'origin-auth.conf')))
+    rmSync(pending)
+  }
+  writeFileSync(join(root, 'busy'), '')
+  const busy = subcommand(root)
+  assert.notEqual(busy.status, 0)
+  assert.match(busy.stderr, /another control installation/)
+  assert.equal(readFileSync(join(root, 'nginx.conf'), 'utf8'), before)
+  assert.ok(!existsSync(join(root, 'origin-auth.conf')))
 }))
 
 test('origin-auth subcommand refuses X-Forwarded-For behind the BaoTa site proxy', () => withRoot((root) => {

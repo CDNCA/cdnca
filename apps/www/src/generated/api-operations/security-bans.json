@@ -27,6 +27,11 @@
      "description": "An address or a network."
     },
     {
+     "name": "source",
+     "in": "query",
+     "type": "string: waf / cc / manual / autodefense / market"
+    },
+    {
      "name": "state",
      "in": "query",
      "type": "string: active / released / expired"

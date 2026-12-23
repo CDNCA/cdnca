@@ -283,7 +283,12 @@
       {
        "name": "https_certificate_bound",
        "type": "boolean",
-       "description": "The site has a bound certificate. Turning HTTPS or forced HTTPS on without one is refused (400 validation_error, details.field https_enabled / force_https, reason certificate_required)."
+       "description": "Turning on HTTPS requires a binding or an explicit auto_certificate instruction."
+      },
+      {
+       "name": "auto_certificate",
+       "type": "object",
+       "description": "Returned by GET for the site's tenant with certificates.manage. The request flag is never echoed into basic."
       },
       {
        "name": "basic",
@@ -650,7 +655,12 @@
       {
        "name": "https_certificate_bound",
        "type": "boolean",
-       "description": "The site has a bound certificate. Turning HTTPS or forced HTTPS on without one is refused (400 validation_error, details.field https_enabled / force_https, reason certificate_required)."
+       "description": "Turning on HTTPS requires a binding or an explicit auto_certificate instruction."
+      },
+      {
+       "name": "auto_certificate",
+       "type": "object",
+       "description": "Returned by GET for the site's tenant with certificates.manage. The request flag is never echoed into basic."
       },
       {
        "name": "basic",
@@ -807,7 +817,12 @@
       {
        "name": "https_certificate_bound",
        "type": "boolean",
-       "description": "The site has a bound certificate. Turning HTTPS or forced HTTPS on without one is refused (400 validation_error, details.field https_enabled / force_https, reason certificate_required)."
+       "description": "Turning on HTTPS requires a binding or an explicit auto_certificate instruction."
+      },
+      {
+       "name": "auto_certificate",
+       "type": "object",
+       "description": "Returned by GET for the site's tenant with certificates.manage. The request flag is never echoed into basic."
       },
       {
        "name": "basic",
@@ -1066,6 +1081,11 @@
        "required": true
       },
       {
+       "name": "generation",
+       "type": "integer(int64)",
+       "description": "Identifies the scheduled synchronization round; increases on each manual sync and stays unchanged while that round completes."
+      },
+      {
        "name": "results",
        "type": "array<object>",
        "required": true
@@ -1096,6 +1116,258 @@
     {
      "status": "422",
      "description": "Domain, version, idempotency, website lock-state, or origin-section conflict."
+    },
+    {
+     "status": "500",
+     "description": "The operation failed without exposing internal details."
+    }
+   ]
+  },
+  {
+   "operation_id": "changeSiteCNAME",
+   "method": "PUT",
+   "path": "/v1/sites/{id}/cname",
+   "summary": "Replace a site CNAME",
+   "summary_zh": "随机或指定更换网站 CNAME",
+   "auth": [
+    "bearer"
+   ],
+   "description": "A signed-in tenant or platform administrator changes this site's independent CNAME. Other sites are never changed. The selected domain must still occur in cname-options when the transaction commits, otherwise cname_domain_unavailable is returned. Random clears a custom name; specified supplies a valid DNS label. Domain, name, site version, audit and durable DNS intent commit together. The working CNAME is kept until the provider confirms the replacement. expected_version guards concurrent edits. Retry an unknown outcome with the same payload and Idempotency-Key; a different payload returns idempotency_conflict.",
+   "permissions": [
+    "sites.manage",
+    "dns.manage"
+   ],
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "type": "string(uuid)",
+     "required": true
+    },
+    {
+     "name": "Idempotency-Key",
+     "in": "header",
+     "type": "string",
+     "required": true,
+     "description": "Stable per-actor key. Reuse with different normalized input returns 409 idempotency_conflict."
+    }
+   ],
+   "body": {
+    "content_types": [
+     "application/json"
+    ],
+    "required": true,
+    "fields": [
+     {
+      "name": "expected_version",
+      "type": "integer",
+      "required": true
+     },
+     {
+      "name": "mode",
+      "type": "string: random / specified",
+      "required": true
+     },
+     {
+      "name": "domain",
+      "type": "string",
+      "required": true
+     },
+     {
+      "name": "label",
+      "type": "string"
+     }
+    ]
+   },
+   "responses": [
+    {
+     "status": "200",
+     "description": "Queued replacement, or the stored identical receipt.",
+     "fields": [
+      {
+       "name": "id",
+       "type": "string(uuid)",
+       "required": true
+      },
+      {
+       "name": "scope_id",
+       "type": "string(uuid)",
+       "required": true,
+       "description": "Tenant scope that owns the site; platform operators use it for scoped certificate and policy operations."
+      },
+      {
+       "name": "display_id",
+       "type": "string",
+       "required": true
+      },
+      {
+       "name": "version",
+       "type": "integer(int64)",
+       "required": true
+      },
+      {
+       "name": "owner",
+       "type": "OwnerReference | null",
+       "required": true
+      },
+      {
+       "name": "created_at",
+       "type": "string(date-time)",
+       "required": true
+      },
+      {
+       "name": "updated_at",
+       "type": "string(date-time)",
+       "required": true
+      },
+      {
+       "name": "lock",
+       "type": "SiteLockState",
+       "required": true
+      },
+      {
+       "name": "listener_state",
+       "type": "SiteListenerState",
+       "required": true
+      },
+      {
+       "name": "https_certificate_bound",
+       "type": "boolean",
+       "description": "Turning on HTTPS requires a binding or an explicit auto_certificate instruction."
+      },
+      {
+       "name": "auto_certificate",
+       "type": "object",
+       "description": "Returned by GET for the site's tenant with certificates.manage. The request flag is never echoed into basic."
+      },
+      {
+       "name": "basic",
+       "type": "SiteBasicResponse",
+       "required": true
+      },
+      {
+       "name": "origin_pool",
+       "type": "OriginPool",
+       "required": true
+      },
+      {
+       "name": "package_expires_at",
+       "type": "string(date-time) | null(date-time)",
+       "description": "Period end (ends_at) of the site's package subscription; null without one."
+      },
+      {
+       "name": "package_expired_days",
+       "type": "integer | null",
+       "description": "Whole days since package_expires_at passed (0 while valid or within the first day); null without a subscription."
+      },
+      {
+       "name": "package_remaining_days",
+       "type": "integer | null",
+       "description": "N days left: the 24-hour days left until package_expires_at, rounded up (0 once it has passed); counted from elapsed time, so it does not depend on the display time zone. Null without a subscription.",
+       "description_zh": "剩余 N 天: the 24-hour days left until package_expires_at, rounded up (0 once it has passed); counted from elapsed time, so it does not depend on the display time zone. Null without a subscription."
+      },
+      {
+       "name": "access_readiness",
+       "type": "SiteAccessReadiness | null",
+       "description": "Access status (same as the list item's).",
+       "description_zh": "接入状态 (same as the list item's)."
+      },
+      {
+       "name": "package_unavailable_reason",
+       "type": "string: no_package / package_disabled / package_deleted / package_suspended / package_cancelled / null | null: no_package / package_disabled / package_deleted / package_suspended / package_cancelled / null",
+       "description": "Why the site is not served for lack of a valid package (only sites on an enabled, undeleted, unsuspended package are published): no_package (none bound), package_disabled, package_deleted, package_suspended (the subscription is suspended; the site is published again once it is resumed), package_cancelled (the subscription is cancelled, e.g. its billing service was terminated; it does not come back, even when it was suspended before). Null while the package is valid."
+      },
+      {
+       "name": "package_suspension",
+       "type": "object | null",
+       "description": "Who suspended the site's subscription and why; set only while package_unavailable_reason is package_suspended, null otherwise."
+      }
+     ]
+    },
+    {
+     "status": "400",
+     "description": "Invalid JSON, field, or query input."
+    },
+    {
+     "status": "401",
+     "description": "Authentication is required."
+    },
+    {
+     "status": "403",
+     "description": "The principal lacks sites.read or sites.manage."
+    },
+    {
+     "status": "404",
+     "description": "The site is absent, deleted, or outside the tenant scope."
+    },
+    {
+     "status": "409",
+     "description": "Domain, version, idempotency, website lock-state, or origin-section conflict."
+    },
+    {
+     "status": "500",
+     "description": "The operation failed without exposing internal details."
+    }
+   ]
+  },
+  {
+   "operation_id": "getSiteCNAMEOptions",
+   "method": "GET",
+   "path": "/v1/sites/{id}/cname-options",
+   "summary": "Read available site CNAME domains",
+   "summary_zh": "读取网站可用的 CNAME 域名",
+   "auth": [
+    "bearer"
+   ],
+   "description": "Read-only. Domains come only from active DNS providers and usable zones in this site's scope. Disabled, retired, failed and blocked domains are excluded. No credentials are returned. follows_package is always false. allow_custom_label reflects current sites.manage and dns.manage permissions and the site's lock state.",
+   "permissions": [
+    "sites.read"
+   ],
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "type": "string(uuid)",
+     "required": true
+    }
+   ],
+   "responses": [
+    {
+     "status": "200",
+     "description": "Available domains and effective editing permissions.",
+     "fields": [
+      {
+       "name": "domains",
+       "type": "array<string>",
+       "required": true
+      },
+      {
+       "name": "allow_custom_label",
+       "type": "boolean",
+       "required": true
+      },
+      {
+       "name": "follows_package",
+       "type": "boolean",
+       "required": true
+      }
+     ]
+    },
+    {
+     "status": "400",
+     "description": "Invalid JSON, field, or query input."
+    },
+    {
+     "status": "401",
+     "description": "Authentication is required."
+    },
+    {
+     "status": "403",
+     "description": "The principal lacks sites.read or sites.manage."
+    },
+    {
+     "status": "404",
+     "description": "The site is absent, deleted, or outside the tenant scope."
     },
     {
      "status": "500",
@@ -1459,7 +1731,12 @@
       {
        "name": "https_certificate_bound",
        "type": "boolean",
-       "description": "The site has a bound certificate. Turning HTTPS or forced HTTPS on without one is refused (400 validation_error, details.field https_enabled / force_https, reason certificate_required)."
+       "description": "Turning on HTTPS requires a binding or an explicit auto_certificate instruction."
+      },
+      {
+       "name": "auto_certificate",
+       "type": "object",
+       "description": "Returned by GET for the site's tenant with certificates.manage. The request flag is never echoed into basic."
       },
       {
        "name": "basic",
@@ -1600,12 +1877,12 @@
       },
       {
        "name": "switched_at",
-       "type": "string(date-time)",
+       "type": "string(date-time) | null(date-time)",
        "required": true
       },
       {
        "name": "checked_at",
-       "type": "string(date-time)",
+       "type": "string(date-time) | null(date-time)",
        "required": true
       }
      ]
@@ -1922,12 +2199,12 @@
       },
       {
        "name": "switched_at",
-       "type": "string(date-time)",
+       "type": "string(date-time) | null(date-time)",
        "required": true
       },
       {
        "name": "checked_at",
-       "type": "string(date-time)",
+       "type": "string(date-time) | null(date-time)",
        "required": true
       }
      ]
@@ -2436,7 +2713,12 @@
       {
        "name": "https_certificate_bound",
        "type": "boolean",
-       "description": "The site has a bound certificate. Turning HTTPS or forced HTTPS on without one is refused (400 validation_error, details.field https_enabled / force_https, reason certificate_required)."
+       "description": "Turning on HTTPS requires a binding or an explicit auto_certificate instruction."
+      },
+      {
+       "name": "auto_certificate",
+       "type": "object",
+       "description": "Returned by GET for the site's tenant with certificates.manage. The request flag is never echoed into basic."
       },
       {
        "name": "basic",

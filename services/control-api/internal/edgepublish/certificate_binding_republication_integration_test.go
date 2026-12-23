@@ -170,12 +170,34 @@ func TestCertificateRebindRepublishesSiteObjectOnceDelivered(t *testing.T) {
 		t.Fatal("the published binding is reported stale")
 	}
 
+	// The task poller has not run yet. The publication fact alone must open
+	// the gate at exactly the same time as it schedules the site republication.
+	if _, err := fixture.pool.Exec(ctx, `INSERT INTO site_auto_certificate_tasks(scope_id,site_id,generation,site_revision,
+		actor_user_id,actor_revision,tenant_revision,domains,base_domains,base_https,base_binding_revision,expected_binding_revision,state)
+		VALUES($1,$2,$3,1,$4,1,1,ARRAY[$5::text],ARRAY[$5::text],true,1,1,'publishing')`,
+		fixture.scopeID, tlsSite.ID, uuid.New(), fixture.userID, tlsSite.Domain); err != nil {
+		t.Fatal(err)
+	}
+	expectGate := func(want bool) {
+		t.Helper()
+		var pending bool
+		if err := fixture.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM site_pending_tls_719 WHERE scope_id=$1 AND site_id=$2)`,
+			fixture.scopeID, tlsSite.ID).Scan(&pending); err != nil || pending != want {
+			t.Fatalf("pending certificate = %t, want %t: %v", pending, want, err)
+		}
+	}
 	// Clean path, the stock case: B reached the nodes, nothing republished.
 	versionB := rebind(certificateB, 2)
+	expectGate(true)
 	if _, _, found := stale(); found {
 		t.Fatal("a binding whose publication is in flight is reported stale")
 	}
 	settle(tlsSite.ID, 2)
+	expectGate(false)
+	if _, err := fixture.pool.Exec(ctx, `UPDATE site_auto_certificate_tasks SET state='ready' WHERE scope_id=$1 AND site_id=$2`,
+		fixture.scopeID, tlsSite.ID); err != nil {
+		t.Fatal(err)
+	}
 	if siteID, revision, found := stale(); !found || siteID != tlsSite.ID || revision != 2 {
 		t.Fatalf("stale binding = %s/%d found=%t, want %s/2", siteID, revision, found, tlsSite.ID)
 	}

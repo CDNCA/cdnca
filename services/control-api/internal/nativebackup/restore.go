@@ -99,6 +99,19 @@ func (restorer Restorer) readIntent() (*restoreIntent, error) {
 	return &intent, nil
 }
 
+// CheckRestored prevents an older signed bundle from supplying the heartbeat
+// boundary for a different restore on this same installation.
+func (restorer Restorer) CheckRestored(backupID string) error {
+	intent, err := restorer.readIntent()
+	if err != nil {
+		return err
+	}
+	if intent == nil || !intent.Completed || intent.BackupID != backupID {
+		return errors.New("backup does not match the completed restore on this host")
+	}
+	return nil
+}
+
 func (restorer Restorer) writeIntent(intent restoreIntent) error {
 	if err := ensurePrivateDirectory(filepath.Dir(restorer.intentPath())); err != nil {
 		return err
@@ -243,6 +256,8 @@ func (restorer Restorer) Run(ctx context.Context, request RestoreRequest) (Resto
 	if err := restorer.writeIntent(state); err != nil {
 		return fail(err)
 	}
+	// Completed fences the data from replay even when only some units start.
+	var startedUnits []string
 	var startErr error
 	if err := restorer.enableRedisGatewayAccess(ctx); err != nil {
 		startErr = errors.Join(startErr, fmt.Errorf("redis gateway access: %w", err))
@@ -255,12 +270,14 @@ func (restorer Restorer) Run(ctx context.Context, request RestoreRequest) (Resto
 		}
 		if err := restorer.Host.Systemd.Start(ctx, unit); err != nil {
 			startErr = errors.Join(startErr, fmt.Errorf("start %s: %w", unit, err))
+			continue
 		}
+		startedUnits = append(startedUnits, unit)
 	}
 	// Data is in place even if a service does not start; never compensate
 	// here, the operator inspects the journal and retries the unit.
 	return RestoreResult{BackupID: manifest.BackupID, Version: manifest.Control.Version, StartedAt: started,
-		EndedAt: restorer.Now().UTC(), Started: units, Gateway: gatewayMove}, startErr
+		EndedAt: restorer.Now().UTC(), Started: startedUnits, Gateway: gatewayMove}, startErr
 }
 
 // gatewayAccessFirewallUnit is archived only on hosts with standalone Gateway
@@ -417,7 +434,11 @@ func (restorer Restorer) CleanTarget(ctx context.Context, bundle Bundle) error {
 	for index := len(ServiceUnits) - 1; index >= 0; index-- {
 		unit := ServiceUnits[index]
 		state, err := restorer.Host.Systemd.State(ctx, unit)
-		if err != nil || !state.Loaded {
+		if err != nil {
+			joined = errors.Join(joined, fmt.Errorf("state %s: %w", unit, err))
+			continue
+		}
+		if !state.Loaded {
 			continue
 		}
 		restorer.progress("stop: %s", unit)
@@ -428,6 +449,9 @@ func (restorer Restorer) CleanTarget(ctx context.Context, bundle Bundle) error {
 			if err := restorer.Host.Systemd.Disable(ctx, unit); err != nil {
 				joined = errors.Join(joined, fmt.Errorf("disable %s: %w", unit, err))
 			}
+		}
+		if after, err := restorer.Host.Systemd.State(ctx, unit); err != nil || after.Active || after.Enabled {
+			joined = errors.Join(joined, fmt.Errorf("%s: stop or disable not confirmed", unit), err)
 		}
 	}
 	if joined != nil {

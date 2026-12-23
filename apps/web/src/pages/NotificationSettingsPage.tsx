@@ -20,8 +20,9 @@ import {
   type TemplateWrite,
 } from '../api/notifications'
 import { useSessionStore } from '../auth/session'
+import { formatDateTime } from '../i18n/formatters'
 import { notificationTemplateLanguage, notificationTemplateName, notificationVariableName } from '../i18n/notificationTemplateNames'
-import NotificationDeliveryPolicyPanel, { type ChannelState } from './NotificationDeliveryPolicyPanel'
+import NotificationDeliveryPolicyPanel, { DeliveryPolicyPrefetch, type ChannelState } from './NotificationDeliveryPolicyPanel'
 import '../i18n/tickets'
 import type { EventSubscriptionRow } from './tickets/useEventSubscriptionRows'
 import { FeedbackWhen, OutcomeUnknown, fieldReasonText, useFormSubmitError, type FormErrorMap, type SubmitFieldError, Table } from '@cdnca/ui'
@@ -92,7 +93,7 @@ export default function NotificationSettingsPage({ mode, embedded = false, event
   const owner = mode === 'account' ? accountOwner(principal, sessionEpoch) : null
   const canRead = mode === 'account'
     ? owner !== null
-    : principal.scope_kind === 'platform' && principal.permissions.includes('system_configuration.read')
+    : principal.scope_kind === 'platform' && principal.tenant_id === null && principal.permissions.includes('system_configuration.read')
   if (!canRead) {
     return <Result status="403" title="403" subTitle={t('errors.forbidden')} />
   }
@@ -246,7 +247,12 @@ function NotificationSettingsPageContent({ accessToken, principal, scopeID, sess
 
   const query = mode === 'admin' ? adminQuery : accountQuery
   if (query.isLoading) {
-    return <div className="route-loading" aria-label={t('loading')}><Spin size="small" /></div>
+    return (
+      <div className="route-loading" aria-label={t('loading')}>
+        {mode === 'admin' && <DeliveryPolicyPrefetch principal={principal} epoch={sessionEpoch} />}
+        <Spin size="small" />
+      </div>
+    )
   }
   if (query.error) {
     return errorResult(query.error as ApiError, t, () => { void query.refetch() })
@@ -519,49 +525,46 @@ function AdminSettings({ accessToken, scopeID, sessionEpoch, channels, templates
     form.resetFields()
   }, [templateOpen, templateSeed, form])
   useEffect(() => setSMSEnabled(channels.sms_enabled), [channels.sms_enabled])
-  // Why a channel cannot be switched on: no sender configured (fixed on the
-  // sender settings tab), or the runtime is off by environment; otherwise unsupported.
-  const unsupportedNote = (channel: 'email' | 'sms') => {
-    const item = health.channels?.[channel]
-    if (item?.state === 'not_configured' || item?.reason === 'config_incomplete') {
-      return <Typography.Text type="secondary" data-testid={`notification-channel-unconfigured-${channel}`}>{t(channel === 'sms' ? 'values.smsSenderNotConfigured' : 'values.emailSenderNotConfigured')} <Link to={`/sys/setting?tab=mail&section=${channel === 'sms' ? 'sms' : 'smtp'}`}>{t(channel === 'sms' ? 'values.openSmsSettings' : 'values.openEmailSettings')}</Link></Typography.Text>
-    }
-    if (item?.state === 'disabled_by_env') return <Typography.Text type="secondary">{t('health.states.disabled_by_env')}</Typography.Text>
-    return <Typography.Text type="secondary">{t('values.unsupported')}</Typography.Text>
-  }
   // 事件摘要里已选渠道的投递状态：全局停用、发送方未配置、运行环境未开启各自区分。
   const channelState = (channel: 'email' | 'sms'): ChannelState => {
-    if (channel === 'email' ? channels.email_supported && channels.email_enabled : channels.sms_supported && channels.sms_enabled) return 'ready'
-    if (channel === 'email' ? channels.email_supported : channels.sms_supported) return 'off'
+    if (channels[`${channel}_supported`]) return channels[`${channel}_enabled`] ? 'ready' : 'off'
     const item = health.channels?.[channel]
     return item?.state === 'not_configured' || item?.reason === 'config_incomplete' ? 'not_configured' : 'unavailable'
+  }
+  const availability = { email: channelState('email'), sms: channelState('sms') }
+  const healthReason = (code?: string) => code && ['config_incomplete', 'settings_unreadable', 'channel_switched_off', 'worker_not_running'].includes(code)
+    ? t(`health.reasons.${code}`) : ''
+  const lastApplied = health.last_rebuild_at && formatDateTime(health.last_rebuild_at, i18n.resolvedLanguage)
+  const channelNote = (channel: 'email' | 'sms') => {
+    if (availability[channel] === 'not_configured') {
+      return <Typography.Text type="secondary" data-testid={`notification-channel-unconfigured-${channel}`}>{t(channel === 'sms' ? 'values.smsSenderNotConfigured' : 'values.emailSenderNotConfigured')} <Link to={`/sys/setting?tab=mail&section=${channel === 'sms' ? 'sms' : 'smtp'}`}>{t(channel === 'sms' ? 'values.openSmsSettings' : 'values.openEmailSettings')}</Link></Typography.Text>
+    }
+    const item = health.channels?.[channel]
+    if (!item) return channels[`${channel}_supported`] ? null : <Typography.Text type="secondary">{t('values.unsupported')}</Typography.Text>
+    const reason = healthReason(item.reason)
+    return (
+      <Tag color={item.state === 'ready' ? 'success' : item.state === 'degraded' ? 'warning' : 'default'}>
+        {t(reason ? 'health.channelReason' : 'health.channel', { channel: t(`channels.${channel}`), state: t(`health.states.${item.state}`), reason })}
+      </Tag>
+    )
   }
   return (
     <>
       <section className="notification-settings-channels-card" aria-label={t('sections.channels')}>
         <Typography.Title level={5}>{t('sections.channels')}</Typography.Title>
         <Space wrap>
-          <Checkbox checked={smsEnabled} disabled={!channels.sms_supported || !canManage || saving || locked} onChange={(event) => setSMSEnabled(event.target.checked)}>{t('channels.sms')}</Checkbox>
-          {!channels.sms_supported ? unsupportedNote('sms') : null}
-          <Checkbox checked={emailEnabled} disabled={!channels.email_supported || !canManage || saving || locked} onChange={(event) => setEmailEnabled(event.target.checked)}>{t('channels.email')}</Checkbox>
-          {!channels.email_supported ? unsupportedNote('email') : null}
+          {(['sms', 'email'] as const).map((channel) => (
+            <Space key={channel} wrap>
+              <Checkbox checked={channel === 'sms' ? smsEnabled : emailEnabled} disabled={!channels[`${channel}_supported`] || !canManage || saving || locked}
+                onChange={(event) => (channel === 'sms' ? setSMSEnabled : setEmailEnabled)(event.target.checked)}>{t(`channels.${channel}`)}</Checkbox>
+              {channelNote(channel)}
+            </Space>
+          ))}
           <Tag color={ready ? 'success' : 'default'}>{ready ? t('health.ready') : t('health.notReady')}</Tag>
-          {(['email', 'sms'] as const).map((channel) => {
-            const item = health.channels?.[channel]
-            if (!item) return null
-            const values = { channel: t(`channels.${channel}`), state: t(`health.states.${item.state}`) }
-            return (
-              <Tag key={channel} color={item.state === 'ready' ? 'success' : item.state === 'degraded' ? 'warning' : 'default'}>
-                {item.reason
-                  ? t('health.channelReason', { ...values, reason: t(`health.reasons.${item.reason}`, { defaultValue: item.reason }) })
-                  : t('health.channel', values)}
-              </Tag>
-            )
-          })}
           {health.last_rebuild_error
-            ? <Typography.Text type="warning">{t('health.lastRebuildError', { code: health.last_rebuild_error })}</Typography.Text>
-            : health.last_rebuild_at
-              ? <Typography.Text type="secondary">{t('health.lastRebuild', { time: new Date(health.last_rebuild_at).toLocaleString() })}</Typography.Text>
+            ? <Typography.Text type="warning">{t('health.lastRebuildError', { code: healthReason(health.last_rebuild_error) || t('values.unknownRequest') })}</Typography.Text>
+            : lastApplied
+              ? <Typography.Text type="secondary">{t('health.lastRebuild', { time: lastApplied })}</Typography.Text>
               : null}
           <Button icon={<Save size={14} />} disabled={!canManage || locked || (smsEnabled === channels.sms_enabled && emailEnabled === channels.email_enabled)} loading={saving} onClick={() => onSave({ sms_enabled: smsEnabled, email_enabled: emailEnabled })}>{t('actions.save')}</Button>
           <Button icon={<Plus size={14} />} disabled={!canManage || locked} onClick={() => {
@@ -579,7 +582,7 @@ function AdminSettings({ accessToken, scopeID, sessionEpoch, channels, templates
           }}>{t('templates.jump')}</Button>
         </Space>
       </section>
-      <NotificationDeliveryPolicyPanel channelAvailability={{ email: channelState('email'), sms: channelState('sms') }} />
+      <NotificationDeliveryPolicyPanel channelAvailability={availability} />
       <section ref={templateSectionRef} id="notification-templates" className="notification-settings-policy-card" aria-label={t('sections.templates')}>
         <Typography.Title level={5}>{t('sections.templates')}</Typography.Title>
         <Space wrap style={{ marginBottom: 12 }}>
@@ -829,9 +832,7 @@ function DeliveryLogsDrawer({ accessToken, ownerKey, open, onClose, t }: {
     setPageIndex((current) => Math.max(0, current - 1))
     setSelectedOutboxID(null)
   }
-  const formatTime = (value?: string) => value
-    ? new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(value))
-    : t('deliveries.values.empty')
+  const formatTime = (value?: string) => (value && formatDateTime(value, i18n.resolvedLanguage)) || t('deliveries.values.empty')
   // 一行说清事件、渠道、状态、中文原因、下一步与记录号；原因码只在未识别时原样露出。
   const reasonText = (code?: string, state?: string) => {
     if (!code) return state === 'accepted' ? t('deliveries.reasons.accepted') : t('deliveries.values.empty')

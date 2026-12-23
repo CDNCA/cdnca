@@ -138,7 +138,7 @@ export function IdOrNameInput({
     >
       <Input
         aria-label={rest['aria-label']}
-        addonBefore={addonBefore}
+        {...(addonBefore != null && { addonBefore })}
         placeholder={placeholder}
         status={status}
         allowClear

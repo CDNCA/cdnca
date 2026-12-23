@@ -2781,6 +2781,18 @@ export const zhCN = {
     confirm: {
       delete: '确定删除这个 DNS 服务商吗？',
     },
+    references: {
+      certificate_orders: '证书订单：{{count, number}}',
+      zones: '解析域：{{count, number}}',
+      certificate_defaults: '证书默认设置：{{count, number}}',
+      cname_references: 'CNAME 引用：{{count, number}}',
+      issuance_operations: '证书颁发任务：{{count, number}}',
+      retry_states: 'DNS 重试记录：{{count, number}}',
+      disable: '禁用账号',
+      confirm: '确认禁用',
+      title: '禁用“{{name}}”？',
+      warning: '禁用后保存的凭据将失效，可能影响证书自动续期和解析更新。重新启用需录入新凭据。',
+    },
     notices: {
       create: 'DNS 服务商已添加',
       update: 'DNS 服务商已更新',
@@ -2800,6 +2812,7 @@ export const zhCN = {
       validation_error: '提交内容不符合要求',
       dns_resource_not_found: 'DNS 服务商不存在或无权访问',
       dns_resource_conflict: 'DNS 服务商与现有配置冲突',
+      dns_provider_in_use: '该 DNS 账号仍被引用，无法删除',
       version_conflict: '配置已被其他操作修改，列表已刷新，请重新操作',
       idempotency_conflict: '该幂等键已用于不同的请求',
       credential_encryption_unavailable: '凭据加密服务暂不可用',

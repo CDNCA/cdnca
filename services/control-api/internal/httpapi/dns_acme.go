@@ -484,6 +484,21 @@ func (s *Server) handleDNSDelete(
 	if err := deleteFunc(r.Context(), dnsActor(principal), dnsacme.DeleteRequest{
 		ID: id, ExpectedRevision: version, IdempotencyKey: key, RequestID: requestID(r.Context()),
 	}); err != nil {
+		var refs *dnsacme.ProviderInUseError
+		if errors.As(err, &refs) {
+			if identity.Authorize(principal, "certificates.read") != nil {
+				refs.CertificateOrders, refs.CertificateDefaults, refs.IssuanceOperations = 0, 0, 0
+			}
+			if identity.Authorize(principal, "dns.read") != nil {
+				refs.Zones, refs.CNAMEReferences, refs.RetryStates = 0, 0, 0
+			}
+			const code = "dns_provider_in_use"
+			s.logClientError(r, http.StatusConflict, code)
+			writeJSONStatus(w, http.StatusConflict, errorEnvelope{Error: apiError{
+				Code: code, Message: refs.Error(), RequestID: requestID(r.Context()), Details: refs,
+			}})
+			return
+		}
 		s.writeError(w, r, err)
 		return
 	}

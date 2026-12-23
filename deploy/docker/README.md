@@ -1,7 +1,6 @@
 # Docker 安装（社区版主控与节点）
 
-与一键脚本并列的安装方式。容器里运行的是同一个 `install-control.sh` / `install-node.sh` 和同一套 systemd 单元，
-安装、验签、升级、备份恢复都与原生安装相同。
+官方镜像由入口脚本启动 systemd，首启服务在容器内调用 `install-control.sh` 或 `install-node.sh`。主控升级步骤见[升级](#升级)。
 
 ## 组成
 
@@ -55,7 +54,7 @@
 (
   set -eu
   umask 077
-  V=1.0.66
+  V=1.0.68
   curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downloads/ce/control-native/docker/$V/SHA256SUMS
   curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downloads/ce/control-native/docker/$V/cdnca-control-$V-ce-linux-amd64.tar
   sha256sum -c SHA256SUMS
@@ -78,13 +77,12 @@ docker exec cdnca-control bash /var/lib/cdnca-control-install/install-control.sh
 节点同理：镜像包从 `edge-agent/docker/<版本>/` 下载，镜像换成 `cdnca/node:<版本>-ce`，卷名 `cdnca-node`，环境变量 `CDNCA_CONTROL_PLANE`，口令文件 `registration_key`
 （或 `node_token`）。主控用私有证书（按 IP 安装）时，把控制台节点命令里的 `--control-plane-ca-sha256 <指纹>`
 放进 `CDNCA_INSTALL_ARGS`，节点按指纹下载并校验主控证书。节点装完处于「待主控初始化」：到控制台「节点列表 → 待初始化」
-点「初始化」，首启服务随即自动续装完成、节点开放服务，不需要再执行任何命令（`journalctl -u cdnca-docker-firstboot` 看进度）。核对用 `docker exec cdnca-node bash /var/lib/cdnca-node-install/install-node.sh check`。
-compose 写法见两个示例文件。
+点「初始化」，首启服务会继续安装。用 `docker exec cdnca-node journalctl -u cdnca-docker-firstboot` 查看进度，用 `docker exec cdnca-node bash /var/lib/cdnca-node-install/install-node.sh check` 核对结果。
+使用 Compose 时，先设置 `CDNCA_VERSION` 为已加载镜像的版本号（例如 `1.0.68`，不带 `-ce`），再按对应的示例文件启动。
 
 节点与主控同时启动时，主控未就绪会让节点首次注册被拒：首启服务自动重试（30 秒起翻倍、最长间隔 5 分钟，共 10 次），不用处理。
-首装失败时看 `journalctl -u cdnca-docker-firstboot`，按安装器提示处理，再 `docker exec <容器> systemctl restart cdnca-docker-firstboot`
-或重启容器重试：节点自动续装（安装器的 `--resume`，已完成的步骤跳过）；主控不支持续装，先执行
-`install-control.sh --cleanup-failed` 再重试。
+首装失败时用 `docker exec <容器> journalctl -u cdnca-docker-firstboot` 查看原因，按安装器提示处理。节点支持续装；主控仅在全新安装中途失败时，先用
+`docker exec -it cdnca-control bash /usr/lib/cdnca-docker/release/install-control.sh --cleanup-failed` 清理本次失败的安装。处理后用 `docker exec <容器> systemctl restart cdnca-docker-firstboot` 重试。
 
 ## 数据
 
@@ -94,8 +92,9 @@ compose 写法见两个示例文件。
 
 ## 升级
 
-程序升级照原生流程：主控在控制台「维护升级」执行（签名计划、备份、迁移、切换、健康确认或回滚），节点由 Agent 自动升级。
-程序与数据都在卷里，重建容器后保持升级后的版本。
+复用已有首装标记的状态卷时，首启服务会跳过安装。更换镜像标签、重建容器不会升级卷内的程序。
+
+按[安装指南 1.6](../../docs/installation-guide.md#16-升级主控)先检查并进入官方主控容器，再在容器内执行 `install-control.sh upgrade --package` 和 `check`。传入社区版主控签名整包，不能使用 `docker load` 的镜像包。主控升级不会自动升级已有节点，请在节点列表核对实际版本。
 
 ## 运行要求
 

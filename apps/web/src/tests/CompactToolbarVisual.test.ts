@@ -41,8 +41,8 @@ describe('compact toolbar visual baseline', () => {
   it('scopes the site-list select and popup geometry to the competitor baseline', () => {
     expect(css).not.toMatch(/\.site-list-page[\s\S]*width: 20px;/)
     expect(css).not.toMatch(/\.site-list-page \.ant-select\[class\] \.ant-select-arrow > \*/)
-    expect(baseCSS).toMatch(/\.site-quick-search \.ant-select \{[\s\S]*width: 60px;[\s\S]*flex: 0 0 60px;/)
-    expect(baseCSS).toMatch(/\.site-quick-field-popup\.ant-select-dropdown \{[\s\S]*width: 143px !important;[\s\S]*padding: 5px 0;[\s\S]*box-shadow: 0 1px 6px/)
+    expect(baseCSS).toMatch(/\.site-quick-search > \.ant-select:first-child \{[^}]*width: max-content;[^}]*max-width: 60%;[^}]*flex: 0 0 auto;/)
+    expect(baseCSS).toMatch(/\.site-quick-field-popup\.ant-select-dropdown \{[^}]*width: max-content !important;[^}]*min-width: 143px !important;[^}]*padding: 5px 0;[^}]*box-shadow: 0 1px 6px/)
     expect(baseCSS).toMatch(/\.site-toolbar-more-popup \{[^}]*min-width: 110px !important;[^}]*max-height: 200px;[^}]*overflow-y: auto;/)
     expect(baseCSS).toMatch(/\.site-toolbar-more-popup::-webkit-scrollbar \{[^}]*width: 11px;/)
     expect(baseCSS).not.toMatch(/\.site-toolbar-more-popup \{[^}]*margin-left:/)

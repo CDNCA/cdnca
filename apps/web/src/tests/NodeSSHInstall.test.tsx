@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 
@@ -168,16 +168,16 @@ describe('NodeSSHInstall', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(() => status === 200
       ? reply({ items: [job({ state: 'running' })] })
       : reply({ error: { code: status === 403 ? 'forbidden' : 'internal_error', message: 'x' } }, status))
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     try {
       renderWithProviders(<NodeSSHInstall getAccessToken={() => 'token'} errorText={(error: ApiError) => error.code} />)
       expect(await screen.findByText('安装中')).toBeInTheDocument()
       status = 500
-      await vi.advanceTimersByTimeAsync(3100)
+      await act(async () => vi.advanceTimersByTimeAsync(3100))
       expect(await screen.findByText(/安装任务状态更新失败：internal_error/)).toBeInTheDocument()
       expect(screen.getByText('安装中')).toBeInTheDocument()
       status = 403
-      await vi.advanceTimersByTimeAsync(3100)
+      await act(async () => vi.advanceTimersByTimeAsync(3100))
       expect(await screen.findByText(/安装任务状态更新失败：forbidden/)).toBeInTheDocument()
       await waitFor(() => expect(screen.queryByText('安装中')).not.toBeInTheDocument())
     } finally {

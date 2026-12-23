@@ -112,7 +112,7 @@ describe('KYC provider credentials and identity policy', () => {
     expect(apiKey).toHaveAttribute('type', 'password')
     await user.type(apiKey, 'kyc-api-key-0123456789')
     await user.type(screen.getByLabelText('KYC 回调签名密钥'), 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=')
-    await user.click(screen.getByRole('button', { name: '保存认证与支付设置' }))
+    await user.click(screen.getByRole('button', { name: '保存实名认证设置' }))
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
     expect(put.mock.calls[0][5]).toEqual({ kyc_api_key: 'kyc-api-key-0123456789', kyc_callback_hmac_key: 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=' })
     expect(put.mock.calls[0][2]).toMatchObject({ identity_policy_saved: true })
@@ -132,7 +132,7 @@ describe('KYC provider credentials and identity policy', () => {
     const secretKey = screen.getByLabelText('Secret Access Key')
     expect(secretKey).toHaveAttribute('type', 'password')
     await user.type(secretKey, 'plain-object-secret')
-    await user.click(screen.getByRole('button', { name: '保存认证与支付设置' }))
+    await user.click(screen.getByRole('button', { name: '保存实名认证设置' }))
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
     expect(put.mock.calls[0][2]).toMatchObject({ kyc_endpoint: 'https://kyc.example.com', kyc_object_bucket: 'kyc-bucket' })
     expect(put.mock.calls[0][5]).toMatchObject({ kyc_object_secret_access_key: 'plain-object-secret' })
@@ -165,7 +165,7 @@ describe('KYC provider credentials and identity policy', () => {
     await user.click(privateKey)
     await user.paste('-----BEGIN PRIVATE KEY-----\nplain-issuer-key\n-----END PRIVATE KEY-----\n')
     await user.tab()
-    await user.click(screen.getByRole('button', { name: '保存认证与支付设置' }))
+    await user.click(screen.getByRole('button', { name: '保存实名认证设置' }))
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
     expect(put.mock.calls[0][2]).toMatchObject({ kyc_issuer_enabled: true, kyc_issuer_listen_address: '0.0.0.0:19443',
       kyc_issuer_workload_identities: 'spiffe://control.cdnca.local/workload/kyc/a|a,spiffe://control.cdnca.local/workload/kyc/b|b',

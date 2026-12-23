@@ -7,18 +7,13 @@ import { notificationsApi, type NotificationSubscription, type SubscriptionWrite
 import { useSessionStore } from '../../auth/session'
 import '../../i18n/tickets'
 
-// 租户默认看到 6 个主消息类型，每类合并若干事件，
-// 顺序固定；其余事件进表下方"更多消息类型"。读取也按这个顺序排队，先读可见的行。
+// 先读取主表可见的分组，再读取“更多消息类型”里的事件。
 const tenantGroups = [
-  { key: 'expiration', events: ['package.monitor.expiration.triggered', 'package.monitor.expiration.recovered'] },
-  { key: 'traffic', events: ['package.monitor.traffic.triggered', 'package.monitor.traffic.recovered'] },
   { key: 'ccSwitch', events: ['package.monitor.cc_rule_auto_switch'] },
-  { key: 'bandwidth', events: ['package.monitor.bandwidth.triggered', 'package.monitor.bandwidth.recovered'] },
-  { key: 'connections', events: ['package.monitor.connections.triggered', 'package.monitor.connections.recovered'] },
   { key: 'certificate', events: ['certificate.expiring', 'certificate.expired', 'certificate.renew_failed'] },
 ] as const
 const tenantExtraEvents = [
-  'package.auto_renew.failed', 'package.auto_renew.succeeded', 'security.attack.detected',
+  'security.attack.detected',
   'security.waf.auto_exclusion_active', 'security.waf.auto_exclusion_revoked', 'security.waf.auto_exclusion_expired',
   'ticket.created', 'ticket.replied', 'ticket.status_changed',
 ] as const
@@ -41,7 +36,6 @@ export type EventSubscriptionRow = {
   retry?: { label: string; run: () => void }
 }
 
-// notif-sub A8：这一页有 22 个事件，同时发出会让同一会话的读取在服务端排队。
 // 事件读取最多同时 4 个，空出的名额直接交给下一个等待的读取。
 const maxConcurrentReads = 4
 let activeReads = 0
@@ -74,9 +68,7 @@ function requestKey(): string {
   return `ticket-subscription-${globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36)}`
 }
 
-// tp-b7：原"套餐与工单通知"卡并进消息订阅表，每个事件一行，切换即保存
-// （GET/PUT /v1/account/notification-subscriptions/{event}，请求体与原卡相同）。
-// 租户的 rows 是 6 个主消息类型（每行合并组内事件），extraRows 是"更多消息类型"里逐事件的行；
+// 租户的 rows 每行合并组内事件，extraRows 是“更多消息类型”里逐事件的行；
 // 平台工单成员（grouped=false）照旧逐事件一行。
 export type EventSubscriptionRows = { rows: EventSubscriptionRow[]; extraRows: EventSubscriptionRow[]; grouped: boolean; error: unknown }
 

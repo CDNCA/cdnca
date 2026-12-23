@@ -35,6 +35,7 @@ UPGRADE_TRUST_SHA256=""
 # Ed25519 key, signature and verification of this installer goes through it,
 # never through the host OpenSSL; docs/install/ed25519-tool-security.md.
 readonly CDNCA_ED25519_TOOL_SHA256="82d8412f72b021d894ed14db2daded74b14f4930a167e307b22131ea067d7d17"
+readonly CDNCA_CE_PACKAGE_SIGNER_SHA256=""
 readonly ED25519_TOOL="/usr/local/libexec/cdnca/cdnca-ed25519"
 
 LICENSING_SERVER=""
@@ -629,7 +630,7 @@ control_install_absent_packages() {
     [ "$status" -eq 0 ] || printf 'package-absent=%s\n' "$name"
   done
 }
-CONTROL_INSTALL_ABSENT_PACKAGES=unset
+CONTROL_INSTALL_ABSENT_PACKAGES='unset'
 control_install_state_prepare() { CONTROL_INSTALL_ABSENT_PACKAGES=$(control_install_absent_packages); }
 
 control_install_state_begin() {
@@ -1107,6 +1108,13 @@ preflight_os_tier() {
     ubuntu)
       case "$version" in
         24.04) printf 'official\n'; return ;;
+        26.04)
+          if [ "$role" = node ]; then
+            printf 'compatible\n'
+          else
+            printf 'unsupported:%s\n' "$(msg '主控暂不支持 Ubuntu 26.04，仅原生节点可用' 'the control plane does not support Ubuntu 26.04; only native nodes can use it')"
+          fi
+          return ;;
         22.04|20.04) printf 'compatible\n'; return ;;
         18.04)
           # Node: setpriv package + a pidfd kernel (HWE 5.4). Control waits for the
@@ -1129,7 +1137,9 @@ preflight_os_tier() {
 }
 
 preflight_check_os() {
-  local role=$1 name tier
+  local role=$1 name tier versions=22.04/20.04
+  PREFLIGHT_ROLE=$role
+  if [ "$role" = node ]; then versions=26.04/22.04/20.04/18.04; fi
   PREFLIGHT_OS_ID=$(preflight_os_release_value ID)
   PREFLIGHT_OS_VERSION=$(preflight_os_release_value VERSION_ID)
   name=$(preflight_os_release_value PRETTY_NAME)
@@ -1143,7 +1153,7 @@ preflight_check_os() {
     compatible) preflight_record warn 操作系统 "${name:-$PREFLIGHT_OS_ID $PREFLIGHT_OS_VERSION}$(msg '（兼容支持：已在容器内验证依赖安装，整机安装未逐版本实测）' ' (compatible: dependency installation verified in containers, full installs not tested on every release)')" \
       "$(msg '生产环境建议使用 Ubuntu 24.04；继续安装请确认' 'Ubuntu 24.04 is recommended for production; confirm to continue')" ;;
     *) preflight_record fail 操作系统 "${name:-$PREFLIGHT_OS_ID $PREFLIGHT_OS_VERSION}$(msg '：' ': ')${tier#unsupported:}" \
-      "$(msg '请改用 Ubuntu 24.04（推荐）、Ubuntu 22.04/20.04、Debian 10–13 或 Rocky/AlmaLinux/RHEL 8/9/10' 'use Ubuntu 24.04 (recommended), Ubuntu 22.04/20.04, Debian 10–13 or Rocky/AlmaLinux/RHEL 8/9/10')" ;;
+      "$(msg "请改用 Ubuntu 24.04（推荐）、Ubuntu $versions、Debian 10–13 或 Rocky/AlmaLinux/RHEL 8/9/10" "use Ubuntu 24.04 (recommended), Ubuntu $versions, Debian 10–13 or Rocky/AlmaLinux/RHEL 8/9/10")" ;;
   esac
 }
 
@@ -1328,6 +1338,7 @@ preflight_check_disk() {
 
 preflight_systemd_minimum() {
   case "$PREFLIGHT_OS_ID:${PREFLIGHT_OS_VERSION%%.*}" in
+    ubuntu:26) printf 259 ;;
     ubuntu:24) printf 255 ;;
     ubuntu:22) printf 249 ;;
     ubuntu:20) printf 245 ;;
@@ -1361,6 +1372,9 @@ preflight_check_systemd() {
     preflight_record fail systemd "$(msg '无法识别 systemd 版本' 'cannot detect the systemd version')"
   elif [ "$version" -lt 219 ]; then
     preflight_record fail systemd "$(msg "版本 ${version}，低于 219" "version $version is older than 219")" "$(msg '请升级系统' 'upgrade the system')"
+  elif [ "$PREFLIGHT_ROLE" = node ] && [ "$version" -lt "$minimum" ]; then
+    # The signed Agent package rejects older versions before installing.
+    preflight_record fail systemd "$(msg "版本 $version，低于 $minimum" "version $version is older than $minimum")" "$(msg '请升级到该发行版要求的 systemd 版本' 'upgrade systemd to the version required by this distribution')"
   elif [ "$version" -lt "$minimum" ]; then
     # Older systemd: units get a compatibility drop-in (systemd-compat.sh) and
     # unknown hardening directives are ignored by systemd itself.
@@ -2771,11 +2785,13 @@ quiesce_package_automation() {
 # <<< END package-automation
 cleanup() {
   local status=$?
+  if [ "${ORIGIN_AUTH_PENDING:-false}" = true ]; then origin_auth_restore; fi
   [ -z "${PROGRESS_PREFIX:-}" ] || progress_on_exit "$status"
   [ "$status" -eq 0 ] || control_install_failed_hint
   rm -rf -- "$TEMP_DIR"
   [ "${#PAUSED_APT_TIMERS[@]}" -eq 0 ] || systemctl start "${PAUSED_APT_TIMERS[@]}" >/dev/null 2>&1 || true
 }
+ORIGIN_AUTH_PENDING=false
 trap cleanup EXIT
 
 # A freshly booted host runs unattended-upgrades, which holds the dpkg lock for
@@ -3067,7 +3083,7 @@ generate_runtime_secrets() {
 
 verify_native_install_package() {
   # This verifier belongs to the installer, not to the untrusted download.
-  python3 -I -B - "$1" "$2" "$3" "${4:-}" "$CDNCA_ED25519_TOOL_SHA256" <<'PY_NATIVE_CONTROL'
+  python3 -I -B - "$1" "$2" "$3" "${4:-}" "$CDNCA_ED25519_TOOL_SHA256" "${5-${CDNCA_CE_PACKAGE_SIGNER_SHA256:-}}" <<'PY_NATIVE_CONTROL'
 import base64, contextlib, datetime, hashlib, json, os, re, stat, struct, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 
@@ -3182,6 +3198,9 @@ try:
         trust = json.loads(source.read(), object_pairs_hook=native_install_pairs)
     assert type(trust) is dict and set(trust) == {'version', 'keys'} and type(trust['version']) is int and trust['version'] == 1
     assert type(trust['keys']) is list and 0 < len(trust['keys']) <= 32
+    signer_pin = sys.argv[6]
+    if required_schema or signer_pin:
+        assert len(trust['keys']) == 1 and re.fullmatch(r'[0-9a-f]{64}', signer_pin)
     keys = {}
     for key in trust['keys']:
         assert type(key) is dict and set(key) == {'key_id', 'public_key_pem'}
@@ -3191,6 +3210,8 @@ try:
         assert match
         public = base64.b64decode(match[1].replace('\n', ''), validate=True)
         assert len(public) == 44 and public[:12] == bytes.fromhex('302a300506032b6570032100')
+        if signer_pin:
+            assert hashlib.sha256(key['key_id'].encode('ascii') + b'\n' + public).hexdigest() == signer_pin
         keys[key['key_id']] = key['public_key_pem']
     with native_install_open(archive, 1 << 30) as raw:
         assert os.fstat(raw.fileno()).st_size % 512 == 0
@@ -3288,6 +3309,7 @@ download_native_support() {
     trust=$CONTROL_NATIVE_TRUST_FILE
     required_schema=''
   else
+    [ -n "$CDNCA_CE_PACKAGE_SIGNER_SHA256" ] || fail 'use the release installer or supply a local signed package and trust file'
     download_json_verified "$CONTROL_NATIVE_TRUST_URL" "$CONTROL_NATIVE_TRUST_FALLBACK_URL" "$trust" \
       '.version == 1 and (.keys | type == "array" and length > 0)' || fail 'unable to fetch native release trust'
     download_verified "$CONTROL_NATIVE_URL" "$CONTROL_NATIVE_FALLBACK_URL" \
@@ -5066,7 +5088,7 @@ EOF
 
 # install-control.sh origin-auth：改写已装主控的 nginx.conf 与 origin-auth.conf，nginx -t 后重载；失败恢复。
 origin_auth_main() {
-  local backup nginx_bin bt=false unit="/etc/systemd/system/${WEB_SERVICE_NAME}.service" had_conf=false
+  local pending nginx_bin bt=false unit="/etc/systemd/system/${WEB_SERVICE_NAME}.service"
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --secret-file) need_value "$@"; ORIGIN_AUTH_SECRET_FILE=$2; shift 2 ;;
@@ -5077,29 +5099,32 @@ origin_auth_main() {
   done
   [ "$EUID" -eq 0 ] || fail 'run this installer as root'
   [ -f "$NGINX_CONF" ] || fail "$(msg "没有 ${NGINX_CONF}：本机未安装主控" "$NGINX_CONF missing: no control plane is installed here")"
+  acquire_control_install_lock
+  for pending in "$NGINX_CONF.next" "$ORIGIN_AUTH_CONF.next"; do
+    [ ! -e "$pending" ] && [ ! -L "$pending" ] || fail "$(msg "请先核对上次未完成的配置：$pending" "Check the unfinished configuration first: $pending")"
+  done
   ! grep -qxF '        set_real_ip_from 127.0.0.1;' "$NGINX_CONF" || bt=true
   origin_auth_check_header "$bt"
   nginx_bin=$(awk '/^ExecStart=/{sub(/^ExecStart=/, ""); print $1; exit}' "$unit" 2>/dev/null)
   [ -n "$nginx_bin" ] && [ -x "$nginx_bin" ] || nginx_bin=$(command -v nginx) || fail "$(msg '找不到 nginx' 'nginx not found')"
   # 写任何文件之前先确认这是安装器生成的管理端配置，免得写了 origin-auth.conf 才发现不适用。
   grep -qxF -- '    include /etc/cdnca-upgrade/plan-source-nginx.conf;' "$NGINX_CONF" || fail "$NGINX_CONF $(msg "不是安装器生成的管理端 nginx 配置，未做任何修改" "is not a console nginx configuration written by the installer; nothing was changed")"
-  backup=$(mktemp -d "${TEMP_DIR:-/tmp}/origin-auth.XXXXXX")
-  cp -p "$NGINX_CONF" "$backup/nginx.conf"
-  [ ! -e "$ORIGIN_AUTH_CONF" ] || { cp -p "$ORIGIN_AUTH_CONF" "$backup/origin-auth.conf"; had_conf=true; }
-  ORIGIN_AUTH_PENDING=true ORIGIN_AUTH_RELOADED=false
+  # EXIT 执行时函数栈可能已经释放，恢复所需信息保留到 cleanup 结束。
+  ORIGIN_AUTH_BACKUP=$(mktemp -d "$TEMP_DIR/origin-auth.XXXXXX")
+  cp -p "$NGINX_CONF" "$ORIGIN_AUTH_BACKUP/nginx.conf"
+  [ ! -e "$ORIGIN_AUTH_CONF" ] || cp -p "$ORIGIN_AUTH_CONF" "$ORIGIN_AUTH_BACKUP/origin-auth.conf"
   origin_auth_restore() {
-    $ORIGIN_AUTH_PENDING || return 0
-    ORIGIN_AUTH_PENDING=false
-    cp -p "$backup/nginx.conf" "$NGINX_CONF"
-    if $had_conf; then cp -p "$backup/origin-auth.conf" "$ORIGIN_AUTH_CONF"; else rm -f "$ORIGIN_AUTH_CONF"; fi
+    cp -p "$ORIGIN_AUTH_BACKUP/nginx.conf" "$NGINX_CONF"
+    if [ -f "$ORIGIN_AUTH_BACKUP/origin-auth.conf" ]; then cp -p "$ORIGIN_AUTH_BACKUP/origin-auth.conf" "$ORIGIN_AUTH_CONF"; else rm -f "$ORIGIN_AUTH_CONF"; fi
+    rm -f -- "$NGINX_CONF.next" "$ORIGIN_AUTH_CONF.next"
     ! $ORIGIN_AUTH_RELOADED || systemctl reload "$WEB_SERVICE_NAME" || true
+    ORIGIN_AUTH_PENDING=false
   }
-  # 备份之后任何失败（写配置、改写 nginx.conf、检查、重载、被中断）都恢复两份原文件；退出码照旧交给 cleanup。
-  trap 'origin_auth_status=$?; [ "$origin_auth_status" -eq 0 ] || origin_auth_restore; (exit "$origin_auth_status"); ! declare -F cleanup >/dev/null || cleanup' EXIT
+  ORIGIN_AUTH_PENDING=true ORIGIN_AUTH_RELOADED=false
   origin_auth_write_conf
   origin_auth_apply_nginx "$NGINX_CONF"
-  if ! "$nginx_bin" -t -c "$NGINX_CONF" -p "$NGINX_RUNTIME_DIR" >"$backup/nginx-t.log" 2>&1; then
-    sed 's/^/    | /' "$backup/nginx-t.log" >&2
+  if ! "$nginx_bin" -t -c "$NGINX_CONF" -p "$NGINX_RUNTIME_DIR" >"$ORIGIN_AUTH_BACKUP/nginx-t.log" 2>&1; then
+    sed 's/^/    | /' "$ORIGIN_AUTH_BACKUP/nginx-t.log" >&2
     origin_auth_restore
     fail "$(msg 'nginx 配置检查失败，已恢复原配置' 'nginx configuration check failed; the previous configuration was restored')"
   fi
@@ -5386,6 +5411,21 @@ http {
                 default_type text/plain;
                 return 200 "error\\n";
             }
+        }
+        # The root is the website entry when a theme bundle or the built-in
+        # website exists; only without either does it redirect to the
+        # console (query string kept): the SPA is mounted under /dashboard
+        # (React Router basename), so index.html at / is blank. Exact match
+        # only, so /v1/, /health/* and /downloads/ are unaffected.
+        # converge-management-web-nginx.py adds the same block to hosts
+        # installed before it (upgrades never rewrite nginx.conf).
+        location = / {
+            if (-f ${DATA_DIR}/site-themes/current.html) { rewrite ^ /site/t/current.html last; }
+            try_files /site/index.html @console_entry;
+        }
+        location @console_entry {
+            absolute_redirect off;
+            return 302 /dashboard/\$is_args\$args;
         }
         # The website answers every path outside the console.
         location / {
@@ -6236,8 +6276,43 @@ check_gateway_entry() { # <node-install-defaults 内容> <管理端 nginx 端口
   printf '%s %s' "$transport" "$address"
 }
 
+# The first status precedes the plan-source read. Only a newly started runner
+# may need the next 5s heartbeat, or still have its predecessor's status.
+check_upgrade_runner() {
+  local attempt pid state age release version commit tree runner installation
+  for ((attempt=0; ; attempt++)); do
+    pid=$(timeout 2s systemctl show -p MainPID --value cdnca-native-control-upgrade-runner) || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && ((pid > 1)) || return 1
+    [ ! -L "$UPGRADE_STATUS_FILE" ] || return 1
+    if [ -e "$UPGRADE_STATUS_FILE" ]; then
+      [ -f "$UPGRADE_STATUS_FILE" ] || return 1
+      state=$(jq -er --argjson pid "$pid" '
+        if .schema != "cdnca.native-management.runner-status/v1" or (.runner_pid | type) != "number" or .runner_pid <= 1 then empty
+        elif .runner_pid != $pid then "pending"
+        elif .busy != false or .phase != "idle" then empty
+        elif .ready == true and .reason == "ready" then "ready"
+        elif .ready == false and .reason == "control_upgrade_runner_unconfirmed" then "pending"
+        else empty end' "$UPGRADE_STATUS_FILE") || return 1
+      [ "$state" != ready ] || break
+      [ "$state" = pending ] || return 1
+    fi
+    ((attempt < 5)) || return 1
+    age=$(ps -p "$pid" -o etimes=) || return 1
+    [[ "$age" =~ ^[[:space:]]*[0-9]+$ ]] && ((age < 15)) || return 1
+    sleep 2 || return 1
+  done
+  release=$(readlink "$NATIVE_ROOT/current") || return 1
+  [[ "${release%/*}" = "$NATIVE_ROOT/releases" && "${release##*/}" =~ ^[0-9a-f]{64}$ ]] || return 1
+  read -r version commit tree < <(jq -er '[.version, .source.commit, .source.tree] | @tsv' "$release/release.manifest.json") || return 1
+  installation=$(check_env_value "$CONFIG_DIR/control.env" CONTROL_INSTALLATION_ID) || return 1
+  runner=$(sha256sum /usr/local/libexec/cdnca/native-control-upgrade-runner) || return 1
+  timeout 2s "$release/bin/control-api" verify-native-upgrade --installation-id "$installation" --version "$version" \
+    --source-commit "$commit" --source-tree "$tree" --artifact-sha256 "${release##*/}" --runner-sha256 "${runner%% *}" &&
+    [ "$(readlink "$NATIVE_ROOT/current")" = "$release" ]
+}
+
 check_main() {
-  local unit origin port body trust_digest defaults_digest key value missing env_files
+  local unit origin port body trust_digest defaults_digest key value missing env_files="${CONFIG_DIR}/control.env"
   CHECK_FAILED=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -6247,20 +6322,20 @@ check_main() {
   done
   ok() { printf 'OK   %s\n' "$*"; }
   bad() { printf 'FAIL %s\n' "$*"; CHECK_FAILED=$((CHECK_FAILED + 1)); }
-  [ -f "${CONFIG_DIR}/control.env" ] || fail "$(msg "没有 ${CONFIG_DIR}/control.env：本机未安装主控" "${CONFIG_DIR}/control.env missing: no control plane is installed here")"
+  [ -f "$env_files" ] || fail "$(msg "没有 ${env_files}：本机未安装主控" "$env_files missing: no control plane is installed here")"
   for unit in "$SERVICE_NAME" "$GATEWAY_SERVICE_NAME" "$NATS_SERVICE_NAME" "$WEB_SERVICE_NAME" cdnca-native-control-upgrade-runner cdnca-control-backup.timer; do
     if systemctl is-active --quiet "$unit"; then ok "$unit active"; else bad "$unit $(msg '不是 active' 'is not active')"; fi
   done
   if check_fetch http://127.0.0.1:8080/health/ready >/dev/null; then ok 'control-api /health/ready'; else bad 'control-api /health/ready'; fi
   if check_fetch http://127.0.0.1:8082/health/ready >/dev/null; then ok 'agent-gateway /health/ready'; else bad 'agent-gateway /health/ready'; fi
-  if [ "$(jq -r '"\(.ready) \(.reason)"' "$UPGRADE_STATUS_FILE" 2>/dev/null)" = 'true ready' ]; then ok "$(msg '升级 runner 就绪' 'upgrade runner ready')"
+  if check_upgrade_runner >/dev/null 2>&1; then ok "$(msg '升级 runner 就绪' 'upgrade runner ready')"
   else bad "$(msg "升级 runner 未就绪（${UPGRADE_STATUS_FILE}）" "upgrade runner not ready ($UPGRADE_STATUS_FILE)")"; fi
   if grep -Fxq step=done "$CONTROL_INSTALL_STATE_FILE" 2>/dev/null; then ok "$(msg '安装记录已完成' 'install record finished')"
   else bad "$(msg "安装记录未完成（$CONTROL_INSTALL_STATE_FILE 无 step=done）：安装没有走完" "install record unfinished ($CONTROL_INSTALL_STATE_FILE has no step=done): the installation did not complete")"; fi
   # 对外合同经本机 nginx 取（与节点、浏览器同一路径）：管理端源站取 control.env 的 CONTROL_ORIGIN
   # （安装器写入，https://域名[:端口]）；更早的安装只记在 PAYMENT_CHANNELS_NOTIFY_BASE，只读不写。
-  origin=$(check_env_value "${CONFIG_DIR}/control.env" CONTROL_ORIGIN)
-  [ -n "$origin" ] || origin=$(check_env_value "${CONFIG_DIR}/control.env" PAYMENT_CHANNELS_NOTIFY_BASE)
+  origin=$(check_env_value "$env_files" CONTROL_ORIGIN)
+  [ -n "$origin" ] || origin=$(check_env_value "$env_files" PAYMENT_CHANNELS_NOTIFY_BASE)
   [[ "$origin" =~ ^https://[^/?#@[:space:]]+$ ]] ||
     bad "$(msg "control.env 没有可用的 CONTROL_ORIGIN（读到「${origin}」）：下面的对外地址检查会失败" "control.env has no usable CONTROL_ORIGIN (read \"${origin}\"): the public address checks below fail")"
   port=$(sed -n 's/^ *listen \([0-9.:]*\) ssl.*/\1/p' "$NGINX_CONF" 2>/dev/null | head -n 1)
@@ -6271,7 +6346,7 @@ check_main() {
     origin="https://${BASH_REMATCH[1]}:${port}"
   fi
   trust_digest=$(sha256sum "${DOWNLOAD_DIR}/edge-agent/upgrade-trust.json" 2>/dev/null | awk '{print $1}')
-  if [ "$(check_env_value "${CONFIG_DIR}/control.env" EDGE_SIGNER_TRUST_ENABLED)" = true ]; then
+  if [ "$(check_env_value "$env_files" EDGE_SIGNER_TRUST_ENABLED)" = true ]; then
     if body=$(check_fetch ${via[@]+"${via[@]}"} "$origin/downloads/edge-agent/signer-trust.json"); then
       if jq -e '.document.trusted_keys | any(.[]; (.usage // "installation-ban") == "installation-ban")' <<<"$body" >/dev/null 2>&1; then
         ok "$(msg 'signer-trust.json 200，含 installation-ban 公钥' 'signer-trust.json 200 with an installation-ban key')"
@@ -6340,8 +6415,7 @@ migrate_usage() {
 Usage: install-control.sh migrate-from root@old-control [options]
   Run on the fresh new control host: freeze the old control plane -> encrypted backup -> transfer -> install the same
   dependency versions -> restore -> verify.
-  The old control plane stays frozen (control-api/Gateway stopped and disabled); to switch back run on it
-  /data/cdnca-native-root/cdnca/current/bin/control-api native-backup unfreeze
+  Keep the source frozen once restore starts. Before rollback, stop the target and reconcile any writes there.
   --ssh-port PORT                 Old control SSH port, default 22
   --ssh-key FILE                  Private key for the old control host (default ssh-agent / ~/.ssh)
   --dependencies-script FILE      install-ubuntu-dependencies.sh from the same signed release when the old host did not keep it
@@ -6357,8 +6431,7 @@ EOF
   cat <<'EOF'
 用法: install-control.sh migrate-from root@旧主控 [选项]
   在全新的新主控上执行：冻结旧主控 → 加密备份 → 传输 → 安装同版本依赖 → 恢复 → 校验。
-  旧主控保持冻结（control-api/Gateway 已停并禁用），可在旧主控执行
-  /data/cdnca-native-root/cdnca/current/bin/control-api native-backup unfreeze 回切。
+  恢复开始后旧主控保持冻结。回切前必须先停新主控，并核对新机上的写入差异。
   --ssh-port PORT                 旧主控 SSH 端口，默认 22
   --ssh-key FILE                  登录旧主控的私钥（默认使用 ssh-agent / ~/.ssh）
   --dependencies-script FILE      旧主控没有保存依赖安装脚本时，提供同版本签名包里的 install-ubuntu-dependencies.sh
@@ -6374,7 +6447,7 @@ EOF
 migrate_remote() { "${MIGRATE_SSH[@]}" "$MIGRATE_SOURCE" "$@"; }
 
 migrate_parse_args() {
-  [ "$#" -ge 1 ] && [[ "$1" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.:-]+$|^[A-Za-z0-9.:-]+$ ]] || { migrate_usage; fail 'migrate-from requires root@OLD_HOST'; }
+  [ "$#" -ge 1 ] && [[ "$1" != -* && "$1" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.:-]+$|^[A-Za-z0-9.:-]+$ ]] || { migrate_usage; fail 'migrate-from requires root@OLD_HOST'; }
   MIGRATE_SOURCE=$1
   shift
   while [ "$#" -gt 0 ]; do
@@ -6418,7 +6491,10 @@ migrate_main() {
   [ "$EUID" -eq 0 ] || fail 'run this installer as root'
   assert_fresh_installation
   command -v ssh >/dev/null 2>&1 && command -v scp >/dev/null 2>&1 || fail 'ssh and scp are required on the new host'
-  install -d -m 0700 /var/lib/cdnca-control-backup "$MIGRATE_STAGE"
+  local previous
+  for previous in "$MIGRATE_STAGE" /var/lib/cdnca-control-backup/{freeze.json,restore/intent.json,bundles}; do
+    [ ! -e "$previous" ] && [ ! -L "$previous" ] || fail "migration state already exists: $previous"
+  done
   # One authenticated connection, reused: the operator types a password once.
   MIGRATE_SSH=(ssh -p "$MIGRATE_SSH_PORT" -o ControlMaster=auto -o "ControlPath=$TEMP_DIR/ssh-%C" -o ControlPersist=30m
     -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30)
@@ -6430,14 +6506,15 @@ migrate_main() {
   status=$(migrate_remote "$old_binary native-backup status") || fail 'old control plane has no native-backup support (needs 1.0.35 or later)'
   signer=$(jq -er '.signer_fingerprint | select(test("^SHA256:[A-Za-z0-9+/]{43}$"))' <<<"$status") || fail 'old control plane signer is unreadable'
   version=$(migrate_remote "jq -er .version /data/cdnca-native-root/cdnca/current/release.manifest.json") || fail 'old release manifest is unreadable'
-  LICENSING_SERVER=$(migrate_remote "awk -F= '\$1==\"LICENSE_SERVICE_URL\"{print \$2}' /etc/cdnca-control/control.env") || true
-  LICENSING_SERVER_FALLBACK=$LICENSING_SERVER
+  jq -e 'has("freeze") and .freeze == null' <<<"$status" >/dev/null || fail 'old control plane is already frozen or its state is unknown'
   log "old control plane: version ${version}, backup signer ${signer}"
   run_preflight
   quiesce_package_automation
   if ! require_commands; then install_dependencies; fi
   acquire_control_install_lock
   assert_fresh_installation
+  install -d -m 0700 /var/lib/cdnca-control-backup
+  mkdir -m 0700 "$MIGRATE_STAGE" || fail 'migration staging area already exists'
   # The exact control-api of the old host performs the restore; check it
   # against the old host's own signed release manifest.
   scp -q -P "$MIGRATE_SSH_PORT" -o "ControlPath=$TEMP_DIR/ssh-%C" ${MIGRATE_SSH_KEY:+-i "$MIGRATE_SSH_KEY"} \
@@ -6457,9 +6534,14 @@ migrate_main() {
   # 宝塔环境：依赖按 run_preflight 规划的替代端口安装（端口档案）。
   write_dependency_ports
   bash "$MIGRATE_STAGE/install-ubuntu-dependencies.sh" install
-  local recipient backup_id
-  rm -f "$MIGRATE_STAGE/identity"
+  local recipient backup_id needs_brotli
+  needs_brotli=$(migrate_remote "awk '/^[[:space:]]*load_module .*ngx_http_brotli_static_module/ {needed=1} END {print needed+0}' /etc/cdnca-control/nginx.conf") || fail 'cannot check the old nginx modules'
+  if [ "$needs_brotli" = 1 ]; then
+    ensure_brotli_static
+    [ -f "$NGINX_BROTLI_STATIC_MODULE" ] || fail 'install the nginx brotli_static module before migrating'
+  fi
   recipient=$("$MIGRATE_STAGE/control-api" native-backup new-identity --file "$MIGRATE_STAGE/identity") || fail 'cannot create the receive identity'
+  [[ "$recipient" =~ ^age1[0-9a-z]{58}$ ]] || fail 'invalid receive identity'
   local gateway_host gateway_args=()
   gateway_host=$(migrate_gateway_host) ||
     fail "$(msg '旧网关按 IP 发布，无法确定本机公网 IP：请加 --gateway-host <本机IP>' 'the old Gateway is published by IP and the public IP of this host is unknown: pass --gateway-host <this host IP>')"
@@ -6472,33 +6554,37 @@ migrate_main() {
     gateway_args=(--gateway-host "$gateway_host")
   fi
   log 'freezing the old control plane and taking the migration backup (the old console stops now)'
-  backup_id=$(migrate_remote "$old_binary native-backup create --reason migration --hold --recipient $recipient" | jq -er .backup_id) ||
-    fail 'migration backup on the old control plane failed; it was restarted'
+  backup_id=$(migrate_remote "$old_binary native-backup create --reason migration --hold --recipient $recipient" |
+    jq -er --arg signer "$signer" 'select(.held == true and .signer_fingerprint == $signer) | .backup_id | select(test("^[0-9]{8}T[0-9]{6}Z-[a-z0-9]{8}$"))') ||
+    fail 'migration backup not confirmed; check the freeze record on the old control plane'
+  [[ "$backup_id" =~ ^[0-9]{8}T[0-9]{6}Z-[a-z0-9]{8}$ ]] || fail 'invalid backup ID; check the source hold'
   migrate_rollback() {
-    warn "migration failed; restarting the old control plane ${MIGRATE_SOURCE}"
-    migrate_remote "$old_binary native-backup unfreeze" || warn "run on the old host: $old_binary native-backup unfreeze"
+    if migrate_remote "$old_binary native-backup status" | jq -e --arg id "$backup_id" '.freeze.mode == "hold" and .freeze.id == $id' >/dev/null; then
+      migrate_remote "$old_binary native-backup unfreeze" || warn 'could not confirm source restart; check its freeze record'
+    else
+      warn 'source hold not confirmed; inspect the source before restarting it'
+    fi
   }
-  install -d -m 0700 "/var/lib/cdnca-control-backup/bundles/$backup_id"
+  install -d -m 0700 /var/lib/cdnca-control-backup/bundles && mkdir -m 0700 "/var/lib/cdnca-control-backup/bundles/$backup_id" ||
+    { migrate_rollback; fail 'cannot create a new backup directory'; }
   migrate_remote "tar -C /var/lib/cdnca-control-backup/bundles/$backup_id -cf - ." |
     tar -C "/var/lib/cdnca-control-backup/bundles/$backup_id" -xf - || { migrate_rollback; fail 'bundle transfer failed'; }
   log "restoring ${backup_id}"
   if ! "$MIGRATE_STAGE/control-api" native-backup restore --bundle "/var/lib/cdnca-control-backup/bundles/$backup_id" \
     --signer "$signer" --identity "$MIGRATE_STAGE/identity" ${gateway_args[@]+"${gateway_args[@]}"}; then
-    migrate_rollback
-    fail 'restore failed and was compensated on this host'
+    fail "$(msg '恢复结果未确认。旧主控保持冻结，请先核实新机的服务和写入状态。' 'restore failed or its result is unknown; keep the source frozen and inspect the target for active writers')"
   fi
-  rm -f "$MIGRATE_STAGE/identity" "$MIGRATE_STAGE/control-api"
+  rm -f "$MIGRATE_STAGE/identity" || fail 'cannot remove the receive identity; the source stays frozen'
   if ! /data/cdnca-native-root/cdnca/current/bin/control-api native-backup verify-migration \
     --bundle "/var/lib/cdnca-control-backup/bundles/$backup_id" --wait-nodes "$MIGRATE_WAIT_NODES"; then
     fail 'restored, but verification failed; the old control plane stays frozen - inspect journalctl -u cdnca-control-api'
   fi
-  log "$(msg '迁移完成。下一步：把管理端与 Gateway 域名的 DNS 改到本机，节点会自动重连。' 'migration finished. Next: point the console and Gateway DNS names at this host (nodes reconnect automatically).')"
-  log "$(msg '切换 DNS 后最长 10 分钟，本机 control-api 自动按新地址重新发布节点安装信任文档（控制台节点安装命令随之更新）；也可立即执行' 'within 10 minutes of the DNS switch control-api republishes the node install trust document for the new address (the console node install command follows); or run now:') /data/cdnca-native-root/cdnca/current/bin/control-api native-backup verify-migration --bundle /var/lib/cdnca-control-backup/bundles/$backup_id"
+  log "$(msg '恢复和本机检查通过。切换管理端和 Gateway 域名后，在新机核对节点：' 'Restore and local checks passed. After switching console and Gateway DNS, verify nodes here:') /data/cdnca-native-root/cdnca/current/bin/control-api native-backup verify-migration --bundle /var/lib/cdnca-control-backup/bundles/$backup_id --wait-nodes 10m"
   if [ "$INSTALL_ENV" = bt ]; then
     # 恢复时 control-api 已按端口档案写好 bt-proxy.conf（与全新安装同文）。
     log "$(msg "宝塔环境：管理端网页只监听 127.0.0.1:${WEB_PORT}；请在宝塔为管理端域名建站点并配置反向代理，配置见 ${CONFIG_DIR}/bt-proxy.conf" "BaoTa environment: the console web listens only on 127.0.0.1:${WEB_PORT}; create a BaoTa site for the console domain and configure the reverse proxy, see ${CONFIG_DIR}/bt-proxy.conf")"
   fi
-  log "$(msg "确认无误前旧主控保持冻结；回切：在旧主控管理端“回退到本机”（或执行 $old_binary native-backup unfreeze），再在本机执行 $MIGRATE_STAGE/control-api native-backup clean-target --bundle /var/lib/cdnca-control-backup/bundles/$backup_id --signer <旧主控签名指纹>" "the old control plane stays frozen until you confirm; to switch back use \"Fall back to this host\" in the old console (or run $old_binary native-backup unfreeze), then run here $MIGRATE_STAGE/control-api native-backup clean-target --bundle /var/lib/cdnca-control-backup/bundles/$backup_id --signer <old control signing fingerprint>")"
+  log "$(msg '旧主控保持冻结。回切前先停新机并禁止自动重启，保留并核对新增数据，再恢复旧主控。' 'Keep the source frozen. Before rollback, stop the target, prevent automatic restarts and reconcile new data before resuming the source.')"
 }
 
 upgrade_usage() {
@@ -6583,7 +6669,8 @@ upgrade_main() {
   chmod 0700 "$run"
   log "$(msg '校验整包签名（本机已信任的发布公钥）' 'verifying the package signature with the release keys this host trusts')"
   install -m 0600 "$package" "$run/cdnca-control-native.tar"
-  verify_native_install_package "$run/cdnca-control-native.tar" "$LOCAL_UPGRADE_TRUST" "$run/native-support" '' \
+  # Upgrades use the previously installed release trust, independent of this installer's version.
+  verify_native_install_package "$run/cdnca-control-native.tar" "$LOCAL_UPGRADE_TRUST" "$run/native-support" '' '' \
     >"$run/native-install-facts.json" ||
     fail "$(msg '整包签名校验未通过（不是本机信任的发布公钥签发的整包，或文件已损坏）；本机未做任何改动' 'the package failed verification (not signed by a release key this host trusts, or damaged); nothing was changed')"
   version=$(jq -er .version "$run/native-install-facts.json")

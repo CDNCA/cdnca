@@ -113,6 +113,7 @@ Manual bans and the nodes' automatic WAF / CC bans per site; a release lifts a b
 
 These capabilities are not in the Community Edition; the commercial edition provides them. See the website:
 
+- AI gateway integration
 - [Multi-CDN aggregated edge](https://www.cdnca.com/en/docs/capabilities/multi-cdn/), [cross-CDN scheduling](https://www.cdnca.com/en/docs/capabilities/cdn-scheduling/), [automatic fallback chain](https://www.cdnca.com/en/docs/capabilities/fallback-chain/)
 - [Automatic defense](https://www.cdnca.com/en/docs/capabilities/auto-defense/) (the Community Edition has CC auto-switching and WAF auto-ban only), [attack auto-escalation](https://www.cdnca.com/en/docs/capabilities/escalate/)
 - [SDK Shield](https://www.cdnca.com/en/docs/capabilities/sdk-shield/) (games and apps embed an SDK; first-packet token check, origin hiding)

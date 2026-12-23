@@ -205,21 +205,26 @@ func (s *Store) UpdateDeliveryPolicy(ctx context.Context, actor Actor, request U
 		if len(request.Events) != len(current.Events) {
 			return ErrInvalidInput
 		}
-		capabilities := make(map[string]bool, len(current.Events))
+		byType := make(map[string]DeliveryPolicyEvent, len(current.Events))
 		for _, event := range current.Events {
-			capabilities[event.EventType] = event.Supported
+			byType[event.EventType] = event
 		}
+		var changes []DeliveryPolicyEvent
 		for _, event := range request.Events {
-			if supported, exists := capabilities[event.EventType]; !exists || event.Supported != supported {
+			previous, exists := byType[event.EventType]
+			if !exists || event.Supported != previous.Supported {
 				return ErrInvalidInput
 			}
+			if event != previous {
+				changes = append(changes, event)
+			}
 		}
-		changed := mode != request.WindowMode || start != requestWindowMinute(request.WindowStart) || end != requestWindowMinute(request.WindowEnd) || timezone != request.Timezone || !samePolicyEvents(current.Events, request.Events)
+		changed := len(changes) > 0 || mode != request.WindowMode || start != requestWindowMinute(request.WindowStart) || end != requestWindowMinute(request.WindowEnd) || timezone != request.Timezone
 		if changed {
 			if _, err := tx.Exec(ctx, `UPDATE notification_delivery_policy SET window_mode=$1,window_start_minute=$2,window_end_minute=$3,timezone=$4,revision=revision+1,updated_at=$5 WHERE singleton`, request.WindowMode, requestWindowMinute(request.WindowStart), requestWindowMinute(request.WindowEnd), request.Timezone, storeTime(s.now())); err != nil {
 				return err
 			}
-			for _, event := range request.Events {
+			for _, event := range changes {
 				if _, err := tx.Exec(ctx, `UPDATE notification_event_policies SET enabled=$2,sms_enabled=$3,email_enabled=$4,repeat_count=$5,interval_hours=$6,updated_at=$7 WHERE event_type=$1`, event.EventType, event.Enabled, event.SMSEnabled, event.EmailEnabled, event.RepeatCount, event.IntervalHours, storeTime(s.now())); err != nil {
 					return err
 				}
@@ -267,21 +272,24 @@ func readDeliveryPolicyEvents(ctx context.Context, tx pgx.Tx, result *DeliveryPo
 		if err := rows.Scan(&item.EventType, &item.Enabled, &item.SMSEnabled, &item.EmailEnabled, &item.RepeatCount, &item.IntervalHours, &item.Supported); err != nil {
 			return err
 		}
-		result.Events = append(result.Events, item)
+		if !commercialNotification(item.EventType) {
+			result.Events = append(result.Events, item)
+		}
 	}
 	return rows.Err()
 }
 
-func samePolicyEvents(left, right []DeliveryPolicyEvent) bool {
-	if len(left) != len(right) {
-		return false
+// Shared migrations retain commercial policies and localized templates for
+// historical deliveries. Only expose settings backed by community producers.
+func commercialNotification(name string) bool {
+	if strings.HasPrefix(name, "package.monitor.") {
+		const ccSwitch = "package.monitor.cc_rule_auto_switch"
+		return name != ccSwitch && !strings.HasPrefix(name, ccSwitch+".")
 	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
+	return strings.HasPrefix(name, "aggregated_edge.") || strings.HasPrefix(name, "security.escalate.") ||
+		strings.HasPrefix(name, "package.auto_renew.") || strings.HasPrefix(name, "package.traffic.") ||
+		strings.HasPrefix(name, "payment.") || strings.HasPrefix(name, "reseller.prepaid.") ||
+		name == "identity.migrated_account" || strings.HasPrefix(name, "identity.migrated_account.")
 }
 
 // maxDeliveryPolicyEvents 是策略接口单次读写的事件条数上限。策略按事件目录整表
@@ -334,6 +342,8 @@ func validateDeliveryPolicyRequest(request UpdateDeliveryPolicyRequest) error {
 		switch {
 		case !validPolicyEventType(event.EventType):
 			return invalid(field("event_type"), fielderr.InvalidFormat)
+		case commercialNotification(event.EventType):
+			return invalid(field("event_type"), fielderr.Invalid)
 		case seen[event.EventType]:
 			return invalid(field("event_type"), fielderr.Duplicate)
 		case event.RepeatCount < 1 || event.RepeatCount > 10:
@@ -496,7 +506,9 @@ func (s *Store) ListTemplates(ctx context.Context, actor Actor) ([]Template, err
 			if err := rows.Scan(&item.TemplateID, &item.Version, &item.Channel, &item.Subject, &item.Body, &item.Variables, &item.CreatedAt); err != nil {
 				return err
 			}
-			result = append(result, item)
+			if !commercialNotification(item.TemplateID) {
+				result = append(result, item)
+			}
 		}
 		return rows.Err()
 	})
@@ -555,7 +567,7 @@ func (s *Store) PutTemplate(ctx context.Context, actor Actor, templateID string,
 			permissionDenied = true
 			return nil
 		}
-		if !validRequestID(requestID) || version < 1 || (channel != ChannelEmail && channel != ChannelSMS) {
+		if !validRequestID(requestID) || commercialNotification(templateID) || version < 1 || (channel != ChannelEmail && channel != ChannelSMS) {
 			return ErrInvalidInput
 		}
 		definition := notification.TemplateDefinition{

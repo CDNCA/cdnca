@@ -1124,9 +1124,11 @@ func loadSiteRuntimeV2TLSBindings(
 			envelope.private_key_reference,envelope.aad_sha256,envelope.private_key_ciphertext,
 			envelope.private_key_key_id,envelope.private_key_nonce,envelope.private_key_metadata
 		FROM unnest($2::uuid[]) AS target(site_id)
+		LEFT JOIN site_pending_tls_719 pending ON pending.scope_id=$1 AND pending.site_id=target.site_id
 		CROSS JOIN LATERAL (
 			SELECT action,asset_id,version_id,is_default FROM certificate_site_binding_facts
 			WHERE tenant_scope_id=$1 AND site_id=target.site_id
+			  AND (pending.site_id IS NULL OR sequence=pending.base_binding_revision)
 			ORDER BY sequence DESC LIMIT 1
 		) binding
 		CROSS JOIN LATERAL (

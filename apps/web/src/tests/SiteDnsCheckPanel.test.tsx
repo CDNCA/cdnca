@@ -111,11 +111,19 @@ describe('SiteDnsCheckPanel detailed check', () => {
     await screen.findAllByText('b.example.com')
     await user.type(screen.getByRole('textbox', { name: '域名' }), 'example')
     await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ domain: 'example', page: 1 })))
-    await user.type(screen.getByRole('combobox', { name: '网站ID' }), 'a.exam')
+    const input = screen.getByRole('combobox', { name: '网站ID' })
+    await user.type(input, 'a.exam')
     await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ domain: 'example', site: 'a.exam', site_ids: undefined })))
-    await user.clear(screen.getByRole('combobox', { name: '网站ID' }))
-    await user.type(screen.getByRole('combobox', { name: '网站ID' }), site.id)
-    await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ site_ids: site.id, site: undefined })))
+    expect(list).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ domain: 'a.exam' }))
+    const other = '11111111-1111-4111-8111-111111111111'
+    for (const value of [site.id, `${site.id.toUpperCase()}，${other}`]) {
+      list.mockClear()
+      fireEvent.change(input, { target: { value } })
+      await waitFor(() => expect(list).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        domain: 'example', site_ids: value === site.id ? site.id : `${site.id},${other}`, site: undefined,
+      })))
+      expect(list).toHaveBeenCalledTimes(1)
+    }
   })
 
   it('shows public success despite an old failed write task and keeps the three stages separate', async () => {

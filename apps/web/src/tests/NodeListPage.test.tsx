@@ -247,6 +247,10 @@ describe('node automatic IP status', function nodeNetworkStatusRegression() {
     await screen.findByRole('button', { name: node.name })
     await user.click(screen.getByRole('button', { name: '安装节点' }))
     const dialog = await screen.findByRole('dialog', { name: '安装节点' })
+    const ports = within(dialog).getByRole('region', { name: '安装前检查端口' })
+    expect(ports).toHaveTextContent('TCP 80、443')
+    expect(ports).toHaveTextContent('18080（健康检查）、18443（证书服务）无需对公网开放')
+    expect(ports.closest('[role="tabpanel"]')).toBeNull()
     expect(dialog).toHaveTextContent('默认出口')
     expect(dialog).toHaveTextContent('不会覆盖已有 IP')
     expect(dialog).toHaveTextContent('不代表入站服务可达')
@@ -1909,7 +1913,7 @@ describe('node modal validation failures (ui-click F2)', () => {
       const dialog = await openAdvancedRegistration(user)
       await user.click(within(dialog).getByRole('button', { name: '保存' }))
       await waitFor(() => expect(dialog.querySelector('.ant-form-item-explain-error')).not.toBeNull())
-      await new Promise((resolve) => setTimeout(resolve, 0))
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
       expect(rejections).toEqual([])
       expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
     } finally {
@@ -2264,6 +2268,7 @@ describe('NodeListPage IP location', () => {
   })
 
   it('restores an edited field to the automatic value and saves it as automatic', async () => {
+    const errors = vi.spyOn(console, 'error')
     const writes = mount({
       effective: { ...automatic, isp: 'BGP' }, manual_fields: ['isp'],
       resolution: { node_id: node.id, outcome: 'resolved', address: '192.0.2.10', automatic, library_revision: 7,
@@ -2277,6 +2282,7 @@ describe('NodeListPage IP location', () => {
     expect(within(dialog).queryByText('人工修正')).not.toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: '确定' }))
     await waitFor(() => expect(writes).toHaveLength(1))
+    expect(errors).not.toHaveBeenCalledWith(expect.stringContaining('There may be circular references'))
     expect(writes.at(-1)).toMatchObject({ management_settings: { ip_location: { isp: '中国电信' }, ip_location_manual: [] } })
   })
 
@@ -2324,12 +2330,15 @@ describe('重装此节点 (reinstall keeps the node)', () => {
 
     await openRowAction(user, row, '重装此节点')
     const dialog = await screen.findByRole('dialog', { name: '重装节点 Edge Shanghai' })
-    expect(dialog).toHaveTextContent('原机器上 Agent 的证书会被吊销')
+    expect(dialog).toHaveTextContent('新机注册成功即吊销原机证书')
     expect(dialog).toHaveTextContent('沿用本节点的 ID')
+    expect(dialog).toHaveTextContent(/排流.*备份.*空白.*IP.*核对/)
+    expect(dialog).not.toHaveTextContent('主控无需调整')
     expect(tokenCalls).toHaveLength(0)
     await user.click(within(dialog).getByRole('button', { name: '生成重装命令' }))
 
     const result = await screen.findByRole('dialog', { name: '重装命令（仅显示一次）' })
+    expect(result).toHaveTextContent('空白')
     expect(tokenCalls).toEqual([{ url: expect.stringContaining(`/v1/nodes/${node.id}/enrollment-tokens`),
       body: { purpose: 're_enrollment', ttl_seconds: 3600 } }])
     const command = (within(result).getByRole('textbox', { name: '节点重装命令' }) as HTMLTextAreaElement).value
@@ -2352,10 +2361,10 @@ describe('重装此节点 (reinstall keeps the node)', () => {
     const row = (await screen.findByText('Edge Shanghai')).closest('tr')!
     await openRowAction(user, row, '令牌')
     const dialog = await screen.findByRole('dialog')
-    expect(dialog).toHaveTextContent('重装后原机器立即下线')
+    expect(dialog).toHaveTextContent('新机注册成功即吊销原机证书')
     await user.click(within(dialog).getByRole('combobox'))
     await user.click(await screen.findByRole('option', { name: '首次注册' }))
-    await waitFor(() => expect(dialog).not.toHaveTextContent('重装后原机器立即下线'))
+    await waitFor(() => expect(dialog).not.toHaveTextContent('新机注册成功即吊销原机证书'))
   })
 
   it('is not offered for a disabled node', async () => {

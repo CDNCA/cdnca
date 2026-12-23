@@ -123,6 +123,7 @@ What each capability does, how to turn it on and what you can set: [docs/capabil
 | Plugin marketplace | After registering a free installation identity; official items are not free | ✅ |
 | Official rule packs (OWASP CRS levels, advanced CC, in-house detection rules) | Bought on the plugin marketplace | Bought on the plugin marketplace (paid) |
 | Automatic defense | CC auto-switching and WAF auto-ban only | Learning, observing and alerts free; automatic mitigation paid |
+| AI gateway integration | Not included | Included |
 | Multi-CDN aggregated edge, cross-CDN scheduling, automatic fallback chain | ❌ | ✅ |
 | Attack auto-escalation, SDK Shield, Cloudflare preferred IPs | ❌ | ✅ |
 | Multi-tenant plans and billing, online payments, migration import | ❌ | ✅ |
@@ -170,7 +171,9 @@ The Community Edition does not connect to the license service: a community licen
 
 ## Installation (control plane to first site)
 
-You need two x86_64 Linux servers (Ubuntu 24.04 official; Ubuntu 22.04, Debian 12/13 and Rocky/AlmaLinux/RHEL 9/10 compatible): one for the control plane and one for a node. Run everything as root. Click a screenshot to see it full size. Terminal screenshots follow the installer's real output with sample timings and addresses. The installers speak English or Chinese: they follow `--lang en|zh`, then the system locale.
+You need two x86_64 Linux servers: one for the control plane and one for a node. Ubuntu 24.04 is officially supported. Ubuntu 22.04, Debian 12/13 and Rocky/AlmaLinux/RHEL 9/10 are compatible. Ubuntu 26.04 requires systemd 259 or later and is compatible only with the native node installer, not the control plane or standalone DEB packages. See the [OS support matrix](docs/install/os-support-matrix.md).
+
+Run everything as root. Click a screenshot to see it full size. Terminal screenshots follow the installer's real output with sample timings and addresses. The installers speak English or Chinese: they follow `--lang en|zh`, then the system locale.
 
 ### Step 1: Install the control plane
 
@@ -200,6 +203,8 @@ Go to **Nodes → Node list**, click **Install node**, and copy the command in t
 ### Step 4: Run it on the node server
 
 Paste and run the command as root on the node server. The installer runs 8 steps, finishes once it has a session with the control plane Gateway, and prints a summary with the next steps. The agent starts OpenResty after the control plane sends the first configuration.
+
+If the installer reports conflicts, check the listed ports, services and paths before making changes. Run `bash install-node.sh check` to inspect an existing node. Use `--resume` only for an unfinished installation. To replace a node, drain traffic and keep a backup, then choose **Nodes → More → Reinstall this node** and run the command on a clean host. Successful enrollment revokes the old certificate. For a different control plane, register a clean host with that control plane.
 
 <a href="docs/images/readme/en/install-4-node.png"><img src="docs/images/readme/en/install-4-node.png" width="720" alt="Node installation progress"></a>
 

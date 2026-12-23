@@ -3,6 +3,7 @@ package sshaccess
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -141,6 +142,72 @@ func TestUnconfirmedPolicyRevertsAfterWindowAndConfirmedStays(t *testing.T) {
 	state, err = manager2.Apply(context.Background(), Policy{Revision: 3, SSHPort: 22})
 	if err != nil || state.Applied || !strings.Contains(runner.last(), "delete table inet cdnca_ssh_access") {
 		t.Fatalf("disable = %+v, %v", state, err)
+	}
+}
+
+func TestConfirmationDeadline(t *testing.T) {
+	for _, delta := range []time.Duration{-time.Nanosecond, 0, time.Second} {
+		t.Run(delta.String(), func(t *testing.T) {
+			now := time.Unix(1700000000, 0).UTC()
+			path := filepath.Join(t.TempDir(), "state.json")
+			runner := &fakeRunner{}
+			manager, err := NewManager(runner, path, func() time.Time { return now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := manager.Apply(t.Context(), Policy{Revision: 7, Enabled: true,
+				SSHPort: 22, CIDRs: []string{"203.0.113.7/32"}})
+			if err != nil || state.RevertAt == nil {
+				t.Fatalf("apply: %+v %v", state, err)
+			}
+			// Deliver the timer callback manually, after the confirmation.
+			manager.mu.Lock()
+			manager.stopLocked()
+			manager.mu.Unlock()
+			now = state.RevertAt.Add(delta)
+			got, err := manager.Confirm(7)
+			onTime := delta < 0
+			if got.Confirmed != onTime || (onTime && err != nil) || (!onTime && !errors.Is(err, ErrStaleRevision)) {
+				t.Fatalf("confirm: %+v %v", got, err)
+			}
+			manager.revert(t.Context(), 7)
+			reloaded, err := NewManager(runner, path, func() time.Time { return now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if final := reloaded.State(); final.Confirmed != onTime || final.Reverted == onTime || final.RevertAt != nil {
+				t.Fatalf("persisted outcome: %+v", final)
+			}
+		})
+	}
+}
+
+func TestConfirmationSaveFailureKeepsRollback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	manager, err := NewManager(&fakeRunner{}, path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := manager.Apply(t.Context(), Policy{Revision: 8, Enabled: true,
+		SSHPort: 22, CIDRs: []string{"203.0.113.8/32"}})
+	if err != nil || pending.RevertAt == nil {
+		t.Fatalf("apply: %+v %v", pending, err)
+	}
+	timer := manager.timer
+	defer timer.Stop()
+	if err := os.Mkdir(path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	state, err := manager.Confirm(8)
+	if err == nil || state.Confirmed || state.RevertAt != pending.RevertAt || manager.timer != timer {
+		t.Fatalf("failed confirmation lost pending rollback: %+v %v", state, err)
+	}
+	if err := os.Remove(path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	manager.revert(t.Context(), 8)
+	if final := manager.State(); final.Confirmed || !final.Reverted {
+		t.Fatalf("rollback after failed save: %+v", final)
 	}
 }
 

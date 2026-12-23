@@ -168,10 +168,11 @@ describe('维护操作页分区', () => {
     expect(within(card).getByRole('button', { name: '添加 S3/RustFS' })).toBeInTheDocument()
   })
 
-  it('危险操作一律红色：备份行的恢复与删除、开始迁移', async () => {
+  it('查看恢复指令是只读操作，删除与开始迁移保留危险操作样式', async () => {
     const user = await openMaintenance()
     const row = screen.getByText(bundle.backup_id, { selector: 'td' }).closest('tr')!
-    for (const name of ['恢复', '删除']) expect(within(row).getByRole('button', { name })).toHaveClass('ant-btn-dangerous')
+    expect(within(row).getByRole('button', { name: '恢复指令' })).not.toHaveClass('ant-btn-dangerous')
+    expect(within(row).getByRole('button', { name: '删除' })).toHaveClass('ant-btn-dangerous')
     expect(screen.getByRole('button', { name: '开始迁移' })).toHaveClass('ant-btn-dangerous')
     // 删除仍要输入备份号二次确认。
     await user.click(within(row).getByRole('button', { name: '删除' }))

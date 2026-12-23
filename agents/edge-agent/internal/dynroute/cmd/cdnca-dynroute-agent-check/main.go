@@ -468,7 +468,7 @@ func main() {
 	}
 	config := dynroute.Config{StateRoot: filepath.Join(*state, "node"), SharedRoot: filepath.Join(*state, "shared"), ObjectsRoot: objectsRoot, LuaRoot: *luaRoot,
 		OpenResty: *binary, WorkerGID: workerGID(), CacheMaxBytes: 512 << 20, Workers: *workers, Certificates: store, OCSP: fetcher,
-		HealthTimeout: 20 * time.Second, AutoDefense: *suite != "node-locations", // CE has no auto defense Lua module.
+		HealthTimeout: 20 * time.Second, // CE has no auto defense Lua module.
 		// Telemetry on, as install-node.sh writes it (tele-reliab): node-level
 		// logs and the security aggregate flush directory run/secagg (B9).
 		Telemetry: true}
@@ -951,8 +951,9 @@ func main() {
 	h.input.Systems = nil
 	plain := h.apply("system-removed-apply", objectsSites(h.input.Objects)...)
 	a = get(portPlain, "shop.d13.test", "/index.html")
-	check("system-removed", plain.Reloaded && a.server != "cdnca-d13" && table.specs[len(table.specs)-1] == nil,
-		"reloaded %v server %q last table %v", plain.Reloaded, a.server, table.specs[len(table.specs)-1])
+	cleared := len(table.specs) > 0 && table.specs[len(table.specs)-1] == nil
+	check("system-removed", plain.Reloaded && a.server != "cdnca-d13" && cleared,
+		"reloaded %v server %q tables %d cleared %v", plain.Reloaded, a.server, len(table.specs), cleared)
 	again = withSystem
 
 	// -------------------------------------------------------- L4 (D13-c0)

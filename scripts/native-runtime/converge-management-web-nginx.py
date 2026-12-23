@@ -13,10 +13,12 @@ the fresh-install gzip / HTTP/2 / hashed-asset cache settings.
 
 Only the exact installer edits are made (including the website root fallback,
 asset cache rule, /favicon.ico and /robots.txt, the sandboxed /site/t/ of
-theme plugin page bundles, the node installer served from the active
-release, the /dashboard console entry without a trailing slash, the log and
-website content JSON gzip, the favicon fallback, dropping the billing bridge
-downloads location older installers wrote,
+theme plugin page bundles, the root entry (theme bundle or built-in website,
+else a redirect to /dashboard/ keeping the query string; a custom
+root location requires manual convergence), the node installer served
+from the active release, the /dashboard console entry without a trailing
+slash, the log and website content JSON gzip, the favicon fallback, dropping
+the billing bridge downloads location older installers wrote,
 WebSocket upgrades under /v1/ (the console SSH terminal), the public
 status page's upstream Cache-Control (/v1/status-page/public), the node
 WebSocket tunnel /agent/v1/ to the local Gateway, the client's own
@@ -123,7 +125,7 @@ SITE_FILES_ANCHOR = '        location = /downloads/gateway-ca.pem {\n'
 # Access-Control-Allow-Origin: *; the built-in website (/site/index.html,
 # /site/assets/) is unchanged and unsandboxed; location / falls back to the
 # active bundle's entry (site-themes/current.html) when there is one.
-SITE_THEME_ROOT = '''        # Theme plugin page bundles (/site/t/<theme-id>/<version>/, installed by
+SITE_THEME_ROOT_OLD = '''        # Theme plugin page bundles (/site/t/<theme-id>/<version>/, installed by
         # control-api): sandboxed without allow-same-origin, in an opaque origin
         # that cannot read the console's cookies or storage. Only here: the
         # built-in website (/site/index.html, /site/assets/) is not sandboxed.
@@ -165,6 +167,32 @@ SITE_THEME_ROOT = '''        # Theme plugin page bundles (/site/t/<theme-id>/<ve
             try_files /site/index.html /index.html;
         }
 '''
+# The root entry: the theme bundle or the built-in website answers / when
+# either exists; only without a site entry does / redirect to the console
+# (the SPA's React Router basename is /dashboard, so index.html at / was a
+# blank page), keeping the query string. Exact match only: /v1/, /health/*
+# and /downloads/ keep their own locations. Hosts installed before this
+# block carry SITE_THEME_ROOT_OLD; converging inserts it, byte for byte as
+# install-control.sh write_nginx_config renders it now.
+ROOT_ENTRY = '''        # The root is the website entry when a theme bundle or the built-in
+        # website exists; only without either does it redirect to the
+        # console (query string kept): the SPA is mounted under /dashboard
+        # (React Router basename), so index.html at / is blank. Exact match
+        # only, so /v1/, /health/* and /downloads/ are unaffected.
+        # converge-management-web-nginx.py adds the same block to hosts
+        # installed before it (upgrades never rewrite nginx.conf).
+        location = / {
+            if (-f /var/lib/cdnca-control/site-themes/current.html) { rewrite ^ /site/t/current.html last; }
+            try_files /site/index.html @console_entry;
+        }
+        location @console_entry {
+            absolute_redirect off;
+            return 302 /dashboard/$is_args$args;
+        }
+'''
+SITE_THEME_ROOT = SITE_THEME_ROOT_OLD.replace(
+    '        # The website answers every path outside the console.\n',
+    ROOT_ENTRY + '        # The website answers every path outside the console.\n', 1)
 # The node installer follows the active release (64771331e), so a management
 # upgrade refreshes it; releases without it fall back to the published copy.
 NODE_INSTALLER = '''        # Served from the active release so a management upgrade refreshes the
@@ -598,10 +626,15 @@ def converge_http_end(text):
 
 
 def converge_site(text):
-    """Adds the public website's root fallback and asset cache rule,
-    then its root favicon.ico and robots.txt, then the page bundle sandbox."""
+    """Upgrade only the managed website, keeping custom root decisions explicit."""
+    unmanaged = text.replace(SITE_THEME_ROOT, '', 1)
+    if re.search(r"""(?m)^\s*location\s+(?:=\s*["']?/["']?|["']?@console_entry["']?)\s*\{""", unmanaged):
+        raise ValueError('custom or duplicate root entry; converge manually')
+    if SITE_THEME_ROOT_OLD in text:
+        text = text.replace(SITE_THEME_ROOT_OLD, SITE_THEME_ROOT, 1)
     if SITE_THEME_ROOT in text:
-        if not (text.count(SITE_THEME_ROOT) == 1 and text.count(SITE_CACHE) == 1 and text.count(SITE_FILES) == 1):
+        if not (text.count(SITE_THEME_ROOT) == 1 and SITE_THEME_ROOT_OLD not in text and
+                text.count(SITE_CACHE) == 1 and text.count(SITE_FILES) == 1):
             raise ValueError('partially converged website sandbox; converge manually')
         return text
     if not (SITE_ROOT in text and SITE_CACHE in text):
@@ -627,7 +660,7 @@ def converge_site_files(text):
 def converge_site_theme(text):
     """Serves the theme plugin page bundles at /site/t/ under the sandbox CSP,
     and falls back from / to the active bundle's entry when there is one."""
-    if (re.search(r'Content-Security-Policy|Access-Control-|site-themes|location \^~ /(?:site|auth)/|location @website', text) or
+    if (re.search(r'Content-Security-Policy|Access-Control-|site-themes|location \^~ /(?:site|auth)/|location @website|location = / \{|@console_entry', text) or
             text.count(SITE_ROOT) != 1):
         raise ValueError('unexpected website locations or CSP; converge manually')
     return text.replace(SITE_ROOT, SITE_THEME_ROOT)

@@ -90,7 +90,8 @@ func (backuper Backuper) Run(ctx context.Context, request BackupRequest) (result
 	if err != nil {
 		return BackupResult{}, err
 	}
-	frozen := lease.Record()
+	// A Gateway heartbeat can still arrive while the stop commands are running.
+	frozenAt := backuper.Now().UTC()
 	defer func() {
 		var releaseErr error
 		switch {
@@ -133,7 +134,7 @@ func (backuper Backuper) Run(ctx context.Context, request BackupRequest) (result
 		}
 	}
 	manifest := Manifest{Schema: ManifestSchema, BackupID: backupID, Reason: request.Reason,
-		CreatedAt: backuper.Now().UTC(), FreezeMode: mode, FrozenAt: frozen.AcquiredAt, Control: facts,
+		CreatedAt: backuper.Now().UTC(), FreezeMode: mode, FrozenAt: frozenAt, Control: facts,
 		ToolVersion: ToolVersion}
 	signed, directory, err := writer.Publish(manifest, backuper.Keys)
 	if err != nil {

@@ -37,6 +37,8 @@ import { DataState } from '../components/DataState'
 import { formatDateTime, formatNumber } from '../i18n/formatters'
 import ControlUpgradesNative from './ControlUpgradesPage.native'
 import NodeInstallCommand from './NodeInstallCommand'
+import NodeInstallPorts from './NodeInstallPorts'
+import type { CommandGateway } from './nodeInstallNetwork'
 import ControlBackupPanel from './ControlBackupPanel'
 import ControlDBPoolPanel from './ControlDBPoolPanel'
 import NodeGatewayAddressPanel from './NodeGatewayAddressPanel'
@@ -187,6 +189,7 @@ function MaintenanceOverview({
   const { t } = useTranslation('controlUpgrades')
   const { message } = AntApp.useApp()
   const namedRows = useNamedRowSelection()
+  const [installGateway, setInstallGateway] = useState<CommandGateway>('pending')
   const mt = (key: Parameters<typeof maintenanceUpgradeMessage>[1]) => maintenanceUpgradeMessage(i18n.resolvedLanguage ?? 'zh-CN', key)
   const reasonText = (reason: string) => maintenanceUpgradeReasonMessage(i18n.resolvedLanguage ?? 'zh-CN', reason)
   const queryClient = useQueryClient()
@@ -364,13 +367,13 @@ function MaintenanceOverview({
     ? nodeLogQuery.data ?? rolloutPlans?.find((plan) => plan.id === nodeLogPlanID) : undefined
   // The open log adopts the node's plan once it has one, and a newer plan (the node
   // upgraded again) when it appears; a plan finishing keeps its log.
+  const latestNodePlan = nodeLog ? nodeRollouts.get(nodeLog.nodeID)?.plan : undefined
   useEffect(() => {
-    const latest = nodeLog ? nodeRollouts.get(nodeLog.nodeID)?.plan : undefined
-    if (!nodeLog || !latest || latest.id === nodeLog.planID) return
-    if (!nodeLog.planID || (nodeLogPlan && Date.parse(latest.created_at) > Date.parse(nodeLogPlan.created_at))) {
-      setNodeLog({ nodeID: nodeLog.nodeID, planID: latest.id })
+    if (!nodeLog || !latestNodePlan || latestNodePlan.id === nodeLog.planID) return
+    if (!nodeLog.planID || (nodeLogPlan && Date.parse(latestNodePlan.created_at) > Date.parse(nodeLogPlan.created_at))) {
+      setNodeLog({ nodeID: nodeLog.nodeID, planID: latestNodePlan.id })
     }
-  })
+  }, [nodeLog, latestNodePlan, nodeLogPlan])
   // A create still preparing (or failed) newer than the shown plan is the node's
   // current upgrade: the log shows its steps until its plan exists.
   const nodeLogPreparation = nodeLog ? nodePreparations.get(nodeLog.nodeID) : undefined
@@ -763,8 +766,8 @@ function MaintenanceOverview({
       </Modal>
       <section className="maintenance-card node-install-section" aria-labelledby="node-install-title">
         <div className="maintenance-section-heading"><div><h2 id="node-install-title">{mt('installTitle')}</h2><p>{mt('installDescription')}</p></div></div>
-        {canNodeManage ? <NodeInstallCommand getAccessToken={() => useSessionStore.getState().accessToken}
-          errorText={(error) => mt(error.status === 403 ? 'installTokenPermissionDenied' : 'installTokenError')} />
+        {canNodeManage ? <><NodeInstallPorts gateway={installGateway} /><NodeInstallCommand onGateway={setInstallGateway} getAccessToken={() => useSessionStore.getState().accessToken}
+          errorText={(error) => mt(error.status === 403 ? 'installTokenPermissionDenied' : 'installTokenError')} /></>
           : <Alert type="info" showIcon message={mt('installTokenPermissionDenied')} />}
       </section>
     </>}</div>

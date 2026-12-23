@@ -123,6 +123,7 @@ CDNCA 是独立的开源核心（open-core）CDN 平台，控制面与边缘数�
 | 插件市场 | 免费注册安装身份后使用；官方商品不免费 | ✅ |
 | 官方规则包（OWASP CRS 档位、高级 CC 规则组、自研检测规则集） | 在插件市场购买 | 在插件市场购买（收费） |
 | 智能自动防御 | 只含 CC 自动切换与 WAF 自动封禁 | 学习、观察、告警免费；自动处置收费 |
+| AI 网关接入 | 不提供 | 提供 |
 | 多 CDN 聚合边缘、跨 CDN 调度、全自动保底链 | ❌ | ✅ |
 | 攻击自动升级、SDK 游戏盾、CF 优选节点 | ❌ | ✅ |
 | 多租户套餐与计费、在线收款、迁移导入 | ❌ | ✅ |
@@ -170,7 +171,9 @@ CDNCA 是独立的开源核心（open-core）CDN 平台，控制面与边缘数�
 
 ## 安装（从主控到第一个网站）
 
-需要两台 x86_64 Linux 服务器（Ubuntu 24.04 正式支持；Ubuntu 22.04、Debian 12/13、Rocky/AlmaLinux/RHEL 9/10 兼容）：一台装主控，一台装节点，都用 root 执行。点击截图可查看原图。终端截图按安装器真实输出生成，用时与地址为示例。安装器支持中英文：按 `--lang zh|en`，未指定时跟随系统语言。
+需要两台 x86_64 Linux 服务器，一台装主控，一台装节点。正式支持 Ubuntu 24.04；兼容 Ubuntu 22.04、Debian 12/13、Rocky/AlmaLinux/RHEL 9/10。Ubuntu 26.04 仅兼容原生节点安装器，要求 systemd 259 及以上，不适用于主控或独立 DEB 包。详见[系统支持矩阵](docs/install/os-support-matrix.md)。
+
+以下命令都用 root 执行。点击截图可查看原图。终端截图按安装器真实输出生成，用时与地址为示例。安装器支持中英文：按 `--lang zh|en`，未指定时跟随系统语言。
 
 ### 第 1 步：安装主控
 
@@ -200,6 +203,8 @@ curl --proto '=https' --proto-redir '=https' -fsSLO https://www.cdnca.com/downlo
 ### 第 4 步：在节点服务器上执行
 
 在节点服务器上以 root 粘贴执行这条命令。安装器共 8 步，与主控网关建立会话后完成，并打印安装摘要和下一步提示；OpenResty 在主控下发首个配置后由 Agent 启动。
+
+遇到冲突时，先核对汇总中的端口、服务和路径。已有节点可运行 `bash install-node.sh check` 自检，只有安装未完成时才用 `--resume`。同一主控换机，先排流并保留备份，再从「节点列表 → 更多 → 重装此节点」获取命令，在空白机执行；注册成功即吊销旧证书。更换主控时，请用空白机向新主控注册。
 
 <a href="docs/images/readme/install-4-node.png"><img src="docs/images/readme/install-4-node.png" width="720" alt="节点安装进度"></a>
 

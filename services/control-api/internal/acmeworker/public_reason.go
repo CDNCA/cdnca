@@ -28,7 +28,7 @@ func PublicReason(err error) string {
 	var workerErr *Error
 	if errors.As(err, &workerErr) {
 		err = workerErr.cause
-		if workerErr.Code == CodeChallengePublishFailed || workerErr.Code == CodeTimeout {
+		if workerErr.Code == CodeChallengePublishFailed || workerErr.Code == CodeChallengeCleanupFailed || workerErr.Code == CodeTimeout {
 			var detail interface {
 				ChallengeFailureDetail() (string, string, string)
 			}
@@ -41,7 +41,9 @@ func PublicReason(err error) string {
 			}
 			switch kind {
 			case "unconfirmed":
-				return "http01|unconfirmed"
+				if workerErr.Code == CodeChallengePublishFailed && zone == "" && owner == "" {
+					return "http01|unconfirmed"
+				}
 			case "credentials", "limited", "quota", "timeout", "zone", "unavailable":
 				name, ok := strings.CutPrefix(owner, "_acme-challenge.")
 				if ok && len(owner) <= 253 && validDNSName(zone) && validDNSName(name) && (name == zone || strings.HasSuffix(name, "."+zone)) {

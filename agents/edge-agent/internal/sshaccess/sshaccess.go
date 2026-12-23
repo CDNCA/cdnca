@@ -254,9 +254,21 @@ func (manager *Manager) Confirm(revision uint64) (State, error) {
 	if revision != manager.state.Policy.Revision || !manager.state.Applied || manager.state.Reverted {
 		return manager.state, ErrStaleRevision
 	}
-	manager.stopLocked()
+	// The timer callback may still be waiting for this lock. Keep it armed.
+	if deadline := manager.state.RevertAt; deadline != nil && !manager.now().Before(*deadline) {
+		return manager.state, ErrStaleRevision
+	}
+	if manager.state.Confirmed {
+		return manager.state, nil
+	}
+	pending := manager.state
 	manager.state.Confirmed, manager.state.RevertAt = true, nil
-	return manager.state, manager.saveLocked()
+	if err := manager.saveLocked(); err != nil {
+		manager.state = pending
+		return pending, err
+	}
+	manager.stopLocked()
+	return manager.state, nil
 }
 
 func (manager *Manager) armLocked(ctx context.Context, at time.Time) {

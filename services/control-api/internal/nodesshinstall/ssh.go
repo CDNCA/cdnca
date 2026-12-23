@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -21,8 +20,9 @@ import (
 )
 
 var (
-	errHostKeyMismatch = errors.New("SSH host key does not match the confirmed fingerprint")
-	errBlockedAddress  = errors.New("SSH destination address is not allowed")
+	errHostKeyMismatch     = errors.New("SSH host key does not match the confirmed fingerprint")
+	errBlockedAddress      = errors.New("SSH destination address is not allowed")
+	errInstallDisconnected = errors.New("SSH connection lost during installation")
 )
 
 // HostKeySHA256 renders a key the way OpenSSH prints it.
@@ -237,10 +237,21 @@ func (dialer *Dialer) Run(ctx context.Context, host string, port int, credential
 	for _, stream := range []io.Reader{stdout, stderr} {
 		go func(stream io.Reader) {
 			defer func() { done <- struct{}{} }()
-			scanner := bufio.NewScanner(stream)
-			scanner.Buffer(make([]byte, 64<<10), 64<<10)
-			for scanner.Scan() {
-				line(scanner.Text())
+			reader := bufio.NewReaderSize(stream, 64<<10)
+			for {
+				data, more, err := reader.ReadLine()
+				if err != nil {
+					return
+				}
+				if !more {
+					line(string(data))
+					continue
+				}
+				// Discard the whole oversized line, including any event-like
+				// suffix, but keep draining the stream for later diagnostics.
+				for more {
+					_, more, _ = reader.ReadLine()
+				}
 			}
 		}(stream)
 	}
@@ -252,10 +263,21 @@ func (dialer *Dialer) Run(ctx context.Context, host string, port int, credential
 	}()
 	select {
 	case err := <-waited:
+		// The socket deadline and context timer can fire in either order.
+		var exit *ssh.ExitError
+		if err != nil && !errors.As(err, &exit) {
+			if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+				return context.DeadlineExceeded
+			}
+			// The command was accepted but its result is unknown. Never
+			// report this as a retryable connection failure.
+			return errInstallDisconnected
+		}
 		return err
 	case <-ctx.Done():
 		_ = session.Signal(ssh.SIGTERM)
 		_ = client.Close()
+		<-waited
 		return ctx.Err()
 	}
 }
@@ -340,13 +362,6 @@ func InstallCommand(controlPlane, registrationKey, host, name string, root bool,
 	if name != "" {
 		arguments = append(arguments, "--node-name", quote(name))
 	}
-	prefix, runner := "", "bash"
-	if !root {
-		runner = "sudo -n bash"
-		if sudoPassword {
-			prefix = "sudo -S -p '' -v && "
-		}
-	}
 	script := quote(controlPlane + "/downloads/install-node.sh")
 	download := `curl --proto '=https' -fsSL -o "$d/install-node.sh" ` + script
 	trust := ""
@@ -360,10 +375,20 @@ func InstallCommand(controlPlane, registrationKey, host, name string, root bool,
 	if language != "" {
 		arguments = append(arguments, "--lang", language)
 	}
-	return fmt.Sprintf(`set -o pipefail; umask 077; d=$(mktemp -d) || exit 1; trap 'rm -rf -- "$d"' EXIT; `+
-		`IFS= read -r k || exit 1; %s%s && %s`+
-		`printf '%%s\n' "$k" | %s "$d/install-node.sh" %s`,
-		trust, download, prefix, runner, strings.Join(arguments, " ")), nil
+	command := `set -o pipefail; umask 077; d=$(mktemp -d) || exit 1; trap 'rm -rf -- "$d"' EXIT; ` +
+		`IFS= read -r k || exit 1; ` + trust + download + ` || { echo '[cdnca-edge] event: script_download_failed' >&2; exit 1; }; `
+	installer := `bash "$d/install-node.sh" ` + strings.Join(arguments, " ")
+	if root {
+		return command + `printf '%s\n' "$k" | ` + installer, nil
+	}
+	const denied = `echo '[cdnca-edge] event: permission_denied' >&2`
+	if sudoPassword {
+		command += `sudo -S -p '' -v || { ` + denied + `; exit 1; }; `
+	}
+	// Only check the exact command's sudo policy after a failure. A user
+	// allowed just this command need not be able to validate a general ticket.
+	return command + `run_installer() { printf '%s\n' "$k" | sudo -n "$@" || { rc=$?; ` +
+		`if [ "$rc" = 1 ] && ! sudo -n -l -- "$@" >/dev/null 2>&1; then ` + denied + `; fi; exit "$rc"; }; }; run_installer ` + installer, nil
 }
 
 // Gateway is the direct Gateway entry written into the install command.

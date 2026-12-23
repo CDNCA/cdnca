@@ -603,16 +603,19 @@ describe('SiteEditPage tp-b3a field moves keep the save contract', () => {
     renderEdit()
     await screen.findByRole('heading', { name: 'www.example.com' })
 
-    await user.click(screen.getByRole('switch', { name: 'IPv6开关' }))
+    await user.click(await screen.findByRole('switch', { name: 'IPv6开关' }))
     await commitEdits()
     expect((await screen.findAllByText('操作成功'))[0]).toBeInTheDocument()
     const patch = fetchSpy.mock.calls.find(([, init]) => init?.method === 'PATCH')
     const body = JSON.parse(String(patch?.[1]?.body)) as BasicPatch
     expect(body.section).toBe('basic')
     // PJ-C02：sync_status 只读，写请求里去掉；社区版不绑定套餐，套餐字段也不发送。
-    const { sync_status: _derived, package_id: _packageID, package_subscription_id: _subscriptionID, package_name: _packageName, ...writable } = detail.basic
+    const writable: Partial<SiteDetail['basic']> = { ...detail.basic }
+    for (const key of ['sync_status', 'package_id', 'package_subscription_id', 'package_name'] as const) {
+      delete writable[key]
+      expect(body.changes).not.toHaveProperty(key)
+    }
     expect(body.changes).toMatchObject({ ...writable, ipv6_enabled: true })
-    for (const key of ['sync_status', 'package_id', 'package_subscription_id', 'package_name']) expect(body.changes).not.toHaveProperty(key)
     expect(screen.getByRole('switch', { name: 'IPv6开关' })).toBeChecked()
   })
 
@@ -2939,4 +2942,52 @@ describe('重新生成 CNAME 以服务端状态为准', () => {
     await waitFor(() => expect(within(field).getByRole('button', { name: 'CNAME 生成失败', description: /所选套餐未绑定 CNAME 域名/ })).toBeInTheDocument(), { timeout: 6_000 })
     expect(field).not.toHaveTextContent('生成中')
   }, 10_000)
+})
+
+describe('Site automatic certificate', () => {
+  it('adds a one-shot certificate instruction only for authorized tenants adding a new domain', async () => {
+    authenticate('user', ['sites.read', 'sites.manage', 'certificates.manage'])
+    const writes: SiteDetail['basic'][] = []
+    let live = detail
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+      if (init?.method === 'PATCH') {
+        const { changes } = JSON.parse(String(init.body))
+        writes.push(changes)
+        live = { ...detail, version: 2, basic: { ...detail.basic, domains: changes.domains } }
+        return jsonResponse(live)
+      }
+      return jsonResponse(writes.length ? { ...live, auto_certificate: { state: 'issuing' } } : live)
+    })
+    renderEdit()
+    expect(await screen.findByRole('switch', { name: '自动申请并绑定证书' })).toBeChecked()
+    const name = screen.getByLabelText(i18n.t('sites:edit.basic.aria.newDomain'))
+    fireEvent.change(name, { target: { value: '测试.example.com' } })
+    fireEvent.click(screen.getByLabelText(i18n.t('sites:edit.basic.aria.addDomain')))
+    expect(await screen.findByText('正在验证域名并签发证书')).toBeInTheDocument()
+    expect(writes).toHaveLength(1)
+    expect(writes[0]).toMatchObject({ auto_certificate: true, domains: ['www.example.com', 'xn--0zwm56d.example.com'] })
+  })
+
+  it('allows an explicit retry after DNS repair without editing the domains', async () => {
+    authenticate('user', ['sites.read', 'sites.manage', 'certificates.manage'])
+    const writes: unknown[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+      if (init?.method === 'PATCH') {
+        writes.push(JSON.parse(String(init.body)))
+        return jsonResponse({ ...detail, version: 2 })
+      }
+      return jsonResponse({ ...detail, auto_certificate: { state: 'failed', failure_code: 'dns_required' } })
+    })
+    renderEdit()
+    expect(await screen.findByText(/通配符必须使用 DNS 验证/u)).toBeInTheDocument()
+    expect(writes).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(writes).toHaveLength(1))
+    expect(writes[0]).toMatchObject({ expected_version: 1, section: 'basic', changes: { auto_certificate: true } })
+  })
+
+  it('hides certificate management for an ordinary site editor', async () => {
+    await loadBasic()
+    expect(screen.queryByRole('switch', { name: '自动申请并绑定证书' })).not.toBeInTheDocument()
+  })
 })

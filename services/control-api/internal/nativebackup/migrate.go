@@ -33,7 +33,10 @@ const DependenciesScript = SupportDirectory + "/install-ubuntu-dependencies.sh"
 
 const remoteStaging = AgentRoot + "/migrate-in"
 
-var recipientPattern = regexp.MustCompile(`^age1[0-9a-z]{58}$`)
+var (
+	recipientPattern        = regexp.MustCompile(`^age1[0-9a-z]{58}$`)
+	brotliStaticModuleMatch = regexp.MustCompile(`(?m)^\s*load_module\s+\S*ngx_http_brotli_static_module\.so\s*;`)
+)
 
 // ErrMigrationStopped: a stop request ended the migration before the target
 // restore started; this host was unfrozen (or never frozen).
@@ -54,7 +57,7 @@ func TargetCleanCommand(backupID, signer string) string {
 
 // PushMigrator moves this host to a fresh one: install dependencies there,
 // take a held backup encrypted to a one-time identity of the target, copy it,
-// restore it there and verify. A failure before the target restore succeeds
+// restore it there and verify. A failure before the target restore is sent
 // unfreezes this host again; after that the source stays frozen so two
 // control planes never run on diverging copies of the same database.
 type PushMigrator struct {
@@ -114,10 +117,16 @@ func (migrator PushMigrator) migrate(ctx context.Context, target MigrationTarget
 	if err := check("uname -m", migrator.ExpectedArch, "新主控架构必须是 "+migrator.ExpectedArch); err != nil {
 		return "", err
 	}
-	if err := check("for p in "+ConfigDirectory+" "+DataDirectory+" "+NativeRoot+"; do test -e $p && exit 0; done; echo fresh", "fresh",
+	fresh := []string{ConfigDirectory, DataDirectory, NativeRoot, UpgradeConfig, UpgradeState, "/usr/local/cdnca-control", AgentRoot + "/restore/intent.json", AgentRoot + "/freeze.json", remoteStaging, BackupRoot}
+	if err := check("for p in "+strings.Join(fresh, " ")+"; do if test -e $p || test -L $p; then exit 0; fi; done; echo fresh", "fresh",
 		"新主控已有主控安装状态；迁移只接受全新系统"); err != nil {
 		return "", err
 	}
+	nginxConfig, err := os.ReadFile(layout.Path(ConfigDirectory + "/nginx.conf"))
+	if err != nil {
+		return "", fmt.Errorf("读取本机 nginx.conf 失败：%w", err)
+	}
+	needsBrotli := brotliStaticModuleMatch.Match(nginxConfig)
 	log("phase: " + PhasePrepareTarget)
 	staging := remoteStaging
 	if _, err := remote.Run(ctx, "install -d -m 0700 "+quote(AgentRoot)+" "+quote(staging)+" "+quote(BackupRoot), nil); err != nil {
@@ -148,6 +157,14 @@ func (migrator PushMigrator) migrate(ctx context.Context, target MigrationTarget
 	if _, err := remote.Run(ctx, "bash "+quote(staging+"/install-ubuntu-dependencies.sh")+" install", log); err != nil {
 		return "", stopped(fmt.Errorf("新主控依赖安装失败：%w", err))
 	}
+	if needsBrotli {
+		module := "/usr/lib/nginx/modules/ngx_http_brotli_static_module.so"
+		command := "if ! test -f " + quote(module) + "; then command -v apt-get >/dev/null 2>&1 && " +
+			"DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libnginx-mod-http-brotli-static >/dev/null 2>&1 || exit 1; fi; test -f " + quote(module)
+		if _, err := remote.Run(ctx, command, nil); err != nil {
+			return "", fmt.Errorf("新主控缺少 nginx brotli_static 模块，旧主控仍在运行：%w", err)
+		}
+	}
 	recipient, err := remote.Run(ctx, quote(staging+"/control-api")+" native-backup new-identity --file "+quote(staging+"/identity"), nil)
 	recipient = strings.TrimSpace(recipient)
 	if err != nil || !recipientPattern.MatchString(recipient) {
@@ -175,9 +192,9 @@ func (migrator PushMigrator) migrate(ctx context.Context, target MigrationTarget
 	if err != nil {
 		return "", stopped(err)
 	}
-	restored := false
+	restoreSent := false
 	defer func() {
-		if err != nil && !restored {
+		if err != nil && !restoreSent {
 			log("rollback: restarting this control plane")
 			if unfreezeErr := backuper.Freezer.Unfreeze(context.WithoutCancel(ctx)); unfreezeErr != nil {
 				err = errors.Join(err, fmt.Errorf("旧主控解冻失败，请执行 control-api native-backup unfreeze：%w", unfreezeErr))
@@ -211,20 +228,18 @@ func (migrator PushMigrator) migrate(ctx context.Context, target MigrationTarget
 	if gatewayHost != "" {
 		restoreCommand += " --gateway-host " + quote(gatewayHost)
 	}
-	_, err = remote.Run(ctx, restoreCommand, log)
-	if err != nil && ctx.Err() != nil {
-		// Stopped mid-restore: the target may have started its services.
-		// Keep this host frozen; only a rollback with the new-master check
-		// restarts it.
-		restored = true
-		log("clean the new host: " + TargetCleanCommand(result.BackupID, backuper.Keys.Fingerprint()))
-		return result.BackupID, errors.Join(ErrMigrationAborted, err)
+	// Even an SSH error may be a lost reply after writers started. Do not
+	// infer compensation or restart the source after dispatching restore.
+	restoreSent = true
+	if _, err = remote.Run(ctx, restoreCommand, log); err != nil {
+		if ctx.Err() != nil {
+			return result.BackupID, errors.Join(ErrMigrationAborted, err)
+		}
+		return result.BackupID, fmt.Errorf("新主控恢复结果未确认，旧主控保持冻结。请先核实新主控的服务和写入状态：%w", err)
 	}
-	if err != nil {
-		return result.BackupID, fmt.Errorf("新主控恢复失败（已自动清理新主控）：%w", err)
+	if _, err = remote.Run(ctx, "rm -f "+quote(staging+"/identity"), nil); err != nil {
+		return result.BackupID, fmt.Errorf("新主控已恢复，一次性接收密钥清理未确认，旧主控保持冻结：%w", err)
 	}
-	restored = true
-	_, _ = remote.Run(ctx, "rm -f "+quote(staging+"/identity"), nil)
 	log("phase: " + PhaseVerify)
 	log("target: verifying")
 	if _, verifyErr := remote.Run(ctx, quote(NativeRoot+"/current/bin/control-api")+" native-backup verify-migration --bundle "+quote(remoteBundle), log); verifyErr != nil {
@@ -239,9 +254,7 @@ func (migrator PushMigrator) migrate(ctx context.Context, target MigrationTarget
 			"，发送域名 $host，或把新主控 " + BaoTaProxyFile + " 的内容加入站点配置；③宝塔「安全」放行管理端、网关与节点升级下载端口 " + profileValue(profile, "NODE_DOWNLOAD_PORT"))
 	}
 	log("phase: " + PhaseDone)
-	log("done: switch DNS of the control and Gateway domains to the new host; the new control-api republishes the node install trust for the new address within 10 minutes " +
-		"(or run " + NativeRoot + "/current/bin/control-api native-backup verify-migration --bundle " + remoteBundle +
-		" there to do it now); this host stays frozen (rollback: control-api native-backup unfreeze)")
+	log("done: 本机健康检查通过。切换管理端及 Gateway 域名后，在新主控核对节点：" + NativeRoot + "/current/bin/control-api native-backup verify-migration --bundle " + remoteBundle + " --wait-nodes 10m。旧主控保持冻结，回切前先停新主控并核对写入差异。")
 	return result.BackupID, nil
 }
 

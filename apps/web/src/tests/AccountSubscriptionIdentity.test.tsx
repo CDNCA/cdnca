@@ -56,14 +56,14 @@ describe('AccountSubscriptionsPage identity isolation', () => {
     const late = deferred()
     const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
       const event = decodeURIComponent(path.split('/').pop()!)
-      if (init?.method === 'PUT') return event === 'package.monitor.traffic.triggered' ? late.promise : json({ ...subscription(event), email_enabled: false, revision: 1, changed: true })
+      if (init?.method === 'PUT') return event === 'certificate.expiring' ? late.promise : json({ ...subscription(event), email_enabled: false, revision: 1, changed: true })
       return json(subscription(event))
     })
     vi.stubGlobal('fetch', fetchMock)
     renderPage()
-    fireEvent.click(await screen.findByRole('checkbox', { name: '流量超限 邮件提醒' }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: '证书到期 邮件提醒' }))
     await waitFor(() => expect(fetchMock.mock.calls.some(([path, i]) =>
-      i?.method === 'PUT' && String(path).endsWith('/package.monitor.traffic.triggered'))).toBe(true))
+      i?.method === 'PUT' && String(path).endsWith('/certificate.expiring'))).toBe(true))
 
     // 代登录到期：恢复为管理员（新 epoch），页面保留。
     transition(admin)
@@ -76,14 +76,14 @@ describe('AccountSubscriptionsPage identity isolation', () => {
     expect(screen.queryByText(/部分提醒项加载或保存失败/)).not.toBeInTheDocument()
     expect(screen.queryByText(/保存失败/)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /重试/ })).not.toBeInTheDocument()
-    expect(screen.queryByText('流量超限')).not.toBeInTheDocument()
+    expect(screen.queryByText('证书到期')).not.toBeInTheDocument()
 
     // 回到原租户身份（又一个新 epoch）：旧尝试不算这次会话的失败，也不残留重试目标。
     transition(tenant)
-    expect(await screen.findByRole('checkbox', { name: '流量超限 邮件提醒' })).toBeInTheDocument()
+    expect(await screen.findByRole('checkbox', { name: '证书到期 邮件提醒' })).toBeInTheDocument()
     expect(screen.queryByText(/保存失败/)).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /流量超限 重试/ })).not.toBeInTheDocument()
-    expect(screen.getByRole('checkbox', { name: '流量超限 邮件提醒' })).not.toBeDisabled()
+    expect(screen.queryByRole('button', { name: /证书到期 重试/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: '证书到期 邮件提醒' })).not.toBeDisabled()
   })
 
   it('keeps the current identity state across a same-epoch token refresh', async () => {
@@ -91,18 +91,18 @@ describe('AccountSubscriptionsPage identity isolation', () => {
     const late = deferred()
     vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
       const event = decodeURIComponent(path.split('/').pop()!)
-      if (init?.method === 'PUT' && event === 'package.monitor.traffic.triggered') return late.promise
+      if (init?.method === 'PUT' && event === 'certificate.expiring') return late.promise
       if (init?.method === 'PUT') return json({ ...subscription(event), email_enabled: false, revision: 1, changed: true })
       return json(subscription(event))
     }))
     renderPage()
-    fireEvent.click(await screen.findByRole('checkbox', { name: '流量超限 邮件提醒' }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: '证书到期 邮件提醒' }))
     // token 刷新不换身份、不换 epoch：在途写入的失败照常显示给本人，可重试。
     act(() => { useSessionStore.getState().setSession({ ...authResponse(tenant), access_token: 'sub-token-2' }, tenant, 'refresh') })
     await act(async () => {
       late.resolve(json({ error: { code: 'internal_error', message: 'internal_error', request_id: 'r-1' } }, 500))
       await late.promise
     })
-    expect(await screen.findByRole('button', { name: '流量超限 重试' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: '证书到期 重试' })).toBeInTheDocument()
   })
 })

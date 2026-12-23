@@ -71,7 +71,10 @@ import './NodeListPage.css'
 import RegionManagementPanel from './NodeRegionManagement'
 import { NodeRegionSelect, useRegionCatalog, useRegionCatalogNames } from './NodeRegionSelect'
 import { areaOptions, regionInArea } from './regionGeo'
-import NodeInstallCommand, { buildNodeReinstallCommand, type InstallRuntime } from './NodeInstallCommand'
+import NodeInstallCommand from './NodeInstallCommand'
+import { buildNodeReinstallCommand, type InstallRuntime } from './nodeInstallCommands'
+import NodeInstallPorts from './NodeInstallPorts'
+import type { CommandGateway } from './nodeInstallNetwork'
 import NodeSSHInstall from './NodeSSHInstall'
 import NodeSSHPanel from './NodeSSHPanel'
 import { NodeBatchMonitorConfigModal, NodeMonitorConfigModal, NodeMonitorLogModal } from './NodeListMonitorModals'
@@ -641,7 +644,7 @@ function NodeEditModal({
     setManualFields((current) => current.includes(field) ? current : [...current, field])
   const restoreAutomatic = (field: NodeIPLocationField) => {
     setManualFields((current) => current.filter((value) => value !== field))
-    ipLocationFormInstance.setFieldValue(field, resolution?.automatic[field] ?? '')
+    ipLocationFormInstance.setFieldsValue({ [field]: resolution?.automatic[field] ?? '' })
   }
   const storageSupport = storageQuery.isPending ? undefined : storageQuery.data?.storage_supported === true
   const storageLocked = storageSupport !== true
@@ -1525,6 +1528,7 @@ function InstallNodeModal({ onClose, getAccessToken }: {
 }) {
   const { t } = useTranslation('nodes')
   const { t: sshT } = useTranslation('nodeSSHInstall')
+  const [gateway, setGateway] = useState<CommandGateway>('pending')
 
   return (
     <>
@@ -1537,11 +1541,12 @@ function InstallNodeModal({ onClose, getAccessToken }: {
         onCancel={onClose}
         destroyOnHidden
       >
+        <NodeInstallPorts gateway={gateway} />
         <Tabs items={[
           { key: 'command', label: sshT('commandTab'), children: <>
             <h4 className="node-install-step">{t('install.commandStep')}</h4>
             <p className="node-install-description">{t('install.description')}</p>
-            <NodeInstallCommand getAccessToken={getAccessToken} errorText={(error) => errorMessage(error, t)} />
+            <NodeInstallCommand getAccessToken={getAccessToken} onGateway={setGateway} errorText={(error) => errorMessage(error, t)} />
           </> },
           { key: 'ssh', label: sshT('tab'), children: <NodeSSHInstall getAccessToken={getAccessToken}
             errorText={(error) => error.code === 'ssh_install_in_progress' ? sshT('errors.ssh_install_in_progress') : errorMessage(error, t)} /> },
