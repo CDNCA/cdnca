@@ -116,6 +116,65 @@ describe('NotificationSettingsPage', () => {
     })
   })
 
+  it('starts the policy read alongside templates and reuses it when the editor mounts', async () => {
+    authenticate(['system_configuration.read'])
+    mockAdminReads()
+    const templates = deferred<NotificationTemplatePage>()
+    vi.mocked(notificationsApi.listTemplates).mockReturnValueOnce(templates.promise)
+    renderWithProviders(<NotificationSettingsPage mode="admin" embedded />)
+    expect(notificationsApi.listTemplates).toHaveBeenCalledOnce()
+    expect(notificationsApi.getDeliveryPolicy).toHaveBeenCalledOnce()
+    expect(screen.queryByTestId('notification-delivery-policy')).not.toBeInTheDocument()
+    await act(async () => templates.resolve({ items: [] }))
+    expect(await screen.findByRole('radio', { name: '全天' })).toBeDisabled()
+    expect(notificationsApi.getDeliveryPolicy).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a denied policy read local to the editor without retrying it on mount', async () => {
+    authenticate(['system_configuration.read'])
+    mockAdminReads()
+    vi.mocked(notificationsApi.getDeliveryPolicy).mockRejectedValueOnce(new ApiError('Denied', 403, 'notification_permission_denied'))
+    renderWithProviders(<NotificationSettingsPage mode="admin" />)
+    expect(await screen.findByText(i18n.t('notificationPolicy:errors.forbidden'))).toBeInTheDocument()
+    expect(screen.getByText('暂无通知模板')).toBeInTheDocument()
+    expect(notificationsApi.getDeliveryPolicy).toHaveBeenCalledOnce()
+    await userEvent.setup().click(screen.getByRole('button', { name: '刷新策略' }))
+    expect(await screen.findByRole('radio', { name: '全天' })).toBeDisabled()
+    expect(notificationsApi.getDeliveryPolicy).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['zh-CN', 'zh-TW', 'en-US'] as const)('renders the last applied time in %s using the business time zone', async (locale) => {
+    await changeLocale(locale)
+    authenticate(['system_configuration.read'])
+    mockAdminReads()
+    vi.mocked(notificationsApi.getRuntimeHealth).mockResolvedValue({ ...runtimeHealth, last_rebuild_at: '2026-12-23T03:38:34Z' })
+    renderWithProviders(<NotificationSettingsPage mode="admin" />)
+    expect(await screen.findByText(/11:38:34/)).toHaveTextContent(locale === 'en-US' ? '12/23/2026' : '2026/12/23')
+  })
+
+  it('keeps a diagnostic for each failure without exposing backend text', async () => {
+    authenticate(['system_configuration.read'])
+    mockAdminReads()
+    vi.mocked(notificationsApi.getRuntimeHealth).mockResolvedValue({
+      ...runtimeHealth, last_rebuild_error: 'settings_unreadable',
+      channels: { email: { state: 'degraded', reason: 'unexpected backend detail' }, sms: { state: 'disabled_by_env' } },
+    })
+    renderWithProviders(<NotificationSettingsPage mode="admin" />)
+    expect(await screen.findByText('最近一次应用配置失败：系统设置读取失败')).toBeInTheDocument()
+    expect(screen.getByText('邮件通知：不可用')).toBeInTheDocument()
+    expect(screen.getAllByText(/已由环境变量关闭/)).toHaveLength(1)
+    expect(screen.queryByText(/unexpected backend detail|settings_unreadable/)).not.toBeInTheDocument()
+  })
+
+  it('omits an invalid last applied time', async () => {
+    authenticate(['system_configuration.read'])
+    mockAdminReads()
+    vi.mocked(notificationsApi.getRuntimeHealth).mockResolvedValue({ ...runtimeHealth, last_rebuild_at: 'invalid' })
+    renderWithProviders(<NotificationSettingsPage mode="admin" />)
+    expect(await screen.findByText('暂无通知模板')).toBeInTheDocument()
+    expect(screen.queryByText(/最近一次应用配置|Invalid Date/)).not.toBeInTheDocument()
+  })
+
   it('loads real event policy on the administrator page while preserving channels, template versions and delivery logs', async () => {
     authenticate(['system_configuration.read', 'system_configuration.manage'])
     mockAdminReads({ items: [template] })
@@ -348,6 +407,7 @@ describe('NotificationSettingsPage', () => {
     // 每个渠道用自己的文案与入口，邮件到 SMTP 小节，短信到短信小节。
     expect(await screen.findByTestId('notification-channel-unconfigured-email')).toHaveTextContent('邮件发信未配置')
     expect(screen.getByTestId('notification-channel-unconfigured-sms')).toHaveTextContent('短信未配置')
+    expect(screen.queryByText(/短信通知：未配置|邮件通知：不可用（发信配置不完整）/)).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: '前往 SMTP 设置' })).toHaveAttribute('href', '/sys/setting?tab=mail&section=smtp')
     expect(screen.getByRole('link', { name: '前往短信设置' })).toHaveAttribute('href', '/sys/setting?tab=mail&section=sms')
     expect(screen.queryByText('暂不支持')).not.toBeInTheDocument()
@@ -422,6 +482,9 @@ describe('NotificationSettingsPage', () => {
     ['a tenant principal carrying admin permissions', principal({
       permissions: ['system_configuration.read', 'system_configuration.manage'],
     })],
+    ['an inconsistent platform principal with a tenant ID', principal({
+      scope_kind: 'platform', tenant_id: '11111111-1111-4111-8111-111111111111', permissions: ['system_configuration.read'],
+    })],
   ])('rejects %s locally before every admin notification read', async (_case, actor) => {
     useSessionStore.getState().setSession(authResponse(actor), actor)
     const getSubscription = vi.spyOn(notificationsApi, 'getSubscription')
@@ -435,6 +498,7 @@ describe('NotificationSettingsPage', () => {
 
     expect(await screen.findByText('无权访问通知设置')).toBeInTheDocument()
     expect(getSubscription).not.toHaveBeenCalled()
+    expect(notificationsApi.getDeliveryPolicy).not.toHaveBeenCalled()
     expect(getChannels).not.toHaveBeenCalled()
     expect(listTemplates).not.toHaveBeenCalled()
     expect(getRuntimeHealth).not.toHaveBeenCalled()

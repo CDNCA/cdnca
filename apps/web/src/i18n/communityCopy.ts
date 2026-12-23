@@ -494,7 +494,7 @@ export const communityCopyZhCN: TranslationTree = {
       tcpFactor: 'TCP系数',
     },
     hints: {
-      identityMethod: '三种方式只能选一种；选「不启用」即取消已选方式。修改后点本页底部「保存认证与支付设置」才会生效。',
+      identityMethod: '三种方式只能选一种；选「不启用」即取消已选方式。修改后点本页底部「保存实名认证设置」才会生效。',
     },
     innerNavigation: {
       all: '用户相关页内导航',
@@ -1022,7 +1022,7 @@ export const communityCopyEnUS: TranslationTree = {
       tcpFactor: 'TCP coefficient',
     },
     hints: {
-      identityMethod: 'Choose one of the three methods; choose "Off" to clear the choice. Changes take effect after "Save identity and payment settings" at the bottom of this tab.',
+      identityMethod: 'Choose one of the three methods; choose "Off" to clear the choice. Changes take effect after "Save identity verification settings" at the bottom of this tab.',
     },
     innerNavigation: {
       all: 'User settings section navigation',

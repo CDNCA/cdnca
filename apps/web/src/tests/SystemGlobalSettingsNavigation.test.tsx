@@ -10,6 +10,7 @@ import { brandAssetApi } from '../api/brandAsset'
 import { systemSettingsApi, type PlatformSystemSettingsDocument } from '../api/systemSettings'
 import { systemUserSettingsApi, type PlatformSystemUserSettings, type PlatformSystemUserSettingsDocument } from '../api/systemUserSettings'
 import { useSessionStore } from '../auth/session'
+import { changeLocale } from '../i18n'
 import SystemGlobalSettingsPage from '../pages/SystemGlobalSettingsPage'
 import { authResponse, principal } from '../test/fixtures'
 import { renderWithProviders } from '../test/render'
@@ -64,7 +65,7 @@ describe('system settings navigation (ADMIN-CURRENT-08)', () => {
     vi.spyOn(systemSettingsApi, 'get').mockReturnValue(new Promise(() => {}))
     renderWithProviders(<SystemGlobalSettingsPage />)
     const tabs = await screen.findAllByRole('tab')
-    expect(tabs.map((tab) => tab.textContent)).toEqual(['系统配置', '数据清理', '账号与安全', '认证与支付', '发信配置', '通知设置', '其它配置'])
+    expect(tabs.map((tab) => tab.textContent)).toEqual(['系统配置', '数据清理', '账号与安全', '实名认证', '发信配置', '通知设置', '其它配置'])
   })
 
   it('keeps an unsaved cleanup draft across a tab round trip and writes the tab to the URL', async () => {
@@ -149,10 +150,10 @@ describe('system settings navigation (ADMIN-CURRENT-08)', () => {
     expect(put.mock.calls[0][1]).toBe(7)
     expect(put.mock.calls[0][2]).toMatchObject({ registration_enabled: true, enterprise_verification_enabled: false })
 
-    await user.click(screen.getByRole('tab', { name: '认证与支付' }))
+    await user.click(screen.getByRole('tab', { name: '实名认证' }))
     const paymentAgain = screen.getByTestId('system-settings-baseline-payment')
     expect(within(paymentAgain).getByRole('switch', { name: '状态' })).toBeChecked()
-    await user.click(within(paymentAgain).getByRole('button', { name: '保存认证与支付设置' }))
+    await user.click(within(paymentAgain).getByRole('button', { name: '保存实名认证设置' }))
     await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
     expect(put.mock.calls[1][1]).toBe(8)
     expect(put.mock.calls[1][2]).toMatchObject({ registration_enabled: true, enterprise_verification_enabled: true })
@@ -179,14 +180,21 @@ describe('system settings navigation (ADMIN-CURRENT-08)', () => {
     expect(document.getElementById('system-https')).toBeNull()
   })
 
-  // 社区版：认证与支付页签只保留实名/企业认证，不再有充值与支付服务区块。
-  it('has no recharge or payment service section on the payment tab', async () => {
+  // 社区版：实名认证页签只保留实名/企业认证，不再有充值与支付服务区块。
+  it.each([
+    ['zh-CN', '实名认证', '保存实名认证设置'],
+    ['zh-TW', '實名認證', '保存實名認證設置'],
+    ['en-US', 'Identity verification', 'Save identity verification settings'],
+  ] as const)('labels the payment URL as identity verification without payment controls in %s', async (locale, tab, save) => {
+    await changeLocale(locale)
     authenticate()
     vi.spyOn(systemSettingsApi, 'get').mockReturnValue(new Promise(() => {}))
     mockUserSettings()
     renderWithProviders(<SystemGlobalSettingsPage initialTab="payment" />)
     const payment = await screen.findByTestId('system-settings-baseline-payment')
     expect(await within(payment).findByTestId('system-settings-identity-method')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: tab, selected: true })).toBeInTheDocument()
+    expect(within(payment).getByRole('button', { name: save })).toBeInTheDocument()
     expect(within(payment).queryByTestId('system-settings-payment-grid')).not.toBeInTheDocument()
     expect(within(payment).queryByTestId('system-settings-licensed-payment-methods')).not.toBeInTheDocument()
   })
