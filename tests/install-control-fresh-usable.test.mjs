@@ -3,7 +3,7 @@
 //   - install-control.sh check：单元、ready、signer-trust（启用时）、node-install-defaults、runtime-config.js、
 //     安装汇总 0600、origin-auth 权限、升级 runner、安装记录完成。
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -65,14 +65,35 @@ function installed(root, mutate = () => {}) {
   const upgradeTrust = '{"schema":"upgrade-trust"}'
   writeFileSync(p('data/downloads/edge-agent/upgrade-trust.json'), upgradeTrust)
   const digest = sha(upgradeTrust)
+  const artifact = 'a'.repeat(64), commit = 'b'.repeat(40), tree = 'c'.repeat(40), runner = 'd'.repeat(64)
+  const release = p('native/releases', artifact)
+  mkdirSync(join(release, 'bin'), { recursive: true })
+  symlinkSync(release, p('native/current'))
+  writeFileSync(join(release, 'release.manifest.json'), JSON.stringify({ version: '1.0.68', source: { commit, tree } }))
+  writeFileSync(join(release, 'bin/control-api'), `#!/bin/sh
+[ "$1" != converge-units ] || exit 0
+echo "$*" >>"${root}/verify.log"
+[ "$*" = "verify-native-upgrade --installation-id 3ff48781-a368-40d0-abb0-c352912e3360 --version 1.0.68 --source-commit ${commit} --source-tree ${tree} --artifact-sha256 ${artifact} --runner-sha256 ${runner}" ] &&
+  [ ! -e "${root}/reject-proof" ]
+`, { mode: 0o755 })
+  writeFileSync(p('bin/sha256sum'), `#!/bin/sh
+if [ "$1" = /usr/local/libexec/cdnca/native-control-upgrade-runner ]; then echo '${runner}  runner'; else exec env PATH="\${PATH#*:}" sha256sum "$@"; fi
+`, { mode: 0o755 })
+  writeFileSync(p('bin/ps'), `#!/bin/sh
+if [ -e "${root}/old-process" ]; then echo 90; else echo '   3'; fi
+`, { mode: 0o755 })
+  writeFileSync(p('bin/sleep'), `#!/bin/sh
+echo "$1" >>"${root}/wait.log"
+[ ! -f "${root}/run/next.json" ] || mv "${root}/run/next.json" "${root}/run/status.json"
+`, { mode: 0o755 })
   const files = {
-    'etc/control.env': 'PAYMENT_CHANNELS_NOTIFY_BASE=https://console.example\nLICENSE_SERVICE_URL=https://auth.example\nEDGE_SIGNER_TRUST_ENABLED=true\n',
+    'etc/control.env': 'CONTROL_INSTALLATION_ID=3ff48781-a368-40d0-abb0-c352912e3360\nPAYMENT_CHANNELS_NOTIFY_BASE=https://console.example\nLICENSE_SERVICE_URL=https://auth.example\nEDGE_SIGNER_TRUST_ENABLED=true\n',
     'etc/nginx.conf': `    include ${root}/etc/origin-auth.conf;\n        listen 443 ssl http2;\n`,
     'etc/origin-auth.conf': 'map ...',
     'etc/origin-auth.secret': 'x'.repeat(64),
     'summary.txt': 'summary',
     'state/state': 'schema=cdnca.control-install-state/v1\nstep=done\n',
-    'run/status.json': '{"ready":true,"reason":"ready"}',
+    'run/status.json': JSON.stringify({ schema: 'cdnca.native-management.runner-status/v1', runner_pid: 77, phase: 'idle', busy: false, ready: true, reason: 'ready' }),
     'web/signer-trust.json': trust,
     'web/node-install-defaults': `upgrade_trust_sha256=${digest}\ngateway_enrollment_address=console.example:29402\ngateway_address=console.example:20407\ngateway_server_name=console.example\ndownload_fallback_origin=https://auth.example\n`,
     'web/runtime-config.js': `window.__CDNCA_GATEWAY_ADDRESS__ = "console.example:20407";\nwindow.__CDNCA_NODE_UPGRADE_TRUST_SHA256__ = "${digest}";\n`,
@@ -87,7 +108,11 @@ function installed(root, mutate = () => {}) {
   writeFileSync(p('bin/systemctl'), `#!/usr/bin/env bash
 case "$1" in
   is-active) shift; [ "$1" = --quiet ] && shift; [ ! -e "${root}/inactive-$1" ] ;;
-  show) if [ -e "${root}/units/cdnca-control-api.service.d/60-optional.conf" ]; then echo "${root}/etc/control.env (ignore_errors=no) ${root}/etc/optional.env (ignore_errors=no)"; else echo "${root}/etc/control.env (ignore_errors=no)"; fi ;;
+  show) if [[ "$*" == *MainPID* ]]; then
+      if [ -e "${root}/inactive-cdnca-native-control-upgrade-runner" ]; then echo 0; else echo 77; fi
+      exit 0
+    fi
+    if [ -e "${root}/units/cdnca-control-api.service.d/60-optional.conf" ]; then echo "${root}/etc/control.env (ignore_errors=no) ${root}/etc/optional.env (ignore_errors=no)"; else echo "${root}/etc/control.env (ignore_errors=no)"; fi ;;
   *) exit 0 ;;
 esac
 `, { mode: 0o755 })
@@ -114,9 +139,43 @@ cat "$f"
     OPTIONAL_DROPIN: p('units/cdnca-control-api.service.d/60-optional.conf'), ORIGIN_AUTH_CONF: p('etc/origin-auth.conf'),
     ORIGIN_AUTH_SECRET_FILE: p('etc/origin-auth.secret'), PLUGIN_RUNTIME_DIR: p('etc/plugin-runtime'), UPGRADE_STATUS_FILE: p('run/status.json'),
     CHECK_OWNER_UID: uid, SERVICE_NAME: 'cdnca-control-api', GATEWAY_SERVICE_NAME: 'cdnca-agent-gateway',
-    NATS_SERVICE_NAME: 'cdnca-control-nats', WEB_SERVICE_NAME: 'cdnca-control-web', INSTALL_LANG: 'zh' }
-  return bash(root, ['log', 'warn', 'fail', 'file_owner_mode', 'check_env_value', 'check_fetch', 'check_gateway_endpoints_value', 'check_node_install_defaults_lines', 'check_port_listening', 'check_gateway_entry', 'gateway_direct_ports_hint', 'check_main'], 'check_main', env)
+    NATS_SERVICE_NAME: 'cdnca-control-nats', WEB_SERVICE_NAME: 'cdnca-control-web', INSTALL_LANG: 'zh', NATIVE_ROOT: p('native') }
+  return bash(root, ['log', 'warn', 'fail', 'file_owner_mode', 'check_env_value', 'check_fetch', 'check_gateway_endpoints_value', 'check_node_install_defaults_lines', 'check_port_listening', 'check_gateway_entry', 'gateway_direct_ports_hint', 'check_upgrade_runner', 'check_main'], 'check_main', env)
 }
+
+test('runner check waits only for a new process to publish its first confirmed heartbeat', () => {
+  for (const state of ['pending', 'missing', 'previous']) withRoot((root) => {
+    const result = installed(root, (p) => {
+      const ready = readFileSync(p('run/status.json'), 'utf8')
+      writeFileSync(p('run/next.json'), ready)
+      if (state === 'missing') rmSync(p('run/status.json'))
+      else writeFileSync(p('run/status.json'), JSON.stringify({ ...JSON.parse(ready), ...(state === 'previous'
+        ? { runner_pid: 76 } : { ready: false, reason: 'control_upgrade_runner_unconfirmed' }) }))
+    })
+    assert.equal(result.status, 0, state + result.stdout + result.stderr)
+    assert.equal(readFileSync(join(root, 'wait.log'), 'utf8'), '2\n')
+    assert.match(readFileSync(join(root, 'verify.log'), 'utf8'), /^verify-native-upgrade /)
+  })
+})
+
+test('runner check never accepts stale proof and bounds only the startup wait', () => {
+  for (const state of ['ready', 'invalid proof', 'old-process', 'busy', 'unverified', 'stopped', 'timeout']) withRoot((root) => {
+    const result = installed(root, (p) => {
+      const file = p('run/status.json'), status = JSON.parse(readFileSync(file, 'utf8'))
+      if (state === 'invalid proof') writeFileSync(p('reject-proof'), '')
+      if (state === 'stopped') writeFileSync(p('inactive-cdnca-native-control-upgrade-runner'), '')
+      if (state === 'old-process') writeFileSync(p('old-process'), '')
+      if (state === 'old-process' || state === 'timeout') status.runner_pid--
+      if (state === 'busy') Object.assign(status, { busy: true, phase: 'draining', ready: false, reason: 'control_upgrade_draining' })
+      if (state === 'unverified') Object.assign(status, { ready: false, reason: 'control_upgrade_current_release_unverified' })
+      writeFileSync(file, JSON.stringify(status))
+    })
+    assert.equal(result.status, state === 'ready' ? 0 : 1, state + result.stdout + result.stderr)
+    if (state !== 'ready') assert.match(result.stdout, /FAIL .*升级 runner/, state)
+    if (state === 'timeout') assert.equal(readFileSync(join(root, 'wait.log'), 'utf8'), '2\n'.repeat(5))
+    else assert.throws(() => statSync(join(root, 'wait.log')), { code: 'ENOENT' }, state)
+  })
+})
 
 test('check passes on a complete fresh installation', () => withRoot((root) => {
   const result = installed(root)
@@ -157,7 +216,7 @@ test('check accepts installs without origin auth or signer trust (community buil
   const result = installed(root, (p) => {
     rmSync(p('etc/origin-auth.conf')); rmSync(p('etc/origin-auth.secret'))
     writeFileSync(p('etc/nginx.conf'), '        listen 443 ssl http2;\n')
-    writeFileSync(p('etc/control.env'), 'PAYMENT_CHANNELS_NOTIFY_BASE=https://console.example\nEDGE_SIGNER_TRUST_ENABLED=false\n', { mode: 0o600 })
+    writeFileSync(p('etc/control.env'), 'CONTROL_INSTALLATION_ID=3ff48781-a368-40d0-abb0-c352912e3360\nPAYMENT_CHANNELS_NOTIFY_BASE=https://console.example\nEDGE_SIGNER_TRUST_ENABLED=false\n', { mode: 0o600 })
     rmSync(p('web/signer-trust.json'))
   })
   assert.equal(result.status, 0, result.stdout + result.stderr)
@@ -169,7 +228,7 @@ test('check reads the console origin from CONTROL_ORIGIN (community control.env)
   const result = installed(root, (p) => {
     rmSync(p('etc/origin-auth.conf')); rmSync(p('etc/origin-auth.secret'))
     writeFileSync(p('etc/nginx.conf'), '        listen 443 ssl http2;\n')
-    writeFileSync(p('etc/control.env'), 'CONTROL_ORIGIN=https://console.example\nEDGE_SIGNER_TRUST_ENABLED=false\n', { mode: 0o600 })
+    writeFileSync(p('etc/control.env'), 'CONTROL_INSTALLATION_ID=3ff48781-a368-40d0-abb0-c352912e3360\nCONTROL_ORIGIN=https://console.example\nEDGE_SIGNER_TRUST_ENABLED=false\n', { mode: 0o600 })
     rmSync(p('web/signer-trust.json'))
   })
   assert.equal(result.status, 0, result.stdout + result.stderr)

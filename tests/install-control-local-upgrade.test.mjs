@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import test from 'node:test'
 
 const source = readFileSync(new URL('../scripts/install-control.sh', import.meta.url), 'utf8')
@@ -36,18 +36,18 @@ test('upgrade refuses a host without an installation and reports an installed re
   assert.match(upgrade, /if \[ "\$commit" = "\$current_commit" \]; then/)
 })
 
-test('upgrade adds the node package source only when the installation has none', async () => {
+test('upgrade adds the node package source only when the installation has none', async (t) => {
   const { execFileSync } = await import('node:child_process')
-  const { mkdtempSync, writeFileSync, readFileSync: read } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
   const functions = [source.match(/^check_env_value\(\) \{.*\}$/m)[0], block('upgrade_node_downloads_source')].join('\n')
   const directory = mkdtempSync(join(tmpdir(), 'lu-env-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
   const run = (content, server) => {
     const env = join(directory, 'control.env')
     writeFileSync(env, content)
     const result = execFileSync('bash', ['-c', `${functions}\nupgrade_node_downloads_source "$1" "$2"`, 'test', env, server]).toString().trim()
-    return { result, env: read(env, 'utf8') }
+    return { result, env: readFileSync(env, 'utf8') }
   }
   const server = 'https://www.cdnca.com/downloads/ce'
   // Installation from an earlier community installer: no source line, empty license URL.
