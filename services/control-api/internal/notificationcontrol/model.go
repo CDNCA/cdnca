@@ -46,8 +46,6 @@ var supportedEventTypes = [...]string{
 	"node.line_group.primary_ip_restored",
 	// 347: ACME HTTP-01 epoch drift (internal/acmehttp01).
 	"acme.http01.epoch_drift",
-	// 416: aggregated edge scheduling alerts (internal/aggregatededge).
-	"aggregated_edge.schedule.alert",
 	// 421: node kernel ban security events (internal/autodefense).
 	"node.security.event",
 	// 448: WAF automatic bans (internal/securityban waf_ban_alerts.go).
