@@ -224,7 +224,7 @@ function joinValues(values: string[], language: string, placeholder: string): st
 }
 
 // 按实测内容宽度（14px 字号，单元格左右内边距各 8px）规划的列宽。1440 下表格可用
-// 约 1100（Windows 竖向滚动条再占 17），管理员与租户合计都按 1080 排，1440 起不出横向滚动，
+// 约 1100（Windows 竖向滚动条再占 17），英文操作列为 Manage 多留 32px，
 // 更宽时各列按比例放宽。1280 下可用约 940，保留横向滚动，操作列固定在右侧。
 // 域名、CNAME、源站、分组、区域放不下时省略并悬浮看全。
 const siteListColumnWidths = {
@@ -238,13 +238,13 @@ const siteListColumnWidths = {
   region: 74,
   status: 66,
   createdAt: 90,
-  actions: 76,
+  actions: (language: string) => language === 'en-US' ? 108 : 76,
 } as const
 
-function siteListTableWidth(role: 'admin' | 'user'): number {
+function siteListTableWidth(role: 'admin' | 'user', language: string): number {
   const w = siteListColumnWidths
   return w.selection + w.id + w.domain[role] + w.cname[role] + w.https + w.originListen[role] + w.group +
-    (role === 'admin' ? w.region : 0) + w.status + w.createdAt + w.actions
+    (role === 'admin' ? w.region : 0) + w.status + w.createdAt + w.actions(language)
 }
 
 function displayDate(value: string, language: string, placeholder: string): string {
@@ -2718,7 +2718,7 @@ function SiteListPageSession({
       {
         title: t('columns.actions'),
         key: 'actions',
-        width: siteListColumnWidths.actions,
+        width: siteListColumnWidths.actions(language),
         fixed: 'right',
         render: (_, item) => {
           const tenantLocked = role === 'user' && item.lock.locked
@@ -3341,7 +3341,7 @@ function SiteListPageSession({
                   : undefined
               }
               tableLayout="fixed"
-              scroll={{ x: siteListTableWidth(role) }}
+              scroll={{ x: siteListTableWidth(role, language) }}
             />
           </div>
           <Pagination

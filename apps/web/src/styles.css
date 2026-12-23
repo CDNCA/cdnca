@@ -5145,6 +5145,11 @@ body.i-theme-dark {
     display: none;
   }
 
+  .site-toolbar .cdnca-adv-filters-actions {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
   .site-toolbar-more-popup .ant-dropdown-menu-item.site-more-mobile-only {
     display: flex !important;
   }
