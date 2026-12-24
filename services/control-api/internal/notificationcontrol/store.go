@@ -640,7 +640,19 @@ func (s *Store) PutTemplate(ctx context.Context, actor Actor, templateID string,
 }
 
 func (s *Store) GetSubscription(ctx context.Context, actor Actor, eventType string) (Subscription, error) {
-	result := Subscription{EventType: eventType}
+	items, err := s.ListSubscriptions(ctx, actor, []string{eventType})
+	if errors.Is(err, ErrInvalidInput) && !SupportedEventType(eventType) {
+		return Subscription{}, ErrNotFound
+	}
+	if err != nil {
+		return Subscription{}, err
+	}
+	return items[0], nil
+}
+
+// ListSubscriptions returns only this member's choices in the requested order.
+func (s *Store) ListSubscriptions(ctx context.Context, actor Actor, events []string) ([]Subscription, error) {
+	var items []Subscription
 	permissionDenied := false
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if authErr := authorizeRead(ctx, tx, actor, "", s.now()); authErr != nil {
@@ -666,24 +678,77 @@ func (s *Store) GetSubscription(ctx context.Context, actor Actor, eventType stri
 			permissionDenied = true
 			return nil
 		}
-		if !SupportedEventType(eventType) {
-			return ErrNotFound
+
+		if len(events) == 0 || len(events) > 32 {
+			return ErrInvalidInput
 		}
-		if err := readSubscription(ctx, tx, actor, eventType, false, &result); err != nil {
+		for i, event := range events {
+			if !SupportedEventType(event) || slices.Contains(events[:i], event) {
+				return ErrInvalidInput
+			}
+		}
+		if len(events) == 1 {
+			items = []Subscription{{EventType: events[0]}}
+			if err := readSubscription(ctx, tx, actor, events[0], false, &items[0]); err != nil {
+				return err
+			}
+			if err := readContactBinding(ctx, tx, actor, &items[0]); err != nil {
+				return err
+			}
+			return s.subscriptionSupport(ctx, tx, &items[0])
+		}
+		var common Subscription
+		if err := readContactBinding(ctx, tx, actor, &common); err != nil {
 			return err
 		}
-		if err := readContactBinding(ctx, tx, actor, &result); err != nil {
+		if err := s.subscriptionSupport(ctx, tx, &common); err != nil {
 			return err
 		}
-		return s.subscriptionSupport(ctx, tx, &result)
+		rows, err := tx.Query(ctx, `SELECT e.event_type, s.revision, COALESCE(s.sms_enabled,false), COALESCE(s.email_enabled,false),
+			COALESCE(s.inbox_enabled,true), COALESCE(p.supported,false), COALESCE((to_jsonb(p)->>'default_sms')::boolean,false),
+			COALESCE((to_jsonb(p)->>'default_email')::boolean,false)
+			FROM unnest($3::text[]) WITH ORDINALITY e(event_type,ord)
+			LEFT JOIN notification_subscriptions s ON s.event_type=e.event_type AND s.scope_id=$1 AND s.user_id=$2
+			LEFT JOIN notification_event_policies p ON p.event_type=e.event_type AND s.revision IS NULL ORDER BY e.ord`, actor.ScopeID, actor.UserID, events)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		items = make([]Subscription, 0, len(events))
+		for rows.Next() {
+			item := common
+			var revision *int64
+			var inbox, supported, sms, email bool
+			if err := rows.Scan(&item.EventType, &revision, &item.SMSEnabled, &item.EmailEnabled, &inbox, &supported, &sms, &email); err != nil {
+				return err
+			}
+			if revision != nil {
+				item.Revision = *revision
+			} else {
+				item.SMSEnabled, item.EmailEnabled = notification.DefaultChannels(item.EventType, supported, sms, email)
+			}
+			if ticketInboxEvent(item.EventType) {
+				item.InboxEnabled = &inbox
+			}
+			item.SMSEnabled = item.SMSEnabled && item.SMSSupported
+			item.EmailEnabled = item.EmailEnabled && item.EmailSupported
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(items) != len(events) {
+			return errors.New("incomplete subscription rows")
+		}
+		return nil
 	})
 	if err != nil {
-		return Subscription{}, fmt.Errorf("get notification subscription: %w", err)
+		return nil, fmt.Errorf("get notification subscription: %w", err)
 	}
 	if permissionDenied {
-		return Subscription{}, fmt.Errorf("get notification subscription: %w", ErrPermissionDenied)
+		return nil, fmt.Errorf("get notification subscription: %w", ErrPermissionDenied)
 	}
-	return result, nil
+	return items, nil
 }
 
 func (s *Store) UpdateSubscription(ctx context.Context, actor Actor, eventType string, request UpdateSubscriptionRequest) (Subscription, error) {

@@ -164,10 +164,6 @@ func (s *SupplyGroups) Put(ctx context.Context, actor SupplyActor, w SupplyGroup
 		name == "" || len([]rune(name)) > 100 {
 		return SupplyGroup{}, ErrSupplyInvalid
 	}
-	nodes, err := s.loadNodes(ctx, actor.ScopeID, ids)
-	if err != nil {
-		return SupplyGroup{}, err
-	}
 	// Only nodes the seller adds are checked: one already in the group keeps
 	// its place (removing other nodes or refreshing must not be blocked),
 	// and its endpoint takes its current IP 归属 either way.
@@ -182,6 +178,12 @@ func (s *SupplyGroups) Put(ctx context.Context, actor SupplyActor, w SupplyGroup
 		} else if !errors.Is(err, nodescheduler.ErrNotFound) {
 			return SupplyGroup{}, mapSchedulerError(err)
 		}
+	}
+	// A removal can keep disabled members already in the group. Never add one.
+	removal := len(ids) < len(current) && !slices.ContainsFunc(ids, func(id uuid.UUID) bool { return !current[id] })
+	nodes, err := s.loadNodes(ctx, actor.ScopeID, ids, removal)
+	if err != nil {
+		return SupplyGroup{}, err
 	}
 	if unmapped := unmappedNodes(nodes, func(id uuid.UUID) bool { return !current[id] }); len(unmapped) > 0 {
 		return SupplyGroup{}, &LocationUnmappedError{Nodes: unmapped}
@@ -280,14 +282,15 @@ func mapSchedulerError(err error) error {
 }
 
 // loadNodes reads the selected platform nodes with their primary address
-// (IPv4 first) and IP location; every one must be active and public.
-func (s *SupplyGroups) loadNodes(ctx context.Context, platform uuid.UUID, ids []uuid.UUID) ([]SupplyGroupNode, error) {
+// (IPv4 first) and IP location. Only a strict removal can retain disabled nodes.
+func (s *SupplyGroups) loadNodes(ctx context.Context, platform uuid.UUID, ids []uuid.UUID, removal bool) ([]SupplyGroupNode, error) {
 	rows, err := s.pool.Query(ctx, `SELECT node.id, node.name, COALESCE(host(node.ipv4), host(node.ipv6), ''),
 			COALESCE(NULLIF(node.management_settings#>>'{ip_location,country_code}',''), node.region),
 			COALESCE(node.management_settings#>>'{ip_location,isp}','')
 		FROM nodes node JOIN access_scopes scope ON scope.id=node.scope_id AND scope.kind='platform'
-		WHERE node.scope_id=$1 AND node.id=ANY($2::uuid[]) AND node.admin_state='active'
-		ORDER BY node.id`, platform, ids)
+		WHERE node.scope_id=$1 AND node.id=ANY($2::uuid[])
+			AND (node.admin_state='active' OR ($3 AND node.admin_state='disabled'))
+		ORDER BY node.id`, platform, ids, removal)
 	if err != nil {
 		return nil, err
 	}

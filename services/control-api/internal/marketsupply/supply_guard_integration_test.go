@@ -92,6 +92,11 @@ func TestKeepOneOnlineNodeWhileNormalSubscribers(t *testing.T) {
 		}
 	}
 
+	// Presence may still say online between the last heartbeat and the offline sweep.
+	exec(t, pool, `UPDATE node_presence SET status='online', offline_since=NULL, online_since=now()-interval '2 minutes', last_seen_at=now()-interval '46 seconds' WHERE node_id=$1`, offline)
+	wantInUse(setState(online, node.StateDisabled, "ml18b-stale-heartbeat"), "stale heartbeat")
+	exec(t, pool, `UPDATE node_presence SET status='offline', offline_since=now(), online_since=NULL WHERE node_id=$1`, offline)
+
 	// The last online node cannot be removed from the group (only the offline node left), nor the selection emptied.
 	_, err = groups.Put(ctx, seller, SupplyGroupWrite{GroupID: group.ID, ExpectedRevision: group.Revision, Name: "ML18b",
 		NodeIDs: []uuid.UUID{offline}, IdempotencyKey: "ml18b-remove", RequestID: "ml18b-remove"})

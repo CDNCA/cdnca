@@ -489,6 +489,15 @@ function putTemplate(
     })
 }
 
+function listSubscriptions(accessToken: string, events: readonly AccountNotificationEventType[]) {
+  const params = new URLSearchParams()
+  for (const event of events) params.append('event_type', event)
+  return request(accessToken, `/v1/account/notification-subscriptions?${params}`, 200,
+    (response): response is { items: NotificationSubscription[] } => isRecord(response) && hasExactKeys(response, ['items']) &&
+      Array.isArray(response.items) && response.items.length === events.length && response.items.every((item, index) =>
+        isNotificationSubscription(item) && item.event_type === events[index]))
+}
+
 function getSubscription(accessToken: string, eventType: AccountNotificationEventType) {
   return request(accessToken,
     `/v1/account/notification-subscriptions/${encodeURIComponent(eventType)}`, 200,
@@ -581,7 +590,7 @@ async function listDeliveryAttempts(accessToken: string, outboxID: string) {
 
 export const notificationsApi = {
   getChannels, putChannels, getDeliveryPolicy, putDeliveryPolicy, listTemplates, putTemplate,
-  getSubscription, putSubscription, getRuntimeHealth, listOwnMessages,
+  listSubscriptions, getSubscription, putSubscription, getRuntimeHealth, listOwnMessages,
   listDeliveries, listDeliveryAttempts,
 }
 

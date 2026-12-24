@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -72,6 +73,8 @@ func (h *Handler) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/admin/notifications/policy", h.updateDeliveryPolicy)
 	mux.HandleFunc("GET /v1/admin/notifications/templates", h.listTemplates)
 	mux.HandleFunc("PUT /v1/admin/notifications/templates/{template_id}/versions/{version}/{channel}", h.putTemplate)
+	mux.HandleFunc("GET /v1/account/notification-subscriptions", h.listSubscriptions)
+	mux.HandleFunc("/v1/account/notification-subscriptions", methodNotAllowed("GET"))
 	mux.HandleFunc("GET /v1/account/notification-subscriptions/{event_type}", h.getSubscription)
 	mux.HandleFunc("PUT /v1/account/notification-subscriptions/{event_type}", h.updateSubscription)
 	mux.HandleFunc("GET /v1/admin/notifications/deliveries", h.listDeliveryLogs)
@@ -207,6 +210,29 @@ func (h *Handler) putTemplate(w http.ResponseWriter, r *http.Request) {
 			Subject: *body.Subject, Body: *body.Body, Variables: *body.Variables,
 		}, requestID(r))
 	h.writeValue(w, r, value, err, -1)
+}
+
+type subscriptionReader interface {
+	ListSubscriptions(context.Context, notificationcontrol.Actor, []string) ([]notificationcontrol.Subscription, error)
+}
+
+func (h *Handler) listSubscriptions(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.actor(w, r)
+	if !ok {
+		return
+	}
+	service, ok := h.service.(subscriptionReader)
+	if !ok {
+		writeError(w, r, http.StatusNotFound, "notification_not_found")
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	events := query["event_type"]
+	if err != nil || len(query) != 1 {
+		events = nil
+	}
+	items, err := service.ListSubscriptions(r.Context(), actor, events)
+	h.writeValue(w, r, map[string]any{"items": items}, err, -1)
 }
 
 func (h *Handler) getSubscription(w http.ResponseWriter, r *http.Request) {

@@ -42,7 +42,9 @@ export function OfferDetailDrawer({ offer, onClose }: { offer: MarketOfferListin
     }
   }
   const grade = (g: string) => (g ? g.toUpperCase() : t('detail.gradeNone'))
-  const data = nodes.data
+  // Only a fresh response may supersede a sold-out listing.
+  const soldOut = (offer?.node_count ?? offer?.quality?.serving_nodes) === 0
+  const data = soldOut && (!nodes.isFetchedAfterMount || nodes.isError) ? undefined : nodes.data
   return (
     <Drawer open={!!offer} onClose={onClose} width="min(880px, 100vw)" title={offer ? t('detail.title', { name: offer.name }) : ''} destroyOnHidden>
       {offer ? <Space direction="vertical" size="middle" style={{ width: '100%' }}>

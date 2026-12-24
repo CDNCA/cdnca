@@ -1348,6 +1348,7 @@ func (s *Server) Handler() http.Handler {
 			"/v1/admin/notifications/deliveries/{outbox_id}/attempts",
 			"/v1/admin/notifications/messages",
 			"/v1/account/notification-messages",
+			"/v1/account/notification-subscriptions",
 			"/v1/account/notification-subscriptions/{event_type}",
 		} {
 			mux.Handle(pattern, http.HandlerFunc(s.handleNotification))

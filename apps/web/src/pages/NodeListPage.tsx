@@ -51,6 +51,7 @@ import {
 } from '../api/nodes'
 import { nodeIPLocationFields, type NodeIPLocationField } from '../api/nodes'
 import { nodeSchedulingApi, type NodeLineGroup } from '../api/nodeScheduling'
+import { marketAccess } from '../api/marketAccess'
 import { supplyInUse } from '../api/marketSupplier'
 import { nodeMonitoringApi, type NodeMonitoringLatest, type NodeMonitoringLatestBatch } from '../api/nodeMonitoring'
 import { nodeInstallationTicketsApi } from '../api/nodeInstallationTickets'
@@ -1956,6 +1957,8 @@ function NodeListContent({
   const [regionBatchPending, setRegionBatchPending] = useState(false)
   const [regionBatchResults, setRegionBatchResults] = useState<RegionBatchResult[] | null>(null)
   const [writeError, setWriteError] = useState<ApiError | null>(null)
+  const [supplyConflict, setSupplyConflict] = useState<{ error: ApiError; nodeID: string } | null>(null)
+  const canSell = useSessionStore((state) => marketAccess(state.principal).sell)
   // A create/update refusal naming a field: the form stays open with it marked.
   const [fieldError, setFieldError] = useState<ApiError | null>(null)
   const [retryAttempt, setRetryAttempt] = useState<RetryAttempt | null>(() => restoredUpdate.record?.phase === 'unknown'
@@ -2221,6 +2224,49 @@ function NodeListContent({
   }
 
   const refreshNodes = () => queryClient.invalidateQueries({ queryKey: queryPrefix })
+  const supplyReasons = canManage && canSell && supplyConflict?.error === writeError
+    ? writeError?.nodeInUse?.filter((reason) => reason.kind === 'market_supply' && reason.id) ?? [] : []
+  const removable = [...new Set(supplyReasons.flatMap((reason) => reason.id && (reason.group_nodes ?? 0) > 1 ? [reason.id] : []))]
+  const removing = useRef(false)
+  const [removingSupply, setRemovingSupply] = useState(false)
+  const removeSupply = async () => {
+    if (!supplyConflict || !removable.length || removing.current) return
+    const { nodeID, error } = supplyConflict
+    const access = () => marketAccess(useSessionStore.getState().principal).sell && currentSessionAccess('manage')
+    removing.current = true
+    setRemovingSupply(true)
+    try {
+      const { marketApi } = await import('../api/market')
+      const token = access()
+      if (!token) return
+      const results = await marketApi.removeSupplyNodes(token, removable, [nodeID]).catch(() => null)
+      const fresh = access()
+      if (!fresh) return
+      const groups = await Promise.all(removable.map((id) => marketApi.supplyGroup(fresh, id).catch(() => null)))
+      if (!access()) return
+      const verified = results?.length === removable.length && removable.every((id, index) => {
+        const result = results.find((item) => item.group_id === id)
+        const group = groups[index]
+        return result && ((result.status === 'updated' && result.removed.length === 1 && result.removed[0] === nodeID) ||
+          (result.status === 'unchanged' && result.removed.length === 0)) && group?.id === id && group.nodes.length > 0 &&
+          group.nodes.every((node) => node.node_id && node.node_id !== nodeID)
+      })
+      if (verified) messageApi.success(t('inUse.removed'))
+      else if (results?.some((item) => item.status === 'failed' && ['supply_needs_node', 'supply_keeps_online_node'].includes(item.error ?? ''))) {
+        feedback.warning(t('inUse.replace'))
+      } else feedback.warning(t('inUse.unconfirmed'))
+    } catch {
+      if (access()) feedback.warning(t('inUse.unconfirmed'))
+    } finally {
+      removing.current = false
+      setRemovingSupply(false)
+      if (access()) {
+        setWriteError((current) => current === error ? null : current)
+        void refreshNodes()
+        void queryClient.invalidateQueries({ queryKey: ['nodeMarket'] })
+      }
+    }
+  }
 
   const refreshing = query.isFetching || (canViewLineGroups && lineGroupsQuery.isFetching) ||
     (bandwidthEnabled && (bandwidthQuery.isFetching || monitoringQuery.isFetching))
@@ -2403,6 +2449,9 @@ function NodeListContent({
         setRetryAttempt(null)
         setUpdateRecord(null)
       } else setUpdateStorageBlocked(true)
+      if (cleared && attempt.request.input.admin_state === 'retired' && apiError.code === 'node_in_use' && apiError.nodeInUse) {
+        setSupplyConflict({ error: apiError, nodeID: attempt.request.item.id })
+      }
       setWriteError(apiError)
       if (!unknown) handleKnownConflict(apiError)
       if (cleared && submitErrorFields(apiError).length > 0) {
@@ -3161,7 +3210,13 @@ function NodeListContent({
           action={<Button size="small" loading={readingUpdate} disabled={!canManage}
             onClick={() => void readbackNodeUpdate(updateRecord)}>{t('updateRetry.readback')}</Button>} />
       ) : (writeError || retryAttempt?.kind === 'update') && !formOpen && !tokenModalOpen ? (
-        (retryAttempt ? <OutcomeUnknown title={t('errors.outcomeUnknown')} detail={t('errors.retryDescription')} action={<Button size="small" loading={retryPending} disabled={!canManage} onClick={retry}>{t('actions.retrySameRequest')}</Button>} className="node-alert" /> : <FeedbackWhen title={errorMessage(writeError!, t)} onClose={() => setWriteError(null)} />)
+        (retryAttempt ? <OutcomeUnknown title={t('errors.outcomeUnknown')} detail={t('errors.retryDescription')} action={<Button size="small" loading={retryPending} disabled={!canManage} onClick={retry}>{t('actions.retrySameRequest')}</Button>} className="node-alert" /> : <FeedbackWhen title={errorMessage(writeError!, t)} onClose={() => setWriteError(null)}
+          action={supplyReasons.length ? <>
+            {removable.length ? <Button loading={removingSupply} onClick={() => void removeSupply()}>
+              {removable.length === 1 ? t('inUse.remove') : t('inUse.removeMany', { count: removable.length })}
+            </Button> : null}
+            {supplyReasons.length > removable.length ? <Link to="/sys/node-market?tab=sell">{t('inUse.manage')}</Link> : null}
+          </> : undefined} />)
       ) : null}
 
       {nodeTab !== 'regions' && nodeTab !== 'ssh' && query.isError ? (

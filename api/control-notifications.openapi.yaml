@@ -221,6 +221,37 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '405': { $ref: '#/components/responses/Error' }
         '500': { $ref: '#/components/responses/Error' }
+  /v1/account/notification-subscriptions:
+    get:
+      summary: Read the current user's subscriptions in request order
+      operationId: listNotificationSubscriptions
+      x-summary-zh: "按请求顺序批量读取本人的事件订阅"
+      security: [{ bearerAuth: [] }]
+      x-required-permissions: []
+      parameters:
+        - name: event_type
+          in: query
+          required: true
+          style: form
+          explode: true
+          schema: { type: array, minItems: 1, maxItems: 32, uniqueItems: true, items: { type: string } }
+      responses:
+        '200':
+          description: Subscription choices with individual revisions
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items: { type: array, minItems: 1, maxItems: 32, items: { $ref: '#/components/schemas/Subscription' } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '405': { $ref: '#/components/responses/Error' }
+        '500': { $ref: '#/components/responses/Error' }
   /v1/account/notification-subscriptions/{event_type}:
     parameters: [{ $ref: '#/components/parameters/EventType' }]
     get:

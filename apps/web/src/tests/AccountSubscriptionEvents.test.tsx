@@ -1,6 +1,8 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ApiError } from '../api/auth'
+import { notificationsApi } from '../api/notifications'
 import { useSessionStore } from '../auth/session'
 import AccountSubscriptionsPage from '../pages/AccountSubscriptionsPage'
 import { authResponse, principal } from '../test/fixtures'
@@ -13,6 +15,9 @@ function json(body: unknown, status = 200): Response {
 const subscription = (event_type: string, revision = 0, supported = { sms: true, email: true }) => ({ event_type, sms_enabled: false, email_enabled: false,
   sms_supported: supported.sms, email_supported: supported.email, revision, changed: false })
 
+beforeEach(() => {
+  vi.spyOn(notificationsApi, 'listSubscriptions').mockRejectedValue(new ApiError('Not Found', 404, 'not_found'))
+})
 afterEach(() => vi.unstubAllGlobals())
 
 // fix-notifsub：公告与其余事件在"更多消息类型"折叠区里，默认收起。

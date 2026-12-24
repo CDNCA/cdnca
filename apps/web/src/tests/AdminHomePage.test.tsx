@@ -373,7 +373,7 @@ describe('AdminHomePage', () => {
     expect(parsed.pathname).toBe('/v1/admin/dashboard')
     expect(Object.fromEntries(parsed.searchParams)).toEqual({ range: 'seven_days', timezone: 'Asia/Shanghai', view: 'home' })
     expect(init).toEqual(expect.objectContaining({
-      credentials: 'include', headers: { Authorization: `Bearer ${accessToken}` }, signal: expect.any(AbortSignal),
+      credentials: 'include', headers: { Accept: 'application/json; node-health=2', Authorization: `Bearer ${accessToken}` }, signal: expect.any(AbortSignal),
     }))
     expect(screen.queryByText('暂无数据')).not.toBeInTheDocument()
     expect(screen.getByRole('region', { name: '运营数据' })).toHaveAttribute('data-dashboard-state', 'ready')
@@ -877,9 +877,24 @@ describe('AdminHomePage', () => {
     expect(await screen.findByText('3,456')).toBeInTheDocument()
     const statusCard = screen.getByRole('heading', { name: '系统状态' }).closest('section') as HTMLElement
     expect(within(statusCard).getByText('分析服务').parentElement).toHaveTextContent('暂不可用')
-    expect(within(statusCard).getByText('Agent状态').parentElement).toHaveTextContent('暂不可用')
+    expect(within(statusCard).getByText('Agent状态').parentElement).toHaveTextContent('部分离线')
     expect(within(statusCard).getByText('主控状态').parentElement).not.toHaveTextContent('暂不可用')
     expect(within(statusCard).getByText('1 个节点离线或超过 45 秒未上报心跳，请到节点列表查看')).toBeInTheDocument()
+  })
+
+  it('keeps disabled nodes separate and confirms a manual refresh even with unchanged data', async () => {
+    authenticateAdmin()
+    const dashboard = adminDashboard('seven_days')
+    Object.assign(dashboard.node_health.value, { total: 1, online_fresh: 1, stale_or_offline: 0, disabled: 2 })
+    const fetchSpy = mockDashboardFetch(dashboard)
+    renderWithProviders(<AdminHomePage />, ['/admin-home'])
+    const card = (await screen.findByRole('heading', { name: '系统状态' })).closest('section')!
+    expect(card).toHaveTextContent('在线 1/1')
+    expect(card).toHaveTextContent('已禁用 2')
+    expect(card).not.toHaveTextContent('未上报心跳')
+    await userEvent.setup().click(within(card).getByRole('button', { name: '立即检查' }))
+    expect(await within(card).findByText(/检查完成/)).toBeInTheDocument()
+    expect(dashboardFetchCalls(fetchSpy)).toHaveLength(2)
   })
 
   it('reports analytics as unavailable while acknowledged history is not yet prepared', async () => {
@@ -1510,7 +1525,7 @@ describe('AdminHomePage', () => {
     await user.click(within(refreshedRange).getByText('上个月'))
     await waitFor(() => expect(dashboardFetchCalls(fetchSpy)).toHaveLength(3))
     expect(dashboardFetchCalls(fetchSpy)[2][1]).toEqual(expect.objectContaining({
-      headers: { Authorization: 'Bearer refreshed-admin-dashboard-token' },
+      headers: { Accept: 'application/json; node-health=2', Authorization: 'Bearer refreshed-admin-dashboard-token' },
     }))
   })
 

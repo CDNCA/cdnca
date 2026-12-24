@@ -32,6 +32,7 @@ export type MarketAgreementKind = 'seller_terms' | 'plugin_developer_terms' | 'n
 export interface MarketAgreement { kind: MarketAgreementKind; version: string; body: string; note: string; published_at: string }
 export interface MarketOfferListing {
   id: string
+  node_count?: number
   seller_id: string
   name: string
   description: string

@@ -244,11 +244,6 @@ func readAdminFacts(ctx context.Context, tx pgx.Tx, actor Actor, query Query) (A
 		return AdminResponse{}, storageError(ctx, "read entitlement facts", err)
 	}
 	response.Entitlement = Available(entitlement)
-	nodeHealth, err := readNodeHealth(ctx, tx, query.AsOf)
-	if err != nil {
-		return AdminResponse{}, storageError(ctx, "read node health facts", err)
-	}
-	response.NodeHealth = Available(nodeHealth)
 	analyticsHealth, err := readAnalyticsHealth(ctx, tx)
 	if err != nil {
 		return AdminResponse{}, storageError(ctx, "read analytics health facts", err)
@@ -259,11 +254,12 @@ func readAdminFacts(ctx context.Context, tx pgx.Tx, actor Actor, query Query) (A
 		return AdminResponse{}, storageError(ctx, "read admin account security facts", err)
 	}
 	response.AccountSecurity = Available(accountSecurity)
-	network, err := readNetwork(ctx, tx, nil, query.AsOf)
+	network, nodeHealth, err := readNetwork(ctx, tx, nil, query.AsOf)
 	if err != nil {
 		return AdminResponse{}, storageError(ctx, "read admin network facts", err)
 	}
 	response.Network = Available(network)
+	response.NodeHealth = Available(nodeHealth)
 	return response, nil
 }
 
@@ -353,7 +349,7 @@ func (store *Store) Tenant(ctx context.Context, actor Actor, query Query) (Tenan
 	}
 	response.AccountSecurity = Available(accountSecurity)
 	if hasNodeRead {
-		network, err := readNetwork(ctx, tx, &actor.ScopeID, query.AsOf)
+		network, _, err := readNetwork(ctx, tx, &actor.ScopeID, query.AsOf)
 		if err != nil {
 			return TenantResponse{}, storageError(ctx, "read tenant network facts", err)
 		}
@@ -885,17 +881,23 @@ func readAccountSecurity(
 	return result, err
 }
 
-func readNetwork(ctx context.Context, tx pgx.Tx, scopeID *uuid.UUID, asOf time.Time) (NetworkStats, error) {
+func readNetwork(ctx context.Context, tx pgx.Tx, scopeID *uuid.UUID, asOf time.Time) (NetworkStats, NodeHealthStats, error) {
+	health := NodeHealthStats{FreshnessCutoffSeconds: uint32(NodeFreshnessCutoff / time.Second)}
 	result := NetworkStats{FreshnessCutoff: uint32(NodeFreshnessCutoff / time.Second), Regions: []NetworkRegionStats{}}
 	if err := tx.QueryRow(ctx, `SELECT count(node.id),
 		count(node.id) FILTER (WHERE node.admin_state='active'),
 		count(node.id) FILTER (WHERE presence.status='online' AND presence.last_seen_at >= $1),
-		count(node.id) FILTER (WHERE presence.node_id IS NULL OR presence.status<>'online' OR presence.last_seen_at < $1)
+		count(node.id) FILTER (WHERE presence.node_id IS NULL OR presence.status<>'online' OR presence.last_seen_at < $1),
+		count(*) FILTER (WHERE node.admin_state='disabled'),
+		count(*) FILTER (WHERE node.admin_state='active' AND presence.status='online' AND presence.last_seen_at >= $1),
+		count(*) FILTER (WHERE node.admin_state='active' AND presence.node_id IS NULL),
+		max(presence.last_seen_at) FILTER (WHERE node.admin_state='active')
 	FROM nodes node LEFT JOIN node_presence presence ON presence.node_id=node.id
 	WHERE ($2::uuid IS NULL OR node.scope_id=$2) AND node.admin_state<>'retired'`, asOf.Add(-NodeFreshnessCutoff), scopeID).Scan(
 		&result.NodesTotal, &result.NodesActive, &result.NodesOnline, &result.NodesStale,
+		&health.Disabled, &health.OnlineFresh, &health.PresenceMissing, &health.LatestLastSeenAt,
 	); err != nil {
-		return NetworkStats{}, err
+		return NetworkStats{}, NodeHealthStats{}, err
 	}
 	rows, err := tx.Query(ctx, `SELECT COALESCE(NULLIF(btrim(node.region),''),'unassigned') AS region,
 		count(node.id),count(node.id) FILTER (WHERE presence.status='online' AND presence.last_seen_at >= $1)
@@ -903,17 +905,20 @@ func readNetwork(ctx context.Context, tx pgx.Tx, scopeID *uuid.UUID, asOf time.T
 	WHERE ($2::uuid IS NULL OR node.scope_id=$2) AND node.admin_state<>'retired'
 	GROUP BY region ORDER BY count(node.id) DESC,region LIMIT 10`, asOf.Add(-NodeFreshnessCutoff), scopeID)
 	if err != nil {
-		return NetworkStats{}, err
+		return NetworkStats{}, NodeHealthStats{}, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var region NetworkRegionStats
 		if err := rows.Scan(&region.Region, &region.NodesTotal, &region.NodesOnline); err != nil {
-			return NetworkStats{}, err
+			return NetworkStats{}, NodeHealthStats{}, err
 		}
 		result.Regions = append(result.Regions, region)
 	}
-	return result, rows.Err()
+	// Only enabled nodes are expected to report. Inventory counts still include disabled nodes.
+	health.Total = result.NodesActive
+	health.StaleOrOffline = health.Total - health.OnlineFresh
+	return result, health, rows.Err()
 }
 
 func readAdminSubscriptions(ctx context.Context, tx pgx.Tx, asOf time.Time) (AdminSubscriptionStats, error) {
@@ -1215,19 +1220,6 @@ func entitlementNodeLimit(encoded []byte) (*int64, error) {
 		return nil, nil
 	}
 	return &limit, nil
-}
-
-func readNodeHealth(ctx context.Context, tx pgx.Tx, asOf time.Time) (NodeHealthStats, error) {
-	result := NodeHealthStats{FreshnessCutoffSeconds: uint32(NodeFreshnessCutoff / time.Second)}
-	err := tx.QueryRow(ctx, `SELECT count(node.id),
-		count(node.id) FILTER (WHERE presence.status='online' AND presence.last_seen_at >= $1),
-		count(node.id) FILTER (WHERE presence.node_id IS NULL OR presence.status<>'online' OR presence.last_seen_at < $1),
-		count(node.id) FILTER (WHERE presence.node_id IS NULL),max(presence.last_seen_at)
-	FROM nodes node LEFT JOIN node_presence presence ON presence.node_id=node.id
-	WHERE node.admin_state<>'retired'`, asOf.Add(-NodeFreshnessCutoff)).Scan(
-		&result.Total, &result.OnlineFresh, &result.StaleOrOffline, &result.PresenceMissing, &result.LatestLastSeenAt,
-	)
-	return result, err
 }
 
 func readAnalyticsHealth(ctx context.Context, tx pgx.Tx) (AnalyticsHealthStats, error) {

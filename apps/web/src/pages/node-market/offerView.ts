@@ -27,5 +27,5 @@ export function offerQualityText(t: TFunction, o: MarketOfferListing): string {
   const q = o.quality
   if (!q) return t('quality.none')
   if (q.tier === 'insufficient') return t('quality.insufficient')
-  return q.score.toFixed(2)
+  return Number.isFinite(q.score) ? q.score.toFixed(2) : t('quality.none')
 }

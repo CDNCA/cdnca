@@ -108,7 +108,10 @@ type Service struct {
 	cfg    Config
 	log    *slog.Logger
 
+	inventoryMu sync.Mutex // serialize inventory reports independently of dispatch
+
 	mu        sync.Mutex
+	health    inventoryHealth
 	known     map[string]bool       // probe-ready node IDs last reported
 	benchable map[string]bool       // of those, the ones that run benchmarks (capability 34)
 	pools     map[string][]string   // pool → node IDs last reported (node load, ADR 0012 §6.1)
@@ -140,6 +143,7 @@ func New(pool *pgxpool.Pool, market Market, nodes Requester, cfg Config, log *sl
 // Run reports inventory and relays probe tasks until ctx ends.
 func (s *Service) Run(ctx context.Context) error {
 	var lastInventory, lastLoad time.Time
+	var inventoryPending bool
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -148,10 +152,21 @@ func (s *Service) Run(ctx context.Context) error {
 			return ctx.Err()
 		case <-timer.C:
 		}
-		if s.cfg.Now().Sub(lastInventory) >= s.cfg.InventoryEvery {
-			if err := s.SyncInventory(ctx); err != nil && ctx.Err() == nil {
+		full := lastInventory.IsZero() || s.cfg.Now().Sub(lastInventory) >= s.cfg.InventoryEvery
+		if !full && !inventoryPending {
+			changed, err := s.inventoryHealthChanged(ctx)
+			if err != nil && ctx.Err() == nil {
+				s.log.Warn("market probe health check failed", "err", err)
+			}
+			inventoryPending = changed
+		}
+		if full || inventoryPending {
+			err := s.SyncInventory(ctx)
+			// Partial reports can clear local nodes without clearing their market copy.
+			inventoryPending = err != nil
+			if err != nil && ctx.Err() == nil {
 				s.log.Warn("market probe inventory failed", "err", err)
-			} else {
+			} else if full && err == nil {
 				lastInventory = s.cfg.Now()
 			}
 		}
@@ -203,10 +218,70 @@ type candidate struct {
 	Role *string
 }
 
+// Keep disabled and offline members in the snapshot so even an empty pool
+// can recover between full reports. The slices are immutable once published.
+type inventoryHealth struct {
+	ids    []uuid.UUID
+	online []bool
+}
+
+const inventoryOnline = `COALESCE(node.admin_state='active' AND presence.status='online'
+	AND presence.last_seen_at >= statement_timestamp() - interval '45 seconds', false)`
+
+func (s *Service) loadInventoryHealth(ctx context.Context, active map[string]bool) (inventoryHealth, error) {
+	var groups []uuid.UUID
+	for ref := range active {
+		if id, err := uuid.Parse(ref); err == nil {
+			groups = append(groups, id)
+		}
+	}
+	var health inventoryHealth
+	if len(groups) == 0 {
+		return health, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT node.id, `+inventoryOnline+`
+		FROM node_line_groups g
+		JOIN access_scopes scope ON scope.id=g.tenant_scope_id AND scope.kind='platform'
+		JOIN node_line_endpoints e ON e.tenant_scope_id=g.tenant_scope_id AND e.line_group_id=g.id
+		  AND e.config_revision=g.current_revision AND e.enabled
+		JOIN nodes node ON node.id=e.node_id
+		LEFT JOIN node_presence presence ON presence.node_id=node.id
+		WHERE g.id=ANY($1::uuid[]) AND g.deleted_at IS NULL`, groups)
+	if err != nil {
+		return health, err
+	}
+	var id uuid.UUID
+	var online bool
+	_, err = pgx.ForEachRow(rows, []any{&id, &online}, func() error {
+		health.ids = append(health.ids, id)
+		health.online = append(health.online, online)
+		return nil
+	})
+	return health, err
+}
+
+func (s *Service) inventoryHealthChanged(ctx context.Context) (bool, error) {
+	s.mu.Lock()
+	health := s.health
+	s.mu.Unlock()
+	if len(health.ids) == 0 {
+		return false, nil
+	}
+	var changed bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM unnest($1::uuid[], $2::boolean[]) AS watched(id, online)
+		LEFT JOIN nodes node ON node.id=watched.id
+		LEFT JOIN node_presence presence ON presence.node_id=node.id
+		WHERE watched.online <> `+inventoryOnline+`)`, health.ids, health.online).Scan(&changed)
+	return changed, err
+}
+
 // SyncInventory reports the probe-ready nodes of every pool used by an offer
 // that is not delisted or still serving subscribers (Config.Serving), and an
 // empty list for other pools only delisted offers use.
 func (s *Service) SyncInventory(ctx context.Context) error {
+	s.inventoryMu.Lock()
+	defer s.inventoryMu.Unlock()
 	offers, err := s.market.OwnOffers(ctx)
 	if err != nil {
 		return err
@@ -244,6 +319,10 @@ func (s *Service) SyncInventory(ctx context.Context) error {
 	answers, err := s.AssignRoles(ctx, sortedKeys(active))
 	if err != nil {
 		errs = append(errs, fmt.Errorf("market roles: %w", err))
+	}
+	health, err := s.loadInventoryHealth(ctx, active)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("market inventory health: %w", err))
 	}
 	known, benchable, pools := map[string]bool{}, map[string]bool{}, map[string][]string{}
 	for _, ref := range sortedKeys(active) {
@@ -284,7 +363,15 @@ func (s *Service) SyncInventory(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("clear pool %s: %w", ref, err))
 		}
 	}
+	// A node may have recovered between the snapshot and its pool report.
+	// A subsequent loss must always invalidate a successfully reported node.
+	for i, id := range health.ids {
+		if known[id.String()] {
+			health.online[i] = true
+		}
+	}
 	s.mu.Lock()
+	s.health = health
 	s.known, s.benchable, s.pools = known, benchable, pools
 	s.mu.Unlock()
 	return errors.Join(errs...)
@@ -396,7 +483,7 @@ func loadGroupCandidates(ctx context.Context, pool *pgxpool.Pool, groupID uuid.U
 	rows, err := pool.Query(ctx, `SELECT serving.node_id, host(serving.address), endpoint.region, endpoint.carrier,
 			(SELECT facts.capabilities_snapshot FROM node_session_capabilities facts WHERE facts.node_id=serving.node_id
 			 ORDER BY facts.session_epoch DESC LIMIT 1),
-			(SELECT presence.market_probe_role FROM node_presence presence WHERE presence.node_id=serving.node_id)
+			presence.market_probe_role
 		FROM node_line_groups line_group
 		JOIN access_scopes scope ON scope.id=line_group.tenant_scope_id AND scope.kind='platform'
 		JOIN node_line_endpoint_serving serving ON serving.tenant_scope_id=line_group.tenant_scope_id
@@ -405,6 +492,8 @@ func loadGroupCandidates(ctx context.Context, pool *pgxpool.Pool, groupID uuid.U
 		  AND endpoint.line_group_id=serving.line_group_id AND endpoint.config_revision=serving.config_revision
 		  AND endpoint.id=serving.endpoint_id
 		JOIN nodes node ON node.id=serving.node_id AND node.admin_state='active'
+		JOIN node_presence presence ON presence.node_id=node.id AND presence.status='online'
+		  AND presence.last_seen_at >= statement_timestamp() - interval '45 seconds'
 		WHERE line_group.id=$1 AND line_group.deleted_at IS NULL
 		ORDER BY serving.node_id, serving.address_family, serving.address`, groupID)
 	if err != nil {

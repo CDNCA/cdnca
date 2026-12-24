@@ -75,9 +75,19 @@ func TestSupplyServingSubscribersOnlineAndDelisted(t *testing.T) {
 	if err := probe.SyncInventory(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Not cleared: both nodes still reported (health is the market's DNS selection).
+	// Delisting preserves subscribers and membership, but only live endpoints are supplied.
+	if got := market.reports[sold.ID.String()]; len(got) != 1 || got[0].NodeID != a.String() {
+		t.Fatalf("sold delisted pool %+v, want only the online node", got)
+	}
+	if n, err := groups.PoolSubscribers(ctx, sold.ID); err != nil || n != 1 {
+		t.Fatalf("lost subscription: %d %v", n, err)
+	}
+	exec(t, pool, `UPDATE node_presence SET status='online',offline_since=NULL,online_since=now(),last_seen_at=now() WHERE node_id=$1`, b)
+	if err := probe.SyncInventory(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if got := market.reports[sold.ID.String()]; len(got) != 2 {
-		t.Fatalf("sold delisted pool %+v, want its nodes kept", got)
+		t.Fatalf("recovered pool %+v, want both nodes", got)
 	}
 	if got, reported := market.reports[unsold.ID.String()]; !reported || len(got) != 0 {
 		t.Fatalf("unsold delisted pool %+v %v, want cleared", got, reported)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { spawnSync } from './helpers/large-bash-script.mjs'
@@ -22,7 +22,7 @@ const script = source.replace(/^main "\$@"\s*$/m, '')
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'cdnca-node-conflict-'))
-  let isolated = script
+  let isolated = script.replaceAll('"/sys/fs/cgroup', '"$ROOT/sys/fs/cgroup')
   for (const prefix of ['/usr/local', '/etc', '/opt', '/var/lib', '/var/log', '/run', '/usr/sbin/nginx', '/proc']) {
     isolated = isolated.replace(new RegExp(`${prefix}(?=/|["'\\s;}]|$)`, 'g'), join(root, prefix.slice(1)))
   }
@@ -305,3 +305,94 @@ test('resume detects local unit overrides before doing any installation work', (
     assert.equal(readFileSync(override, 'utf8'), 'other service')
   } finally { rmSync(value.root, { recursive: true, force: true }) }
 })
+
+for (const fault of ['active', 'idle', 'failed', 'activating', 'auto-restart', 'bad-exit', 'restart', 'main-pid', 'control-pid', 'residual',
+  'foreign-trigger', 'read-failed', 'missing-value', 'drop-in', 'unreadable-drop-in', 'socket-off', 'socket-disabled',
+  'socket-not-listening', 'agent-off', 'helper-busy', 'wrong-exe', 'helper-transaction', 'unloaded', 'second-check-busy']) {
+  test(`issue #20: --reinstall checks the complete node and socket activation on ${fault}`, () => {
+    const h = hostFixture()
+    try {
+      previouslyInstalled(h)
+      h.file('etc/cdnca-edge-agent/identity/identity.json', 'retained')
+      h.file('opt/cdnca-node/current/runtime/openresty/nginx/sbin/nginx')
+      const hash = 'a'.repeat(64)
+      h.file('var/lib/cdnca-node-install/state', `schema=cdnca.node-install-state/v1\nmanifest_sha256=${hash}\nstep=packaged\nstep=done\n`)
+      h.file('opt/cdnca-node/current/release.manifest.json')
+      for (const path of ['dynroute/acme', 'dynroute/shared', 'dynroute/state', 'cdnca-edge-agent-backups/active-state', 'cdnca-edge-agent-helper/transactions']) {
+        mkdirSync(join(h.root, 'var/lib', path), { recursive: true })
+      }
+      if (fault === 'helper-transaction') h.file('var/lib/cdnca-edge-agent-helper/transactions/pending')
+      const group = 'sys/fs/cgroup/system.slice/cdnca-edge-agent-helper.service'
+      const active = ['active', 'helper-busy', 'wrong-exe'].includes(fault)
+      fakeProc(h, 111, h.file('usr/lib/cdnca-edge-agent/current/edge-agent'), '')
+      h.file('sys/fs/cgroup/system.slice/cdnca-edge-agent.service/cgroup.procs', '111\n')
+      const binary = h.file('usr/libexec/cdnca-edge-agent-helper')
+      if (active) {
+        fakeProc(h, 222, fault === 'wrong-exe' ? h.file('foreign') : binary, '')
+        h.file(`${group}/cgroup.procs`, fault === 'helper-busy' ? '222\n333\n' : '222\n')
+      } else if (fault === 'residual') h.file(`${group}/cgroup.events`, 'populated 1\n')
+      chmodSync(binary, 0o555)
+      const result = h.run(`${hostStubs}
+ss() { :; }
+readlink() { if [[ "$1" == "$NATIVE_ROOT/current" ]]; then echo releases/${hash}; else command readlink "$1"; fi; }
+sha256sum() { echo ${hash}; }
+systemctl() {
+  printf '%s\\n' "$*" >>"$ROOT/systemctl.log"
+  local unit=$2 key="\${4:-}" helper=cdnca-edge-agent-helper.service socket=cdnca-edge-agent-helper.socket
+  case "$1" in
+    is-enabled) [[ "$3:$FAULT" != "$socket:socket-disabled" ]]; return ;;
+    is-active) [[ "$3:$FAULT" != "$socket:socket-off" && "$3:$FAULT" != "cdnca-edge-agent.service:agent-off" ]] &&
+      [[ "$3" != "$helper" || "$ACTIVE" == yes ]] || return 3; return ;;
+    show) ;;
+    *) return 1 ;;
+  esac
+  if [[ "$3" == --property=LoadState ]]; then
+    if [[ -f "$SYSTEMD_PACKAGE_DIR/$unit" ]]; then echo loaded; else echo not-found; fi
+    return
+  fi
+  case "$key" in
+    DropInPaths,*)
+      echo "FragmentPath=$SYSTEMD_PACKAGE_DIR/$unit"
+      echo NeedDaemonReload=no
+      if [[ "$unit:$FAULT" == "$helper:unloaded" ]]; then echo LoadState=error; else echo LoadState=loaded; fi
+      if [[ "$unit:$FAULT" == "$helper:drop-in" ]]; then echo DropInPaths=/etc/override; else echo DropInPaths=; fi
+      [[ "$unit:$FAULT" != "$helper:unreadable-drop-in" ]] ;;
+    ControlGroup) echo "/system.slice/$unit" ;;
+    MainPID) if [[ "$unit" != "$helper" ]]; then echo 111; elif [[ "$ACTIVE" == yes ]]; then echo 222; else echo 0; fi ;;
+    SubState) if [[ "$FAULT" == socket-not-listening ]]; then echo running; else echo listening; fi ;;
+    ActiveState,*)
+      [[ "$unit" == "$helper" ]] || return 1
+      echo "ActiveState=\${FX_ACTIVE_STATE:-inactive}"
+      echo "SubState=\${FX_SUB_STATE:-dead}"
+      echo "Result=\${FX_RESULT:-success}"
+      echo "MainPID=\${FX_PID:-0}"
+      echo "ControlPID=\${FX_CONTROL_PID:-0}"
+      echo "NRestarts=\${FX_RESTARTS:-0}"
+      echo "TriggeredBy=\${FX_TRIGGER:-$socket}"
+      if [[ "$FAULT" != missing-value ]]; then echo "ExecMainStatus=\${FX_EXIT:-0}"; fi
+      [[ "$FAULT" != read-failed ]] ;;
+    *) return 1 ;;
+  esac
+}
+REINSTALL=true
+assert_blank_host
+if [[ "$FAULT" == second-check-busy ]]; then FX_PID=222; fi
+conflict_collect
+reinstall_check_host`, {
+        FAULT: fault, ACTIVE: active ? 'yes' : 'no',
+        FX_ACTIVE_STATE: fault === 'activating' ? 'activating' : 'inactive', FX_RESULT: fault === 'failed' ? 'exit-code' : 'success',
+        FX_SUB_STATE: fault === 'auto-restart' ? 'auto-restart' : 'dead',
+        FX_PID: fault === 'main-pid' ? '222' : '0', FX_CONTROL_PID: fault === 'control-pid' ? '333' : '0',
+        FX_RESTARTS: fault === 'restart' ? '1' : '0', FX_EXIT: fault === 'bad-exit' ? '1' : '0',
+        FX_TRIGGER: fault === 'foreign-trigger' ? 'other.socket' : '',
+      })
+      assert.equal(result.status, ['idle', 'active'].includes(fault) ? 0 : 1, result.stderr)
+      const calls = readFileSync(join(h.root, 'systemctl.log'), 'utf8').trim().split('\n')
+      assert.ok(calls.every(line => /^(show|is-active|is-enabled) /.test(line)), calls.join('\n'))
+      if (result.status === 0 || fault === 'second-check-busy') {
+        assert.equal(calls.filter(line => line === 'is-enabled --quiet cdnca-edge-agent-helper.socket').length, result.status === 0 ? 2 : 1)
+      }
+      assert.equal(readFileSync(join(h.root, 'etc/cdnca-edge-agent/identity/identity.json'), 'utf8'), 'retained')
+    } finally { rmSync(h.root, { recursive: true, force: true }) }
+  })
+}

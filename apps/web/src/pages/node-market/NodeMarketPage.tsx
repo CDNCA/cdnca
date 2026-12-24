@@ -96,6 +96,10 @@ function Unavailable() {
 // changed: the seller changed the offer since the last confirmation (C17 offer_changed).
 interface BuyAttempt { offer: MarketOfferListing; days: number; trial: boolean; key: string; changed?: boolean }
 
+function noServingNodes(offer: MarketOfferListing) {
+  return (offer.node_count ?? offer.quality?.serving_nodes) === 0
+}
+
 function BrowseTab() {
   const { t, i18n } = useTranslation('nodeMarket')
   const token = useToken()
@@ -151,7 +155,7 @@ function BrowseTab() {
       if (outcomeUnknown(error)) return
       if (!settle(a)) return
       const code = errorCode(error)
-      if (code === 'offer_changed') return void reconfirm(a)
+      if (code === 'offer_changed') return reconfirm(a)
       setAttempt(null); setConfirming(false)
       void feedback.error(code === 'trial_used' ? t('buy.trialUsed') : code === 'conflict' ? t('buy.keyConflict') : t('errors.failed', { code }))
     },
@@ -166,6 +170,7 @@ function BrowseTab() {
   // A trial sends days 0: the market takes the offer's trial days (purchase.go).
   const openBuy = (offer: MarketOfferListing, n: number, trial = false, changed = false) => {
     if (pendingKey.current) return
+    if (noServingNodes(offer)) { setAttempt(null); void feedback.warning(t('detail.nodesEmpty')); return }
     const days = trial ? 0 : n
     setAttempt({ offer, days, trial, changed, key: idempotency.keyFor({ offer: offer.id, days, trial, revision: offer.revision }) })
     setConfirming(true)
@@ -173,7 +178,9 @@ function BrowseTab() {
   // The seller changed the offer: re-read the catalogue and confirm the new terms (nothing was charged).
   const reconfirm = async (a: BuyAttempt) => {
     setConfirming(false)
-    const fresh = (await query.refetch()).data?.items.find((o) => o.id === a.offer.id)
+    const result = await query.refetch()
+    if (result.error) { setAttempt(null); void feedback.error(t('offers.loadFailedShort')); return }
+    const fresh = result.data?.items.find((o) => o.id === a.offer.id)
     if (!fresh) { setAttempt(null); void feedback.error(t('errors.failed', { code: 'offer_changed' })); return }
     openBuy(fresh, a.days, a.trial, true)
   }
@@ -291,6 +298,7 @@ function BrowseTab() {
               if (!access.purchase) return null
               // A13: node escrow is retired (direct only); the market hides and refuses such offers.
               if (o.settlement_mode === 'escrow') return <Typography.Text type="secondary">{t('buy.escrowRetired')}</Typography.Text>
+              const empty = noServingNodes(o)
               const metered = meteredModels.has(o.billing_model)
               return (
                 <Space>
@@ -298,9 +306,10 @@ function BrowseTab() {
                     <InputNumber size="small" min={o.pricing?.min_days ?? 1} max={o.pricing?.max_days ?? 365} aria-label={t('offers.days')}
                       value={days[o.id] ?? o.pricing?.min_days ?? 1} onChange={(value) => setDays({ ...days, [o.id]: Number(value) })} />}
                   {/* While a purchase's result is unknown no new one starts: it is checked by replaying its key. */}
-                  <Button size="small" type="primary" disabled={!!pending}
+                  {empty ? <Typography.Text type="secondary">{t('detail.nodesEmpty')}</Typography.Text> : null}
+                  <Button size="small" type="primary" disabled={!!pending || buy.isPending || empty}
                     onClick={() => openBuy(o, metered ? 1 : days[o.id] ?? o.pricing?.min_days ?? 1)}>{t('offers.buy')}</Button>
-                  {!metered && (o.trial_days ?? 0) > 0 ? <Button size="small" disabled={!!pending}
+                  {!metered && (o.trial_days ?? 0) > 0 ? <Button size="small" disabled={!!pending || buy.isPending || empty}
                     onClick={() => openBuy(o, 0, true)}>{t('buy.trial', { days: o.trial_days })}</Button> : null}
                 </Space>
               )

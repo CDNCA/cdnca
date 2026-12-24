@@ -517,13 +517,19 @@ function AdminProfileCard({ principal, profile, locale }: { principal: Principal
 function StatusCard({ data, locale, onCheck, checking }: {
   data: AdminDashboard
   locale: string
-  onCheck: () => void
+  onCheck: () => Promise<boolean>
   checking: boolean
 }) {
   const { t } = useTranslation('adminHome')
-  const agentHealthy = data.node_health.available && data.node_health.value.stale_or_offline === 0
-  const agentReason = !data.node_health.available ? t('status.agentUnreadable') : agentHealthy ? null
-    : t('status.agentStale', { count: data.node_health.value.stale_or_offline, seconds: data.node_health.value.freshness_cutoff_seconds })
+  const [outcome, setOutcome] = useState<'checked' | 'failed' | null>(null)
+  const health = data.node_health.available ? data.node_health.value : null
+  const status = !health ? 'unavailable' : !health.total ? 'agentEmpty' : !health.stale_or_offline ? 'available'
+    : health.online_fresh ? 'agentPartial' : 'agentOffline'
+  const check = async () => {
+    setOutcome(null)
+    const ok = await onCheck()
+    setOutcome(ok ? 'checked' : 'failed')
+  }
   const analyticsHealthy = data.analytics_health.available && data.analytics_health.value.unprepared_stream_gap === '0' &&
     (data.analytics.available || (data.analytics.reason !== 'dependency_unavailable' && data.analytics.reason !== 'dependency_timeout'))
   const indicator = (available: boolean) => {
@@ -538,13 +544,24 @@ function StatusCard({ data, locale, onCheck, checking }: {
         <div><dt>{t('status.controlPlane')}</dt><dd>{indicator(true)}</dd></div>
         {/* The analytics service is ClickHouse, not Elasticsearch (fix-e1 #5). */}
         <div><dt>{t('status.analytics')}</dt><dd>{indicator(analyticsHealthy)}</dd></div>
-        <div><dt>{t('status.agent')}</dt><dd className={agentHealthy ? 'is-success' : 'is-danger'}>
-          {indicator(agentHealthy)}
-          <Button type="primary" size="small" loading={checking} onClick={onCheck}>{t('status.checkNow')}</Button>
+        <div><dt>{t('status.agent')}</dt><dd>
+          {status === 'available' ? indicator(true) : (
+            <span className={`dashboard-status-value${status === 'agentEmpty' ? '' : ' is-danger'}`} aria-label={t(`status.${status}`)}>
+              {t(`status.${status}`)}
+            </span>
+          )}
+          <Button type="primary" size="small" loading={checking} onClick={() => void check()}>{t('status.checkNow')}</Button>
         </dd></div>
       </dl>
-      {agentReason ? <p className="dashboard-card-note is-danger">{agentReason}</p> : null}
-      <p className="dashboard-card-note">{t('status.lastChecked', { date: formatAdminHomeDateTime(data.meta.snapshot_at, locale) })}</p>
+      <div aria-live="polite" aria-atomic="true">
+        {health ? <p className="dashboard-card-note">
+          {t('status.agentCount', { online: health.online_fresh, total: health.total })}
+          {health.disabled ? t('status.agentDisabled', { count: health.disabled }) : null}
+        </p> : null}
+        {health?.stale_or_offline ? <p className="dashboard-card-note is-danger">{t('status.agentStale', { count: health.stale_or_offline, seconds: health.freshness_cutoff_seconds })}</p> : null}
+        {!health || outcome === 'failed' ? <p className="dashboard-card-note is-danger">{t('status.agentUnreadable')}</p> : null}
+        <p className="dashboard-card-note">{t(outcome === 'checked' && health ? 'status.checked' : 'status.lastChecked', { date: formatAdminHomeDateTime(data.meta.snapshot_at, locale) })}</p>
+      </div>
     </section>
   )
 }
@@ -938,7 +955,10 @@ function AdminHomePageContent({ owner, ownerKey, principal }: { owner: AdminDash
 
             <aside className="dashboard-reference-side">
               <AdminProfileCard principal={principal} profile={data.profile} locale={locale} />
-              <StatusCard data={data} locale={locale} onCheck={() => void dashboardQuery.refetch()} checking={dashboardQuery.isFetching} />
+              <StatusCard data={data} locale={locale} onCheck={async () => {
+                const result = await dashboardQuery.refetch({ cancelRefetch: false })
+                return result.isSuccess && result.data.node_health.available
+              }} checking={dashboardQuery.isFetching} />
               <DashboardBlock title={t('sections.entitlement')} icon={<DashboardVolumeIcon />} className="dashboard-card dashboard-entitlement-card">
                 <SectionValue section={data.entitlement}>{(entitlement) => <>
                   <DashboardInfoRows rows={[

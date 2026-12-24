@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
@@ -36,7 +36,7 @@ export type EventSubscriptionRow = {
   retry?: { label: string; run: () => void }
 }
 
-// 事件读取最多同时 4 个，空出的名额直接交给下一个等待的读取。
+// 兼容旧主控时的逐行读取和分组保存共用 4 个并发名额。
 const maxConcurrentReads = 4
 let activeReads = 0
 const waitingReads: Array<() => void> = []
@@ -55,7 +55,7 @@ async function limitedRead<T>(run: () => Promise<T>): Promise<T> {
 
 // 服务端暂时失败（网络、超时、限流、5xx）才自动重试；403/404 等确定结果不重试。
 function transient(error: unknown): boolean {
-  return error instanceof ApiError &&
+  return error instanceof ApiError && error.code !== 'invalid_response' &&
     (error.status === 0 || error.status === 408 || error.status === 425 || error.status === 429 || error.status >= 500)
 }
 const failedRowRefetchMilliseconds = 10_000
@@ -66,6 +66,30 @@ function placeholder(eventType: NotificationSubscription['event_type']): Notific
 
 function requestKey(): string {
   return `ticket-subscription-${globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36)}`
+}
+
+// 同一次渲染触发的多行共用一次读取。保留逐行查询键、单项重读和旧主控兼容。
+function subscriptionReader(token: string) {
+  let pending: { events: EventType[]; result: Promise<{ items: NotificationSubscription[] } | null> } | undefined
+  return async (event: EventType) => {
+    if (!pending) {
+      const events: EventType[] = []
+      const result = Promise.resolve().then(async () => {
+        pending = undefined
+        if (events.length === 1) return null
+        try {
+          return await notificationsApi.listSubscriptions(token, events)
+        } catch (error) {
+          if (error instanceof ApiError && (error.status === 404 || error.status === 405)) return null
+          throw error
+        }
+      })
+      pending = { events, result }
+    }
+    const index = pending.events.push(event) - 1
+    const batch = await pending.result
+    return batch ? batch.items[index] : limitedRead(() => notificationsApi.getSubscription(token, event))
+  }
 }
 
 // 租户的 rows 每行合并组内事件，extraRows 是“更多消息类型”里逐事件的行；
@@ -86,9 +110,10 @@ export function useEventSubscriptionRows(): EventSubscriptionRows {
   const enabled = Boolean(token) && epoch >= 1 && (tenant || staff) && Boolean(principal?.scope_id) && Boolean(principal?.user_id)
   const eventTypes: readonly EventType[] = !enabled ? [] : staff ? staffEvents : tenantEvents
   const key = (event: EventType) => ['ticket-subscription', principal?.scope_id, principal?.user_id, epoch, event] as const
+  const read = useMemo(() => subscriptionReader(token), [token])
   const queries = useQueries({
     queries: eventTypes.map((event) => ({
-      queryKey: key(event), queryFn: () => limitedRead(() => notificationsApi.getSubscription(token, event)),
+      queryKey: key(event), queryFn: () => read(event),
       retry: (failures: number, error: unknown) => failures < 1 && transient(error),
       retryDelay: 1000,
       // 失败的行定时再读，服务恢复后不用刷新页面就能恢复显示。

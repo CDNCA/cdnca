@@ -471,6 +471,7 @@ components:
             name: {type: string, minLength: 1, maxLength: 200}
             portal_account: {type: string, pattern: '^[a-z][a-z0-9_]{3,31}$'}
     NodeHealthStats:
+      description: Agent heartbeat counts for active nodes only. Clients requesting application/json; node-health=2 in Accept receive a separate disabled count when nonzero. Other clients keep the original fields. Network inventory keeps all non-retired nodes.
       type: object
       additionalProperties: false
       required:
@@ -481,6 +482,7 @@ components:
         - freshness_cutoff_seconds
       properties:
         total: {$ref: '#/components/schemas/Count'}
+        disabled: {$ref: '#/components/schemas/Count'}
         online_fresh: {$ref: '#/components/schemas/Count'}
         stale_or_offline: {$ref: '#/components/schemas/Count'}
         presence_missing: {$ref: '#/components/schemas/Count'}

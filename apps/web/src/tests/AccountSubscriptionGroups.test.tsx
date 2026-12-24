@@ -1,6 +1,8 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ApiError } from '../api/auth'
+import { notificationsApi } from '../api/notifications'
 import { useSessionStore } from '../auth/session'
 import AccountSubscriptionsPage from '../pages/AccountSubscriptionsPage'
 import { authResponse, principal } from '../test/fixtures'
@@ -42,6 +44,9 @@ const puts = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.calls
   .filter(([, init]) => (init as RequestInit | undefined)?.method === 'PUT')
   .map(([path, init]) => ({ event: decodeURIComponent(String(path).split('/').pop()!), body: JSON.parse((init as RequestInit).body as string) }))
 
+beforeEach(() => {
+  vi.spyOn(notificationsApi, 'listSubscriptions').mockRejectedValue(new ApiError('Not Found', 404, 'not_found'))
+})
 afterEach(() => vi.unstubAllGlobals())
 
 describe('AccountSubscriptionsPage reference groups', () => {

@@ -2,6 +2,7 @@ package marketprobe
 
 import (
 	"context"
+	"errors"
 	"os"
 	"reflect"
 	"testing"
@@ -174,6 +175,24 @@ func TestSyncInventoryReportsServingProbeReadyNodes(t *testing.T) {
 	if !s.known[ready.String()] || len(s.known) != 1 {
 		t.Fatalf("known %v", s.known)
 	}
+	t.Run("dispatch health", func(t *testing.T) {
+		testInventoryDispatch(t, pool, group, other, ready, newer)
+	})
+	for _, status := range []string{"offline", "online"} {
+		if _, err := pool.Exec(ctx, `UPDATE node_presence SET status=$2, last_seen_at=now()-interval '46 seconds',
+			offline_since=CASE WHEN $2='offline' THEN now() END, online_since=CASE WHEN $2='online' THEN now()-interval '60 seconds' END WHERE node_id=$1`, ready, status); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SyncInventory(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(market.reports[group.String()]) != 0 {
+			t.Errorf("%s stale node still offered", status)
+		}
+	}
+	if _, err := pool.Exec(ctx, `UPDATE node_presence SET last_seen_at=now() WHERE node_id=$1`, ready); err != nil {
+		t.Fatal(err)
+	}
 	// The role follows the latest heartbeat: probe-only leaves the offer's
 	// inventory, join_market enters it.
 	for _, change := range []struct {
@@ -271,4 +290,109 @@ func setRole(ctx context.Context, db execer, node uuid.UUID, role *string, inser
 		VALUES($1,'online',1,1,$2,$3,$4,now(),now(),now(),1,1,$2,$3,$4,now(),'running','running',100,50,0,$5,now())`,
 		node, uuid.New(), uuid.New(), make([]byte, 32), role)
 	return err
+}
+
+// Drive Run synchronously: ProbeTasks marks the end of each inventory tick.
+type inventoryTickMarket struct {
+	*fakeMarket
+	reads    int
+	failPool string
+	next     func()
+}
+
+func (m *inventoryTickMarket) OwnOffers(ctx context.Context) ([]marketclient.OwnOffer, error) {
+	m.reads++
+	return m.fakeMarket.OwnOffers(ctx)
+}
+
+func (m *inventoryTickMarket) ReportPoolNodes(ctx context.Context, ref string, nodes []marketclient.PoolNode, online *int) error {
+	if ref == m.failPool {
+		m.failPool = ""
+		return errors.New("inventory unavailable")
+	}
+	return m.fakeMarket.ReportPoolNodes(ctx, ref, nodes, online)
+}
+
+func (m *inventoryTickMarket) ProbeTasks(context.Context) ([]marketclient.ProbeTask, error) {
+	m.next()
+	return nil, nil
+}
+
+func testInventoryDispatch(t *testing.T, pool *pgxpool.Pool, group, other, ready, newer uuid.UUID) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	type component = struct {
+		Kind        string `json:"kind"`
+		NodePoolRef string `json:"node_pool_ref"`
+	}
+	m := &inventoryTickMarket{fakeMarket: &fakeMarket{offers: []marketclient.OwnOffer{{Status: "listed",
+		Components: []component{{Kind: "own_pool", NodePoolRef: group.String()}, {Kind: "own_pool", NodePoolRef: other.String()}}}}}}
+	now := time.Now()
+	s := New(pool, m, nil, Config{DispatchEvery: time.Millisecond, Now: func() time.Time { return now }}, quiet())
+	exec := func(sql string, ids ...any) {
+		if _, err := pool.Exec(ctx, sql, ids...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var lastAcquires int64
+	tick := 0
+	m.next = func() {
+		if ctx.Err() != nil {
+			return
+		}
+		want := []int{1, 1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 0, 1}[tick]
+		reads := []int{1, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 10, 11}[tick]
+		acquires := pool.Stat().AcquireCount()
+		if tick == 1 || tick == 9 {
+			if n := acquires - lastAcquires; n != 1 {
+				t.Errorf("tick %d: stable inventory used %d database calls, want one", tick, n)
+			}
+		}
+		lastAcquires = acquires
+		if got := len(m.reports[group.String()]); got != want || m.reads != reads {
+			t.Errorf("tick %d: ready nodes=%d, market reads=%d; want %d, %d", tick, got, m.reads, want, reads)
+		}
+		if n := len(m.reports[other.String()]); (tick == 2 && n != 0) || (tick != 2 && n != 1) {
+			t.Errorf("tick %d: other pool reports %d nodes", tick, n)
+		}
+		switch tick {
+		case 1:
+			exec(`UPDATE node_presence SET status='offline', offline_since=now(), online_since=NULL WHERE node_id IN ($1,$2)`, ready, newer)
+		case 2:
+			exec(`UPDATE node_presence SET status='online', offline_since=NULL, online_since=now(), last_seen_at=now() WHERE node_id IN ($1,$2)`, ready, newer)
+		case 3:
+			m.failPool = group.String()
+			exec(`UPDATE nodes SET admin_state='disabled' WHERE id=$1`, ready)
+		case 5:
+			exec(`UPDATE nodes SET admin_state='active' WHERE id=$1`, ready)
+		case 6:
+			exec(`UPDATE node_presence SET online_since=now()-interval '60 seconds', last_seen_at=now()-interval '46 seconds' WHERE node_id=$1`, ready)
+		case 7:
+			exec(`UPDATE node_presence SET last_seen_at=now() WHERE node_id=$1`, ready)
+		case 10:
+			// The scheduled full refresh still runs on time. Lose presence next.
+			exec(`DELETE FROM node_presence WHERE node_id=$1`, ready)
+		case 11:
+			if err := setRole(ctx, pool, ready, ptr("join_market"), true); err != nil {
+				t.Fatal(err)
+			}
+		case 12:
+			cancel()
+		}
+		tick++
+		now = now.Add(30 * time.Second)
+	}
+	if err := s.Run(ctx); !errors.Is(err, context.Canceled) || tick != 13 {
+		t.Fatalf("run ended at tick %d: %v", tick, err)
+	}
+}
+
+func TestInventoryHealthWithoutLocalPools(t *testing.T) {
+	s := New(nil, &fakeMarket{}, nil, Config{}, quiet())
+	if err := s.SyncInventory(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := s.inventoryHealthChanged(t.Context()); changed || err != nil {
+		t.Fatalf("no local pools: changed=%t err=%v", changed, err)
+	}
 }

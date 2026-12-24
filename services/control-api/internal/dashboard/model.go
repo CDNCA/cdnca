@@ -239,6 +239,7 @@ type EntitlementStats struct {
 }
 
 type NodeHealthStats struct {
+	Disabled               uint64     `json:"disabled,omitempty"`
 	Total                  uint64     `json:"total"`
 	OnlineFresh            uint64     `json:"online_fresh"`
 	StaleOrOffline         uint64     `json:"stale_or_offline"`

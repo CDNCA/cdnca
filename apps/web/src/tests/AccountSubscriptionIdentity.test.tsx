@@ -2,9 +2,11 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { CdncaProvider } from '@cdnca/ui'
 import { MemoryRouter } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SessionQueryBoundary } from '../auth/SessionQueryBoundary'
+import { ApiError } from '../api/auth'
+import { notificationsApi } from '../api/notifications'
 import { useSessionStore } from '../auth/session'
 import AccountSubscriptionsPage from '../pages/AccountSubscriptionsPage'
 import { authResponse, principal } from '../test/fixtures'
@@ -48,6 +50,10 @@ function transition(next: typeof admin) {
   act(() => { expect(useSessionStore.getState().transitionPrincipal(epoch, next)).toBe(true) })
 }
 
+// 这些回归用例覆盖只支持单项读取的旧主控。
+beforeEach(() => {
+  vi.spyOn(notificationsApi, 'listSubscriptions').mockRejectedValue(new ApiError('Not Found', 404, 'not_found'))
+})
 afterEach(() => vi.unstubAllGlobals())
 
 describe('AccountSubscriptionsPage identity isolation', () => {

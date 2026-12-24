@@ -1945,9 +1945,30 @@ reinstall_check_host() {
   if awk '$5 ~ /:(80|443|18080|18443)$/ {busy=1} END {exit !busy}' <<<"$snapshot"; then fail 'drain the node and release its listeners before reinstall'; fi
   for unit in "${REINSTALL_UNITS[@]}"; do
     file="$SYSTEMD_PACKAGE_DIR/$unit"
-    [ "$(systemctl show "$unit" -p FragmentPath --value)" = "$file" ] &&
-      [ "$(systemctl show "$unit" -p DropInPaths --value)" = '' ] &&
-      [ "$(systemctl show "$unit" -p NeedDaemonReload --value)" = no ] && systemctl is-active --quiet "$unit" || fail "unrecognized or inactive unit: $unit"
+    snapshot=$(systemctl show "$unit" -p DropInPaths,FragmentPath,LoadState,NeedDaemonReload --all | LC_ALL=C sort) &&
+      [ "$snapshot" = "DropInPaths=
+FragmentPath=$file
+LoadState=loaded
+NeedDaemonReload=no" ] || fail "unrecognized unit: $unit"
+    systemctl is-active --quiet "$unit" || {
+      # A replaced helper exits successfully and waits for socket activation.
+      [ "$?" = 3 ] && [ "$unit" = cdnca-edge-agent-helper.service ] && [ -x "$HELPER_BINARY" ] ||
+        fail "unrecognized or inactive unit: $unit"
+      snapshot=$(systemctl show "$unit" -p ActiveState,ControlPID,ExecMainStatus,MainPID,NRestarts,Result,SubState,TriggeredBy | LC_ALL=C sort) &&
+        [ "$snapshot" = 'ActiveState=inactive
+ControlPID=0
+ExecMainStatus=0
+MainPID=0
+NRestarts=0
+Result=success
+SubState=dead
+TriggeredBy=cdnca-edge-agent-helper.socket' ] || fail "unconfirmed or busy service: $unit"
+      group="/sys/fs/cgroup/system.slice/$unit"
+      [ ! -e "$group" ] || grep -Fxq 'populated 0' "$group/cgroup.events" || fail "busy service: $unit"
+      snapshot=$(systemctl show cdnca-edge-agent-helper.socket -p SubState --value) && [ "$snapshot" = listening ] ||
+        fail 'helper socket is not listening'
+      continue
+    }
     case "$unit" in
       cdnca-edge-agent.service) binary=$AGENT_BINARY ;;
       cdnca-edge-agent-helper.service) binary=$HELPER_BINARY ;;

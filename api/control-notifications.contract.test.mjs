@@ -24,6 +24,7 @@ const operations = [
   ["PUT", "/v1/admin/notifications/templates/{template_id}/versions/{version}/{channel}", "putNotificationTemplateVersion", ["200", "400", "401", "403", "405", "409", "415", "500"], ["system_configuration.manage"]],
   ["GET", "/v1/admin/notifications/deliveries", "listNotificationDeliveries", ["200", "400", "401", "403", "405", "500"], ["system_configuration.read"]],
   ["GET", "/v1/admin/notifications/deliveries/{outbox_id}/attempts", "listNotificationDeliveryAttempts", ["200", "400", "401", "403", "404", "405", "500"], ["system_configuration.read"]],
+  ["GET", "/v1/account/notification-subscriptions", "listNotificationSubscriptions", ["200", "400", "401", "403", "404", "405", "500"], []],
   ["GET", "/v1/account/notification-subscriptions/{event_type}", "getNotificationSubscription", ["200", "400", "401", "403", "404", "405", "500"], []],
   ["PUT", "/v1/account/notification-subscriptions/{event_type}", "updateNotificationSubscription", ["200", "400", "401", "403", "404", "405", "409", "415", "500"], []],
 ];
@@ -118,7 +119,12 @@ try {
     );
     aggregateCount += 1;
   }
-  assert.equal(aggregateCount, 8);
+  assert.equal(aggregateCount, 9);
+  const batch = document.paths["/v1/account/notification-subscriptions"].get;
+  assert.equal(batch.parameters[0].name, "event_type");
+  assert.equal(batch.parameters[0].explode, true);
+  assert.equal(batch.parameters[0].schema.uniqueItems, true);
+  assert.equal(batch.parameters[0].schema.maxItems, 32);
 } finally {
   rmSync(temporaryDirectory, {recursive: true, force: true});
 }

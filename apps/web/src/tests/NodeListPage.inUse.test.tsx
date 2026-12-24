@@ -225,6 +225,46 @@ describe('node list in-use and presence', () => {
     expect(screen.queryByText('internal')).not.toBeInTheDocument()
   })
 
+  it.each(['removed', 'retained', 'last', 'denied', 'unknown'])('checks supply removal without repeating deletion (%s)', async (result) => {
+    authenticate()
+    const admin = useSessionStore.getState().principal!
+    if (result !== 'denied') useSessionStore.setState({ principal: { ...admin, permissions: [...admin.permissions, 'marketplace.sell'] } })
+    const fetchSpy = serve([disabledOffline])
+    const original = fetchSpy.getMockImplementation()!
+    const reason = { kind: 'market_supply', id: supplyGroupID, name: '香港 BGP', group_nodes: result === 'last' ? 1 : 2, normal_subscriptions: 1 }
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (init?.method === 'PATCH') return json({ error: { code: 'node_in_use', request_id: 'r-1', details: { reasons: [reason, inUseReasons[1]] } } }, 409)
+      if (String(input).endsWith('/supply-node-removals')) {
+        if (result === 'unknown') throw new TypeError('connection closed')
+        return json({ items: [{ group_id: supplyGroupID, status: 'updated', removed: [disabledOffline.id], revision: 2 }] })
+      }
+      if (String(input).endsWith(`/supply-groups/${supplyGroupID}`)) return json({ id: supplyGroupID, revision: 2, nodes: [{ node_id: result === 'removed' ? base.id : disabledOffline.id }] })
+      return original(input, init)
+    })
+    const user = userEvent.setup({ delay: null })
+    renderWithProviders(<NodeListPage />)
+    const row = (await screen.findByText('edge-disabled')).closest('tr')!
+    await user.click(within(row).getByRole('button', { name: '更多' }))
+    await user.click(await screen.findByRole('menuitem', { name: '删除' }))
+    const dialog = await screen.findByRole('dialog', { name: '删除节点 edge-disabled？' })
+    await user.click(within(dialog).getByRole('button', { name: '确认' }))
+    await screen.findByText(/节点仍被占用/)
+    expect(await screen.findByRole('button', { name: '知道了' })).toBeInTheDocument()
+    const posts = () => fetchSpy.mock.calls.filter(([input]) => String(input).endsWith('/supply-node-removals'))
+    if (result === 'denied' || result === 'last') {
+      expect(screen.queryByRole('button', { name: '从供货组移除' })).not.toBeInTheDocument()
+      if (result === 'last') expect(screen.getByRole('link', { name: '管理供货组' })).toHaveAttribute('href', '/sys/node-market?tab=sell')
+      expect(posts()).toHaveLength(0)
+      return
+    }
+    await user.click(await screen.findByRole('button', { name: '从供货组移除' }))
+    await screen.findByText(result === 'removed' ? /已从供货组移除，节点仍保留/ : /移除结果待核对/)
+    expect(posts()).toHaveLength(1)
+    expect(JSON.parse(String(posts()[0][1]?.body))).toEqual({ group_ids: [supplyGroupID], node_ids: [disabledOffline.id] })
+    expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toHaveLength(1)
+    expect(fetchSpy.mock.calls.filter(([input]) => String(input).endsWith(`/supply-groups/${supplyGroupID}`))).toHaveLength(1)
+  })
+
   it('names what holds each node a batch deletion refused', async () => {
     authenticate()
     serve([offline])

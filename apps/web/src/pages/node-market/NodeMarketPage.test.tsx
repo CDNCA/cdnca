@@ -57,6 +57,27 @@ describe('marketApi', () => {
 })
 
 describe('NodeMarketPage', () => {
+  it('disables buying and trial for live zero stock, while allowing a recovered offer', async () => {
+    const read = vi.fn(async (path: string) => {
+      if (path === '/v1/admin/market/member') return json({ id: 'm', status: 'active', features: [], offers_quota: 3 })
+      if (path === '/v1/admin/market/offers?limit=50') return json({ items: [
+        { ...offer, trial_days: 3, node_count: 0, quality: { serving_nodes: 2 } },
+        { ...offer, id: admin.user_id, name: 'JP BGP', trial_days: 3, node_count: 1, quality: { serving_nodes: 0 } },
+      ] })
+      throw new Error(path)
+    })
+    vi.stubGlobal('fetch', read)
+    renderWithProviders(<NodeMarketPage />)
+    fireEvent.click(await screen.findByRole('tab', { name: '浏览与购买' }))
+    const empty = within((await screen.findByText('HK BGP')).closest('tr')!)
+    const live = within(screen.getByText('JP BGP').closest('tr')!)
+    for (const name of ['购买', /试用/]) {
+      expect(empty.getByRole('button', { name })).toBeDisabled()
+      expect(live.getByRole('button', { name })).toBeEnabled()
+    }
+    expect(empty.getByText('暂无在服务节点')).toBeInTheDocument()
+  })
+
   it('lists offers and buys with the minimum days and a fresh idempotency key', async () => {
     const fetchMock = vi.fn<(path: string, init?: RequestInit) => Promise<Response>>(async (path) => {
       if (path === '/v1/admin/market/member') return json({ id: 'm', display_name: 'me', status: 'active', features: [], offers_quota: 3 })
@@ -504,6 +525,44 @@ describe('NodeMarketPage', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/v1/admin/market/offers?region=sg&limit=50', expect.anything()))
     // A one-page result shows no pager.
     await waitFor(() => expect(screen.queryByText(/第 \d 页/)).not.toBeInTheDocument())
+  })
+
+  it.each(['sold out', 'refresh failed', 'refresh denied'])('does not reconfirm stale terms after an offer change (%s)', async (scenario) => {
+    let posts = 0
+    let releaseRead!: () => void
+    const reread = new Promise<void>((resolve) => { releaseRead = resolve })
+    let refreshing = false
+    vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/v1/admin/market/member') return json({ id: 'm', display_name: 'me', status: 'active', features: [], offers_quota: 3 })
+      if (path === '/v1/admin/market/offers?limit=50') {
+        if (!posts) return json({ items: [offer] })
+        refreshing = true
+        await reread
+        if (scenario === 'refresh denied') return json({ error: 'permission_denied' }, 403)
+        if (scenario === 'refresh failed') return json({ error: 'market_unavailable' }, 503)
+        return json({ items: [{ ...offer, revision: 5, node_count: 0 }] })
+      }
+      if (path === '/v1/admin/market/subscriptions' && init?.method === 'POST') {
+        posts++
+        return json({ error: 'offer_changed' }, 409)
+      }
+      return json({ error: 'not_found' }, 404)
+    }))
+    renderWithProviders(<NodeMarketPage />)
+    fireEvent.click(await screen.findByRole('tab', { name: '浏览与购买' }))
+    fireEvent.click(await screen.findByRole('button', { name: '购买' }))
+    const dialog = await dialogTitled('购买 HK BGP')
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认购买' }))
+    await waitFor(() => expect(refreshing).toBe(true))
+    try {
+      await waitFor(() => expect(screen.getByRole('button', { name: '购买' })).toBeDisabled())
+    } finally { releaseRead() }
+    await screen.findAllByText(scenario === 'sold out' ? /暂无在服务节点/ : /报价目录读取失败/)
+    await waitFor(() => {
+      const confirmation = screen.queryByRole('button', { name: '确认购买' })
+      expect(confirmation === null || (confirmation as HTMLButtonElement).disabled).toBe(true)
+    })
+    expect(posts).toBe(1)
   })
 
   // C17: one confirmation for every billing model, with the terms charged and

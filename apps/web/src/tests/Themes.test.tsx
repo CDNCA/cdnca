@@ -325,14 +325,17 @@ describe('PA-26 tenant themes', () => {
       throw new Error(`unexpected ${url}`)
     })
     const view = render(<ThemeProvider><PublicBrandFavicon /><PublicBrandAssetImage alt="brand" slot="logo" /></ThemeProvider>)
-    await waitFor(() => expect(screen.getByAltText('brand')).toHaveAttribute('src', '/v1/brand-assets/logo?v=5'))
-    // app_icon falls back to the uploaded favicon; login_ad was never uploaded.
-    expect(brandSources().sort()).toEqual(['/v1/brand-assets/favicon?v=2', '/v1/brand-assets/favicon?v=2', '/v1/brand-assets/logo?v=5'])
+    // The two icon probes mount in an effect after the logo renders.
+    const expectAssets = (version: number) => waitFor(() => {
+      expect(screen.getByAltText('brand')).toHaveAttribute('src', '/v1/brand-assets/logo?v=5')
+      const icon = `/v1/brand-assets/favicon?v=${version}`
+      expect(brandSources().sort()).toEqual([icon, icon, '/v1/brand-assets/logo?v=5'])
+    })
+    await expectAssets(2)
 
     revisions = { favicon: 3, logo: 5 }
     act(() => { window.dispatchEvent(new Event(publicBrandAssetUpdatedEvent)) })
-    await waitFor(() => expect(brandSources()).toContain('/v1/brand-assets/favicon?v=3'))
-    expect(brandSources()).not.toContain('/v1/brand-assets/favicon?v=2')
+    await expectAssets(3)
     view.unmount()
   })
 

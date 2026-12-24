@@ -133,7 +133,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 			handler.writeServiceError(writer, err, requestID)
 			return
 		}
-		handler.writeResult(writer, response, requestID)
+		handler.writeResult(writer, adminResponseFor(request.Header, response), requestID)
 		return
 	}
 	response, err := handler.reader.Tenant(ctx, actor, query)
@@ -142,6 +142,16 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	handler.writeResult(writer, response, requestID)
+}
+
+// Older consoles reject unknown node health fields, including on session restore.
+func adminResponseFor(headers http.Header, response dashboard.AdminResponse) dashboard.AdminResponse {
+	if value := response.NodeHealth.Value; value != nil && value.Disabled != 0 && headers.Get("Accept") != "application/json; node-health=2" {
+		compatible := *value
+		compatible.Disabled = 0
+		response.NodeHealth.Value = &compatible
+	}
+	return response
 }
 
 func routeAudience(path string) (dashboard.Audience, bool) {

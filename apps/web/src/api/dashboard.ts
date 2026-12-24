@@ -181,6 +181,7 @@ export interface AdminDashboard {
   }>
   node_health: DashboardSection<{
     total: number
+    disabled?: number
     online_fresh: number
     stale_or_offline: number
     presence_missing: number
@@ -422,8 +423,8 @@ function isEntitlement(value: unknown): value is AdminDashboard['entitlement'] e
 }
 
 function isNodeHealth(value: unknown): value is AdminDashboard['node_health'] extends DashboardSection<infer T> ? T : never {
-  return isRecord(value) && hasExactKeys(value, ['total', 'online_fresh', 'stale_or_offline', 'presence_missing', 'freshness_cutoff_seconds'], ['latest_last_seen_at']) &&
-    isCount(value.total) && isCount(value.online_fresh) && isCount(value.stale_or_offline) &&
+  return isRecord(value) && hasExactKeys(value, ['total', 'online_fresh', 'stale_or_offline', 'presence_missing', 'freshness_cutoff_seconds'], ['latest_last_seen_at', 'disabled']) &&
+    (value.disabled === undefined || isCount(value.disabled)) && isCount(value.total) && isCount(value.online_fresh) && isCount(value.stale_or_offline) &&
     isCount(value.presence_missing) && value.freshness_cutoff_seconds === 45 && isOptionalDate(value, 'latest_last_seen_at')
 }
 
@@ -636,7 +637,7 @@ async function request(path: string, accessToken: string, signal?: AbortSignal):
   try {
     response = await fetch(`${apiRoot}${path}`, {
       credentials: 'include',
-      headers: { Authorization: `Bearer ${accessToken}` },
+      headers: { Authorization: `Bearer ${accessToken}`, ...(path.startsWith('/v1/admin/') ? { Accept: 'application/json; node-health=2' } : {}) },
       signal,
     })
     if (!response.ok) throw await responseApiError(response)

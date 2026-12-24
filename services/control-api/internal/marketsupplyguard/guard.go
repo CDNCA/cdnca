@@ -6,8 +6,8 @@
 // supply already at zero is not blocked.
 //
 // Online available: an enabled endpoint of the group's current revision on
-// a node that is admin_state active, presence online (the offline worker
-// flips it after NODE_PRESENCE_OFFLINE_AFTER), not isolated after failed
+// a node that is admin_state active, presence online with a heartbeat
+// in the last 45 seconds, not isolated after failed
 // config syncs and not taken out of resolution by a system serving hold.
 //
 // Normal subscriber: an active, unexpired local market subscription on the
@@ -79,6 +79,7 @@ const onlineAvailable = `(SELECT count(DISTINCT guard_endpoint.node_id) FROM nod
 	 AND guard_endpoint.line_group_id=guard_group.id AND guard_endpoint.config_revision=guard_group.current_revision AND guard_endpoint.enabled
 	JOIN nodes guard_node ON guard_node.id=guard_endpoint.node_id AND guard_node.admin_state='active'
 	JOIN node_presence guard_presence ON guard_presence.node_id=guard_node.id AND guard_presence.status='online'
+	 AND guard_presence.last_seen_at >= statement_timestamp() - interval '45 seconds'
 	WHERE guard_group.id=GROUP_ID AND guard_group.deleted_at IS NULL
 	  AND NOT EXISTS (SELECT 1 FROM node_isolation_states isolation WHERE isolation.node_id=guard_node.id AND isolation.status='isolated')
 	  AND NOT EXISTS (SELECT 1 FROM node_serving_holds hold WHERE hold.node_id=guard_node.id AND hold.held))`

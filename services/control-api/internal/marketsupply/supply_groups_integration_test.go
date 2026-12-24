@@ -307,7 +307,7 @@ func seedSupplyNode(t *testing.T, pool *pgxpool.Pool, platform, user uuid.UUID, 
 	node := uuid.New()
 	exec(t, pool, `INSERT INTO nodes(id,scope_id,name,admin_state,created_by_user_id,display_id,ipv4,management_settings)
 		VALUES($1,$2,$3,'active',$4,(SELECT COALESCE(max(display_id),0)+1 FROM nodes),$5::inet,
-		jsonb_set(jsonb_set('{"schema_version":1,"sort":100,"node_type":"L1","cache_directory":"","cache_limit_gb":0,"log_directory":"",
+		jsonb_set(jsonb_set('{"schema_version":1,"sort":100,"node_type":"L1","cache_directory":"","cache_limit_gb":0,"cache_directories":[],"log_directory":"",
 		"ip_location":{"country":"","province":"","city":"","isp":"","country_code":""},"secondary_ips":[]}'::jsonb,
 		'{ip_location,country_code}',to_jsonb($6::text)),'{ip_location,isp}',to_jsonb($7::text)))`,
 		node, platform, "ml09-"+node.String()[:8], user, ip, country, isp)

@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -126,6 +127,22 @@ describe('subscriberModel', () => {
 })
 
 describe('supply detail (§9.2)', () => {
+  it('hides cached node groups when the listing is sold out and the live request fails', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(['nodeMarket', 'offerNodes', offer.id], nodes)
+    vi.stubGlobal('fetch', market((path) => {
+      if (path.endsWith('/offers?limit=50')) return json({ items: [{ ...offer, node_count: 0 }] })
+      if (path.endsWith('/nodes')) return json({ error: 'market_feature_unavailable' }, 501)
+    }))
+    renderWithProviders(<QueryClientProvider client={client}><NodeMarketPage /></QueryClientProvider>)
+    fireEvent.click(await screen.findByRole('tab', { name: '浏览与购买' }))
+    fireEvent.click(await screen.findByRole('button', { name: '详情' }))
+    const drawer = within(await screen.findByRole('dialog'))
+    expect(await drawer.findByText(/市场端还没有开放这个功能/)).toBeInTheDocument()
+    expect(drawer.queryByText('在服务节点共 5 个')).toBeNull()
+    expect(drawer.getByText('暂无在服务节点')).toBeInTheDocument()
+  })
+
   it('shows node groups, limits with actions, declared and measured tags apart, and the floor against the seller threshold', async () => {
     const fetchMock = market()
     vi.stubGlobal('fetch', fetchMock)
