@@ -38,6 +38,7 @@ readonly INSTALL_STATE_SCHEMA="schema=cdnca.node-install-state/v1"
 # `check` and --resume work after the copied command removed its temp file.
 readonly INSTALLER_COPY="${INSTALL_STATE_DIR}/install-node.sh"
 RESUME=false
+REINSTALL=false
 # Static Ed25519 tool (tools/ed25519-tool); same pin as install-control.sh. All
 # Ed25519 verification here and in packaging lib.sh uses it, not host OpenSSL.
 readonly CDNCA_ED25519_TOOL_SHA256="82d8412f72b021d894ed14db2daded74b14f4930a167e307b22131ea067d7d17"
@@ -293,6 +294,10 @@ Connection options:
                                packages stay installed for manual upgrades)
   --resume                     Continue a half-finished install of this host (same
                                command plus --resume); completed steps are skipped
+  --reinstall                  Move a drained native host to another controller
+                               with its new --registration-key-stdin command.
+                               Verify and enroll first, retain the previous
+                               installation and roll back if activation fails.
   -y, --yes                    Continue without confirmation when preflight only warns
   -h, --help                   Show this help
 EOF
@@ -346,11 +351,13 @@ parse_args() {
       --no-ssh-guard) SSH_GUARD_ENABLED=false; shift ;;
       --keep-unattended-upgrades) KEEP_UNATTENDED_UPGRADES=true; shift ;;
       --resume) RESUME=true; shift ;;
+      --reinstall) REINSTALL=true; shift ;;
       -y|--yes) ASSUME_YES=true; shift ;;
       -h|--help) usage; exit 0 ;;
       *) fail "unknown option: $1 (run --help for supported options)" ;;
     esac
   done
+  if "$RESUME" && "$REINSTALL"; then fail '--resume and --reinstall cannot be combined'; fi
 }
 
 # Resuming a host that already holds its Gateway identity (first run ended
@@ -635,7 +642,11 @@ quiesce_package_automation() {
 cleanup() {
   local status=$? index unit
   [ -z "${PROGRESS_PREFIX:-}" ] || progress_on_exit "$status"
-  if [ "$status" -ne 0 ] && ! "$INSTALL_KEEP"; then
+  if "$REINSTALL_SWITCH"; then
+    trap '' INT TERM HUP
+    reinstall_restore || warn "$(msg '自动恢复未完成，请保留现场并按备份清单核对' 'automatic recovery incomplete; preserve and inspect the recovery map') $REINSTALL_TX/paths.json"
+  fi
+  if [ "$status" -ne 0 ] && ! "$INSTALL_KEEP" && ! "$REINSTALL"; then
     # First-install rollback never replaces or removes pre-existing state.
     # An attempted enrollment may have committed remotely: retain its identity
     # and recovery journal, and never claim that the token is reusable.
@@ -1908,7 +1919,216 @@ conflict_report() {
 }
 
 existing_node_help() {
-  msg '使用可信脚本执行 install-node.sh check 自检。同一主控换机时，在节点列表选择「更多 → 重装此节点」获取重装命令，仅在空白机执行，注册成功即吊销旧证书。换主控请用空白机向新主控注册。' 'Run install-node.sh check with a trusted installer. On the same controller, choose Nodes → More → Reinstall this node. Run the command only on a clean host. Enrollment revokes the old certificate. For a different controller, register a clean host with it.'
+  msg '使用可信脚本执行 install-node.sh check 自检。同一主控换机时，在节点列表选择「更多 → 重装此节点」获取重装命令，仅在空白机执行，注册成功即吊销旧证书。换主控先排流并保留可恢复副本，完整原生节点可在新主控注册命令末尾加 --reinstall。' 'Run install-node.sh check with a trusted installer. On the same controller, choose Nodes → More → Reinstall this node. Run the command only on a clean host. Enrollment revokes the old certificate. To change controllers, drain traffic and keep a recoverable copy. Append --reinstall to the new registration command on a complete native node.'
+}
+
+# A different controller must issue a separate identity. Never enroll over the
+# running node or reuse its CA, packaging state, journals or routing data.
+REINSTALL_TX=''
+REINSTALL_SWITCH=false
+REINSTALL_SOURCE=''
+REINSTALL_UNITS=(cdnca-edge-agent.service cdnca-edge-agent-helper.socket cdnca-edge-agent-helper.service)
+
+reinstall_check_host() {
+  local unit file pid binary group current snapshot
+  if [ "${#CONFLICT_FOREIGN_PATHS[@]}" -ne 0 ] || [ "${#CONFLICT_FOREIGN_UNITS[@]}" -ne 0 ] ||
+    [ "${#CONFLICT_UNKNOWN_UNITS[@]}" -ne 0 ] || [ "${#CONFLICT_PORTS[@]}" -ne 0 ] || [ "${#CONFLICT_OWN_UNITS[@]}" -ne 3 ]; then
+    conflict_report
+    fail "$(msg '重装已停止，请先排流并核对端口和服务归属' 'reinstall refused: drain traffic and verify the ports and units first')"
+  fi
+  install_state_valid && install_state_has step=done && install_state_has step=packaged &&
+    [ ! -e "$LEGACY_INSTALL_ROOT" ] && [ ! -L "$LEGACY_INSTALL_ROOT" ] || fail 'reinstall requires a complete native installation'
+  current=$(install_state_value manifest_sha256)
+  valid_sha256 "$current" && [ "$(readlink "$NATIVE_ROOT/current")" = "releases/$current" ] &&
+    [ "$(sha256sum "$NATIVE_ROOT/current/release.manifest.json" | cut -d' ' -f1)" = "$current" ] || fail 'unrecognized native release'
+  snapshot=$(ss -H -lntu) || fail 'cannot verify open ports'
+  if awk '$5 ~ /:(80|443|18080|18443)$/ {busy=1} END {exit !busy}' <<<"$snapshot"; then fail 'drain the node and release its listeners before reinstall'; fi
+  for unit in "${REINSTALL_UNITS[@]}"; do
+    file="$SYSTEMD_PACKAGE_DIR/$unit"
+    [ "$(systemctl show "$unit" -p FragmentPath --value)" = "$file" ] &&
+      [ "$(systemctl show "$unit" -p DropInPaths --value)" = '' ] &&
+      [ "$(systemctl show "$unit" -p NeedDaemonReload --value)" = no ] && systemctl is-active --quiet "$unit" || fail "unrecognized or inactive unit: $unit"
+    case "$unit" in
+      cdnca-edge-agent.service) binary=$AGENT_BINARY ;;
+      cdnca-edge-agent-helper.service) binary=$HELPER_BINARY ;;
+      *) continue ;;
+    esac
+    pid=$(systemctl show "$unit" -p MainPID --value)
+    group=$(systemctl show "$unit" -p ControlGroup --value)
+    [[ "$pid" =~ ^[1-9][0-9]*$ && "$group" = "/system.slice/$unit" ]] && [ "/proc/$pid/exe" -ef "$binary" ] &&
+      [ "$(cat "/sys/fs/cgroup$group/cgroup.procs")" = "$pid" ] || fail "unconfirmed or busy service: $unit"
+  done
+  systemctl is-enabled --quiet "$SERVICE_NAME.service" && systemctl is-enabled --quiet cdnca-edge-agent-helper.socket || fail 'unexpected node startup settings'
+  snapshot=$(find /var/lib/cdnca-edge-agent-helper/transactions -mindepth 1 -maxdepth 1 -print -quit) || fail 'unknown helper transaction state'
+  [ -z "$snapshot" ] || fail 'pending helper transaction'
+  for file in /var/lib/dynroute/{acme,shared,state} /var/lib/cdnca-edge-agent-backups/active-state; do
+    [ -d "$file" ] && [ ! -L "$file" ] || fail "unrecognized node state: $file"
+  done
+  for file in transaction layout-migration toolset-refresh; do
+    [ ! -e "/var/lib/cdnca-edge-agent-packaging/$file" ] && [ ! -L "/var/lib/cdnca-edge-agent-packaging/$file" ] || fail 'pending package transaction'
+  done
+}
+
+# Each old entry stays on its own filesystem. Save the exact mapping before
+# stopping the services. A failed move is reversible even halfway through.
+reinstall_paths() {
+  python3 -IB - "$1" "$REINSTALL_TX" "$NATIVE_ROOT" "$CONFIG_DIR" "$PACKAGE_RELEASE_ROOT" "$HELPER_BINARY" <<'PY_REINSTALL'
+import json, os, stat, sys
+from pathlib import Path
+mode, tx, native, config, package, helper = sys.argv[1:]
+tx = Path(tx)
+paths = [native, config, package, helper, '/usr/libexec/cdnca-edge-agent', '/usr/share/doc/cdnca-edge-agent',
+         '/var/log/cdnca-edge-agent', '/var/lib/cdnca-node-install', '/var/lib/cdnca-edge', '/var/lib/cdnca-node-monitoring',
+         '/var/lib/cdnca-edge-agent', '/var/lib/cdnca-edge-agent-backups', '/var/lib/cdnca-edge-agent-packaging',
+         '/var/lib/cdnca-edge-agent-helper', '/var/lib/dynroute', '/usr/lib/sysusers.d/cdnca-edge-agent.conf',
+         '/usr/lib/tmpfiles.d/cdnca-edge-agent.conf', '/etc/logrotate.d/cdnca-edge-agent',
+         '/usr/lib/systemd/system/cdnca-edge-agent.service', '/usr/lib/systemd/system/cdnca-edge-agent-helper.service',
+         '/usr/lib/systemd/system/cdnca-edge-agent-helper.socket']
+links = {'/usr/local/openresty':'runtime/openresty', '/usr/local/share/cdnca':'lua/share/cdnca', '/opt/cdnca/l4geo':'lua/l4geo'}
+mounts = [line.split()[4] for line in Path('/proc/self/mountinfo').read_text().splitlines()]
+plan = {}
+for name in paths + list(links):
+    p = Path(name)
+    for parent in p.parents:
+        s = parent.lstat()
+        if not stat.S_ISDIR(s.st_mode) or s.st_uid or s.st_mode & 0o022: sys.exit('unsafe parent: '+str(parent))
+    if any(m == name or m.startswith(name+'/') for m in mounts): sys.exit('mounted node path: '+name)
+    backup = p.parent / ('.'+tx.name) / p.name
+    if mode == 'restore' and not os.path.lexists(backup): continue
+    if mode == 'restore':
+        if os.path.lexists(p): os.rename(p, backup.with_name('failed-'+p.name))
+        os.rename(backup, p)
+        continue
+    s = p.lstat()
+    if name in links:
+        if os.readlink(p) != native+'/current/'+links[name]: sys.exit('unexpected native link: '+name)
+    elif s.st_uid or s.st_mode & 0o022 or not (stat.S_ISDIR(s.st_mode) or (stat.S_ISREG(s.st_mode) and s.st_nlink == 1)):
+        sys.exit('unsafe node path: '+name)
+    plan[name] = [str(backup), s.st_dev, s.st_ino]
+if mode == 'plan':
+    with (tx/'paths.json').open('x') as f:
+        json.dump(plan, f, indent=2); f.flush(); os.fsync(f.fileno())
+elif mode == 'save':
+    if json.loads((tx/'paths.json').read_text()) != plan: sys.exit('node changed during enrollment')
+    for parent in {Path(entry[0]).parent for entry in plan.values()}: parent.mkdir(mode=0o700)
+    for name, (backup, _, _) in plan.items():
+        if os.path.lexists(backup): sys.exit('backup collision')
+        os.rename(name, backup)
+PY_REINSTALL
+}
+
+reinstall_check_release() {
+  local old="$NATIVE_ROOT/current" old_id old_ca new_ca old_seq new_seq key unit source
+  old_id=$(jq -er '.upgrade.installation_id | select(type=="string" and length>0)' "$CONFIG_FILE")
+  old_ca=$(openssl x509 -in "$TLS_DIR/gateway-ca.pem" -noout -fingerprint -sha256)
+  new_ca=$(openssl x509 -in "$GATEWAY_ROOT_CA_FILE" -noout -fingerprint -sha256)
+  [ "$old_id" != "$UPGRADE_INSTALLATION_ID" ] && [ "$old_ca" != "$new_ca" ] ||
+    fail "$(msg '同一主控或网关不能原机重签。换机请在空白机使用「重装此节点」。' 'same controller or Gateway CA: use Reinstall this node on a clean host')"
+  cmp -s "$CONFIG_DIR/package-signing.pem" "$NATIVE_STAGE/upgrade/package-signing.pem" || fail 'different package signing key'
+  key=$(jq -er .key_id "$NATIVE_STAGE/release.manifest.json")
+  [ "$(jq -er .key_id "$old/release.manifest.json")" = "$key" ] || fail 'different native signer'
+  jq -erj --arg k "$key" '.keys[] | select(.key_id==$k) | .public_key_pem' "$ARTIFACT_TRUST_FILE" >"$TEMP_DIR/old-signer.pem"
+  { printf 'cdnca.native-node.release/v1\n'; cat "$old/release.manifest.json"; } >"$TEMP_DIR/old-message"
+  base64 -d <"$old/release.manifest.sig" >"$TEMP_DIR/old-signature"
+  "$ED25519_TOOL" verify "$TEMP_DIR/old-signer.pem" "$TEMP_DIR/old-message" "$TEMP_DIR/old-signature" || fail 'invalid existing node signature'
+  (cd -P "$old" && jq -er '.files[] | "\(.sha256)  \(.path)"' release.manifest.json | sha256sum --strict --quiet -c -) || fail 'existing native files changed'
+  cmp -s "$old/bin/edge-agent" "$AGENT_BINARY" && cmp -s "$old/bin/cdnca-edge-agent-helper" "$HELPER_BINARY" &&
+    cmp -s "$old/upgrade/manifest" /var/lib/cdnca-edge-agent-packaging/accepted-manifest || fail 'existing package differs from native release'
+  for unit in "${REINSTALL_UNITS[@]}"; do
+    source=$unit
+    if [ "$unit" = "$SERVICE_NAME.service" ]; then source=cdnca-edge-agent-root.service; fi
+    cmp -s "$old/packaging/systemd/$source" "$SYSTEMD_PACKAGE_DIR/$unit" || fail "unit differs from native release: $unit"
+  done
+  old_seq=$(sed -n 's/^release_sequence=//p' "$old/upgrade/manifest")
+  new_seq=$(sed -n 's/^release_sequence=//p' "$NATIVE_STAGE/upgrade/manifest")
+  [[ "$old_seq" =~ ^[1-9][0-9]*$ && "$new_seq" =~ ^[1-9][0-9]*$ ]] &&
+    { [ "$new_seq" -gt "$old_seq" ] || cmp -s "$old/upgrade/manifest" "$NATIVE_STAGE/upgrade/manifest"; } || fail 'package downgrade or sequence conflict'
+  REINSTALL_SOURCE=$(printf '%s\n' "$old_id" "$UPGRADE_INSTALLATION_ID" "$new_ca" "$UPGRADE_TRUST_SHA256" "$NATIVE_MANIFEST_SHA" "$CONTROL_PLANE_ORIGIN" "$(sha256sum "$IDENTITY_DIR/identity.json")" | sha256sum | cut -d' ' -f1)
+}
+
+reinstall_restore() {
+  local unit
+  # A failed package install may have no unit files yet. In that case stop
+  # returns 5. Always prove all units inactive before restoring any files.
+  systemctl stop "${REINSTALL_UNITS[@]}" || [ "$?" = 5 ] || return 1
+  for unit in "${REINSTALL_UNITS[@]}"; do [ "$(systemctl show "$unit" -p ActiveState --value)" = inactive ] || return 1; done
+  reinstall_paths restore || return 1
+  exec 8>&-
+  systemctl daemon-reload && systemctl start cdnca-edge-agent-helper.socket cdnca-edge-agent-helper.service && systemctl start "$SERVICE_NAME" || return 1
+  for unit in "${REINSTALL_UNITS[@]}"; do systemctl is-active --quiet "$unit" || return 1; done
+  mv -T "$REINSTALL_TX/switching" "$REINSTALL_TX/rolled-back" || return 1
+  warn "$(msg '已恢复原节点。核对旧主控心跳，使用原目标命令重试，不要重复签发。' 'old node restored; verify its heartbeat and retry the same target command without reissuing credentials')"
+}
+
+reinstall_node() {
+  local pending lock=/var/lib/cdnca-edge-agent-packaging/transaction.lock unit
+  require_commands || fail 'missing reinstall prerequisites'
+  [ "$(stat -c '%u:%h:%a' "$lock")" = 0:1:600 ] && [ -f "$lock" ] && [ ! -L "$lock" ] || fail 'unsafe packaging lock'
+  exec 8<>"$lock"
+  flock -n 8 || fail 'another package operation is running'
+  progress_stage
+  TEMP_DIR=$(mktemp -d -t cdnca-edge-install.XXXXXX)
+  load_console_defaults
+  normalise_defaults
+  check_gateway_reachable
+  progress_stage
+  prepare_control_plane_ca
+  fetch_ed25519_tool
+  install_upgrade_trust
+  install_trust_material
+  progress_stage
+  download_agent
+  preflight_native_runtime
+  reinstall_check_release
+  progress_stage
+  pending="/var/lib/cdnca-reinstall-$REINSTALL_SOURCE"
+  if [ ! -e "$pending" ]; then mkdir -m 0700 "$pending"; fi
+  [ ! -L "$pending" ] && [ -d "$pending" ] && [ "$(stat -c '%u:%a' "$pending")" = 0:700 ] || fail 'unsafe pending identity directory'
+  REINSTALL_TX=$(mktemp -d "$pending/cdnca-move.XXXXXXXXXXXX")
+  reinstall_paths plan
+  log "$(msg '重装恢复记录' 'reinstall recovery record') $REINSTALL_TX"
+  progress_stage
+  if [ -f "$pending/identity/identity.json" ]; then
+    log "$(msg '复用本次新主控已签发的身份' 'reusing the identity issued for this transfer')"
+  elif [ -d "$pending/identity.enrolling" ] && recover_registered_identity "$NATIVE_STAGE/bin/edge-agent" "$pending/identity"; then
+    :
+  else
+    register_node
+    enroll "$NATIVE_STAGE/bin/edge-agent" "$pending/identity"
+  fi
+  conflict_collect
+  reinstall_check_host
+  reinstall_check_release
+  [ "$pending" = "/var/lib/cdnca-reinstall-$REINSTALL_SOURCE" ] || fail 'old identity changed during registration'
+  printf '%s\n' "$UPGRADE_INSTALLATION_ID" >"$REINSTALL_TX/switching"
+  sync -f "$REINSTALL_TX"
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+  REINSTALL_SWITCH=true
+  systemctl stop "${REINSTALL_UNITS[@]}"
+  for unit in "${REINSTALL_UNITS[@]}"; do [ "$(systemctl show "$unit" -p ActiveState --value)" = inactive ] || fail "unit did not stop: $unit"; done
+  reinstall_paths save
+  install_state_begin
+  keep_installer_copy "${BASH_SOURCE[0]}"
+  activate_native_package
+  install_ed25519_tool
+  install_agent_packaging
+  cp -a -- "$pending/identity" "$IDENTITY_DIR"
+  relabel_selinux
+  start_packaging_helper
+  write_config
+  progress_stage
+  detect_xdp
+  progress_stage
+  setup_service
+  verify_agent_connected
+  install_state_add step=done
+  mv -T "$REINSTALL_TX/switching" "$REINSTALL_TX/complete"
+  REINSTALL_SWITCH=false
+  log "$(msg '新主控已连接，原节点备份清单' 'new controller connected; old node recovery map') $REINSTALL_TX/paths.json"
+  node_install_summary
+  node_next_steps
+  progress_done
 }
 
 assert_blank_host() {
@@ -1925,10 +2145,19 @@ assert_blank_host() {
   [ ! -L "$lock" ] && [ -f "$lock" ] && [ "$(stat -c '%u:%h:%a' "$lock")" = '0:1:600' ] || fail 'unsafe node install lock'
   exec 9>>"$lock"
   flock -n 9 || fail 'another node installation is running'
+  for path in /var/lib/cdnca-reinstall-*/cdnca-move.*/switching; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      fail "$(msg '上次切换中断，请先核对恢复清单' 'interrupted node switch; inspect the recovery map first') ${path%/*}/paths.json"
+    fi
+  done
   if "$RESUME"; then install_state_check_resumable; fi
   # Collect every conflict before refusing, so one run lists them all
   # (issue #20: reporting one path per run took five attempts).
   conflict_collect
+  if "$REINSTALL"; then
+    reinstall_check_host
+    return
+  fi
   if conflict_any; then
     conflict_report
     if "$RESUME"; then fail "$(msg '续装已停止，请核对上方冲突' 'resume refused: check the conflicts above')"; fi
@@ -2660,7 +2889,8 @@ install_trust_material() {
   if [ -z "$CDNCA_CE_PACKAGE_SIGNER_SHA256" ] && [ "$ARTIFACT_TRUST_FILE" = "${TRUST_DIR}/artifacts.json" ]; then
     fail 'use the release installer or supply a dedicated local program trust file'
   fi
-  if [ -f "$ARTIFACT_TRUST_FILE" ] && [ ! -L "$ARTIFACT_TRUST_FILE" ]; then
+  if [ -f "$ARTIFACT_TRUST_FILE" ] && [ ! -L "$ARTIFACT_TRUST_FILE" ] &&
+    { ! "$REINSTALL" || [ "$ARTIFACT_TRUST_FILE" != "${TRUST_DIR}/artifacts.json" ]; }; then
     install -m 0400 "$ARTIFACT_TRUST_FILE" "$trust"
   elif [ "$ARTIFACT_TRUST_FILE" = "${TRUST_DIR}/artifacts.json" ]; then
     log 'downloading edge artifact trust document'
@@ -3311,11 +3541,11 @@ register_node() {
   public_ip=$PUBLIC_IP
   log "registering this host with ${CONTROL_PLANE_ORIGIN:-$CONTROL_PLANE}"
   while :; do
-    jq -n --arg credential "$REGISTRATION_KEY" --arg fingerprint "$fingerprint" \
+    printf '%s' "$REGISTRATION_KEY" | jq -Rs --arg fingerprint "$fingerprint" \
       --arg hostname "${NODE_NAME:-$(hostname -s 2>/dev/null || true)}" \
       --arg os "$(. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-}")" \
       --arg kernel "$(uname -r)" --arg arch "$(uname -m)" --arg public_ip "$public_ip" \
-      '{credential: $credential, machine_fingerprint: $fingerprint, hostname: $hostname,
+      '{credential: ., machine_fingerprint: $fingerprint, hostname: $hostname,
         os_name: $os, kernel_version: $kernel, architecture: $arch}
        + (if $public_ip == "" then {} else {public_ip: $public_ip} end)' >"$request"
     chmod 0600 "$request"
@@ -3360,18 +3590,19 @@ register_node() {
 # keys. Returns 1 to fall back to register + enroll. Called as an if/elif
 # condition (errexit is off): every step checks its own status.
 recover_registered_identity() {
+  local binary=${1:-$AGENT_BINARY} identity=${2:-$IDENTITY_DIR}
   local request="${TEMP_DIR}/identity-request.json" response="${TEMP_DIR}/identity-response.json"
   local csr fingerprint status code
-  mkdir -p "$CONFIG_DIR" && chmod 0700 "$CONFIG_DIR" || return 1
-  if [ -f "${IDENTITY_DIR}.enrolling/identity.json" ] && [ ! -e "${IDENTITY_DIR}.enrolling/pending.json" ]; then
+  mkdir -p "${identity%/*}" && chmod 0700 "${identity%/*}" || return 1
+  if [ -f "${identity}.enrolling/identity.json" ] && [ ! -e "${identity}.enrolling/pending.json" ]; then
     # Files written, directory rename interrupted: no controller call needed.
     : >"$response" && chmod 0600 "$response" || return 1
   else
-    csr=$("$AGENT_BINARY" enroll --print-pending-csr-sha256 --identity-dir "$IDENTITY_DIR" --machine-id-file /etc/machine-id) &&
+    csr=$("$binary" enroll --print-pending-csr-sha256 --identity-dir "$identity" --machine-id-file /etc/machine-id) &&
       [[ "$csr" =~ ^[0-9a-f]{64}$ ]] || { warn "$(msg '续装：本机上次的身份申请记录不完整，按原流程注册' 'resume: the previous identity request on this host is incomplete; registering normally')"; return 1; }
     fingerprint=$(machine_fingerprint)
-    jq -n --arg credential "$REGISTRATION_KEY" --arg fingerprint "$fingerprint" --arg csr "$csr" \
-      '{credential: $credential, machine_fingerprint: $fingerprint, csr_sha256: $csr}' >"$request" && chmod 0600 "$request" || return 1
+    printf '%s' "$REGISTRATION_KEY" | jq -Rs --arg fingerprint "$fingerprint" --arg csr "$csr" \
+      '{credential: ., machine_fingerprint: $fingerprint, csr_sha256: $csr}' >"$request" && chmod 0600 "$request" || return 1
     log "$(msg "续装：向 ${CONTROL_PLANE_ORIGIN:-$CONTROL_PLANE} 查询本机已签发的身份" "resume: asking ${CONTROL_PLANE_ORIGIN:-$CONTROL_PLANE} for the identity already issued to this host")"
     status=$(curl_download "${CONTROL_PLANE%/}/v1/node-registrations/identity" -sS --connect-timeout 10 --max-time 30 \
       --max-filesize 1048576 -o "$response" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
@@ -3393,13 +3624,13 @@ recover_registered_identity() {
     fi
     chmod 0600 "$response" || return 1
   fi
-  if ! "$AGENT_BINARY" enroll --recover-from-response "$response" --identity-dir "$IDENTITY_DIR" \
+  if ! "$binary" enroll --recover-from-response "$response" --identity-dir "$identity" \
     --machine-id-file /etc/machine-id >"${TEMP_DIR}/enrollment-result.json"; then
     rm -f -- "$response"
     fail "$(msg '续装时发现已签发的身份与本机密钥不匹配。请核对主控、节点及原备份，保留本机待恢复的密钥。' 'The issued identity does not match the pending keys on this host. Keep the keys and verify the controller, node and original backup.')"
   fi
   rm -f -- "$response"
-  [ -f "${IDENTITY_DIR}/identity.json" ] || fail 'identity recovery returned without an identity file'
+  [ -f "${identity}/identity.json" ] || fail 'identity recovery returned without an identity file'
   unset REGISTRATION_KEY
   log "$(msg '续装：已从主控取回本机已签发的身份，跳过注册' 'resume: recovered the issued identity from the control plane; skipping registration')"
 }
@@ -3460,23 +3691,24 @@ enrollment_failure_message() {
 }
 
 enroll() {
+  local binary=${1:-$AGENT_BINARY} identity=${2:-$IDENTITY_DIR}
   local token_file="${TEMP_DIR}/enrollment-token" enroll_log="${TEMP_DIR}/enrollment.log" status=0
   printf '%s' "$ENROLLMENT_TOKEN" >"$token_file"
   chmod 0600 "$token_file"
   unset ENROLLMENT_TOKEN
   # Keep the parent private so enrollment.Run can create the identity
   # directory itself and atomically commit it after the Gateway response.
-  mkdir -p "$CONFIG_DIR"
-  chmod 0700 "$CONFIG_DIR"
+  mkdir -p "${identity%/*}"
+  chmod 0700 "${identity%/*}"
   log "enrolling this host with ${GATEWAY_ENROLLMENT_ADDRESS}"
   ENROLLMENT_ATTEMPTED=true
-  "$AGENT_BINARY" enroll \
+  "$binary" enroll \
     --gateway-address "$GATEWAY_ENROLLMENT_ADDRESS" \
     --gateway-server-name "$GATEWAY_SERVER_NAME" \
     --gateway-root-ca-file "$GATEWAY_ROOT_CA_FILE" \
     --gateway-transport "$GATEWAY_TRANSPORT" ${GATEWAY_TUNNEL_HOST:+--gateway-tunnel-host "$GATEWAY_TUNNEL_HOST"} \
     ${GATEWAY_FALLBACK_TUNNEL_ADDRESS:+--gateway-fallback-tunnel-address "$GATEWAY_FALLBACK_TUNNEL_ADDRESS"} \
-    --identity-dir "$IDENTITY_DIR" \
+    --identity-dir "$identity" \
     --machine-id-file /etc/machine-id \
     --token-file "$token_file" >/"${TEMP_DIR}/enrollment-result.json" 2>"$enroll_log" || status=$?
   rm -f -- "$token_file"
@@ -3485,7 +3717,7 @@ enroll() {
     if grep -Fq 'connect to enrollment endpoint' "$enroll_log"; then fail "$(enrollment_failure_message "$enroll_log")"; fi
     fail "$(msg "节点注册失败（edge-agent enroll 退出码 ${status}），详见上方日志" "node enrollment failed (edge-agent enroll exit ${status}); see the log above")"
   fi
-  [ -f "${IDENTITY_DIR}/identity.json" ] || fail 'enrollment returned without an identity file'
+  [ -f "${identity}/identity.json" ] || fail 'enrollment returned without an identity file'
 }
 
 # GATEWAY_ENDPOINTS -> JSON array for gateway.endpoints.
@@ -3649,7 +3881,19 @@ verify_agent_connected() {
       journalctl -u "$SERVICE_NAME" -n 50 --no-pager >&2 || true
       fail "$(msg 'edge-agent 启动后又退出，见上面的服务日志' 'edge-agent exited after starting; see the service log above')"
     fi
-    journal=$(journalctl -u "$SERVICE_NAME" --since "$AGENT_STARTED_AT" -o cat --no-pager 2>/dev/null || true)
+    if "$REINSTALL"; then
+      local invocation pid
+      invocation=$(systemctl show "$SERVICE_NAME" -p InvocationID --value)
+      [[ "$invocation" =~ ^[0-9a-f]{32}$ ]] || fail 'missing Agent invocation ID'
+      # A pending node can complete GatewayHello before inventory is enabled.
+      # Require a live connection and a report from this exact invocation.
+      pid=$(systemctl show "$SERVICE_NAME" -p MainPID --value)
+      journal=$(journalctl "_SYSTEMD_INVOCATION_ID=$invocation" -o cat --no-pager 2>/dev/null |
+        awk '/gateway session ended/ {report=""} /node network inventory report.*(ipv4_state=|state=rejected code=FailedPrecondition)/ {report=$0} END {print report}')
+      if ! ss -Htnp state established | grep -F "pid=$pid," >/dev/null; then journal=''; fi
+    else
+      journal=$(journalctl -u "$SERVICE_NAME" --since "$AGENT_STARTED_AT" -o cat --no-pager 2>/dev/null || true)
+    fi
     if grep -Eq 'node network inventory report|gateway session ended; reconnecting established=true' <<<"$journal"; then
       log "$(msg "已与主控网关 ${GATEWAY_ADDRESS} 建立会话" "session established with the control Gateway ${GATEWAY_ADDRESS}")"
       if timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18080' 2>/dev/null; then
@@ -3666,6 +3910,7 @@ verify_agent_connected() {
     progress_tick " $(msg 连接主控网关 'connecting to the control Gateway')" "$GATEWAY_SESSION_WAIT_SECONDS"
     sleep 3
   done
+  if "$REINSTALL"; then fail "$(msg '未收到新网关确认，正在恢复旧节点' 'no acknowledgement from the new Gateway; restoring the old node')"; fi
   last_error=$(grep -F 'established=false' <<<"$journal" | tail -n 1 | sed -nE 's/.*error=(.*)$/\1/p')
   INSTALL_KEEP=true
   fail "$(msg "服务已起但未连上主控网关 ${GATEWAY_ADDRESS}（等待 ${GATEWAY_SESSION_WAIT_SECONDS} 秒）${last_error:+；最近一次错误：${last_error}}。
@@ -4265,6 +4510,11 @@ main() {
   progress_stage
   run_preflight
   assert_blank_host
+  if "$REINSTALL"; then
+    "$REGISTRATION_KEY_STDIN" || fail "$(msg '换主控请使用新主控的注册命令' 'use the new controller registration command with --registration-key-stdin')"
+    reinstall_node
+    return
+  fi
   "$RESUME" || install_state_begin
   keep_installer_copy "${BASH_SOURCE[0]}"
   progress_stage

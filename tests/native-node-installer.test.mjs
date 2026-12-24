@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync, statSync, existsSync, readlinkSync, symlinkSync, lstatSync, realpathSync, copyFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync, statSync, existsSync, readlinkSync, symlinkSync, lstatSync, realpathSync, copyFileSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { spawnSync } from './helpers/large-bash-script.mjs'
@@ -720,7 +720,8 @@ test('installer accepts the actual native package builder USTAR/signature output
     for (const entry of value.manifest.files) {
       const path = join(payload, entry.path)
       mkdirSync(dirname(path), { recursive: true })
-      writeFileSync(path, readFileSync(join(value.output, entry.path)), { mode: Number.parseInt(entry.mode, 8) })
+      copyFileSync(join(value.output, entry.path), path)
+      chmodSync(path, Number.parseInt(entry.mode, 8)) // Reproduce the signed mode even under umask 077.
     }
     const manifest = createNativeNodeManifest(payload, value.manifest)
     const raw = Buffer.from(JSON.stringify(manifest, null, 2) + '\n')

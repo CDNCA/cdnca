@@ -169,7 +169,7 @@ test('PJ-E06: completed packaging is skipped on resume; enrollment is skipped on
   } finally { rmSync(value.root, { recursive: true, force: true }) }
   const main = source.slice(source.indexOf('\nmain() {'))
   assert.match(main, /if "\$RESUME" && \[ -f "\$\{IDENTITY_DIR\}\/identity\.json" \]; then[\s\S]*?else\n[\s\S]*?\n {4}if \[ -n "\$REGISTRATION_KEY" \]; then register_node; fi\n {4}enroll\n/)
-  assert.match(main, /\n {2}assert_blank_host\n {2}"\$RESUME" \|\| install_state_begin\n/)
+  assert.match(main, /\n {2}assert_blank_host\n {2}if "\$REINSTALL"; then[\s\S]*?reinstall_node\n {4}return\n {2}fi\n {2}"\$RESUME" \|\| install_state_begin\n/)
   assert.match(main, /\n {2}setup_service\n {2}verify_agent_connected\n {2}install_state_add step=done\n/)
   assert.match(source, /--resume\) RESUME=true; shift ;;/)
 })

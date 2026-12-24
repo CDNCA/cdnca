@@ -415,14 +415,14 @@ download_agent_line=$(printf '%s\n' "$node_main" | awk '$1 == "download_agent" {
 [ -n "$upgrade_trust_node_line" ] && [ "$upgrade_trust_node_line" -lt "$download_agent_line" ] ||
   fail 'node upgrade trust must be verified before the release download and enrollment'
 enroll_block=$(function_block enroll "$NODE_SCRIPT")
-printf '%s\n' "$enroll_block" | grep -Fq -- 'mkdir -p "$CONFIG_DIR"' ||
+printf '%s\n' "$enroll_block" | grep -Fq -- 'mkdir -p "${identity%/*}"' ||
   fail 'node enrollment must create only the private parent config directory'
-printf '%s\n' "$enroll_block" | grep -Fq -- 'chmod 0700 "$CONFIG_DIR"' ||
+printf '%s\n' "$enroll_block" | grep -Fq -- 'chmod 0700 "${identity%/*}"' ||
   fail 'node enrollment parent config directory must remain owner-only'
-if printf '%s\n' "$enroll_block" | grep -Fq -- 'mkdir -p "$IDENTITY_DIR"'; then
+if printf '%s\n' "$enroll_block" | grep -Fq -e 'mkdir -p "$IDENTITY_DIR"' -e 'mkdir -p "$identity"'; then
   fail 'node enrollment must let the Agent atomically create the identity directory'
 fi
-if printf '%s\n' "$enroll_block" | grep -Fq -- 'chmod 0700 "$IDENTITY_DIR"'; then
+if printf '%s\n' "$enroll_block" | grep -Fq -e 'chmod 0700 "$IDENTITY_DIR"' -e 'chmod 0700 "$identity"'; then
   fail 'node enrollment must not pre-create or mutate the identity directory'
 fi
 
