@@ -36,6 +36,7 @@ import { useSessionStore } from '../auth/session'
 import { DataState } from '../components/DataState'
 import { formatDateTime, formatNumber } from '../i18n/formatters'
 import ControlUpgradesNative from './ControlUpgradesPage.native'
+import { sessionOwner } from './controlUpgradeSession'
 import NodeInstallCommand from './NodeInstallCommand'
 import NodeInstallPorts from './NodeInstallPorts'
 import type { CommandGateway } from './nodeInstallNetwork'
@@ -174,21 +175,18 @@ function MaintenanceOverview({
   canNodeRead,
   canNodeManage,
   canManage,
-  selectedNodeIDs,
-  onSelectedNodeIDsChange,
 }: {
   accessToken: string
   ownerKey: string
   canNodeRead: boolean
   canNodeManage: boolean
   canManage: boolean
-  selectedNodeIDs: string[]
-  onSelectedNodeIDsChange: (ids: string[]) => void
 }) {
   const { i18n } = useTranslation()
   const { t } = useTranslation('controlUpgrades')
   const { message } = AntApp.useApp()
   const namedRows = useNamedRowSelection()
+  const [selectedNodeIDs, setSelectedNodeIDs] = useState<string[]>([])
   const [installGateway, setInstallGateway] = useState<CommandGateway>('pending')
   const mt = (key: Parameters<typeof maintenanceUpgradeMessage>[1]) => maintenanceUpgradeMessage(i18n.resolvedLanguage ?? 'zh-CN', key)
   const reasonText = (reason: string) => maintenanceUpgradeReasonMessage(i18n.resolvedLanguage ?? 'zh-CN', reason)
@@ -234,7 +232,7 @@ function MaintenanceOverview({
   // control-api and nginx fails the other reads; often while it runs or its
   // log dialog is open.
   const masterLogQuery = useQuery({
-    queryKey: ['maintenance-master-upgrade-log', ownerKey],
+    queryKey: ['native-control-upgrade-status', ownerKey],
     queryFn: () => nativeControlUpgradesApi.status(accessToken),
     enabled: canManage,
     refetchInterval: (query) => masterLogOpen || nativeUpgradeInProgress(query.state.data) ? 5000
@@ -717,7 +715,7 @@ function MaintenanceOverview({
           onQuery={() => applyNodeFilter(nodeFilterDraft)} onReset={() => applyNodeFilter('')}
           onClearAdvanced={() => undefined} onRemove={() => undefined} /> : null}
         <div className="maintenance-node-table"><Table<NodeInventoryItem> rowKey="id" size="small" tableLayout="fixed" columns={nodeColumns} dataSource={shownRows} loading={canNodeRead && nodeQuery.isPending} locale={{ emptyText: nodeQuery.isError ? <DataState status="error" message={mt('nodeLoadFailed')} onRetry={() => void nodeQuery.refetch()} /> : mt(nodeFilter ? 'noFilteredNodes' : 'noNodes') }}
-          rowSelection={canNodeRead ? namedRows<NodeInventoryItem>({ columnWidth: '5%', preserveSelectedRowKeys: true, selectedRowKeys: selectedNodeIDs, onChange: (keys) => onSelectedNodeIDsChange(keys.map(String)) }, (item) => item.name, mt('nodeSelectionScope')) : undefined}
+          rowSelection={canNodeRead ? namedRows<NodeInventoryItem>({ columnWidth: '5%', preserveSelectedRowKeys: true, selectedRowKeys: selectedNodeIDs, onChange: (keys) => setSelectedNodeIDs(keys.map(String)) }, (item) => item.name, mt('nodeSelectionScope')) : undefined}
           pagination={{ current: nodePage, pageSize: nodePageSize, pageSizeOptions: nodePageSizes, showSizeChanger: true,
             showTotal: (count) => maintenanceUpgradeFormat(language, 'nodeTotal', { count }),
             onChange: (page, size) => { setNodePage(size === nodePageSize ? page : 1); setNodePageSize(size) } }}
@@ -794,8 +792,8 @@ export default function ControlUpgradesPage() {
   const { t } = useTranslation('controlUpgrades')
   const accessToken = useSessionStore((state) => state.accessToken)
   const principal = useSessionStore((state) => state.principal)
-  const sessionEpoch = useSessionStore((state) => state.sessionEpoch)
-  const canRead = principal?.scope_kind === 'platform' &&
+  const ownerKey = useSessionStore(sessionOwner)
+  const canRead = principal?.scope_kind === 'platform' && principal.tenant_id === null && accessToken &&
     (principal.permissions.includes('control.upgrades.read') || principal.permissions.includes('platform.admin'))
   const canManage = principal?.scope_kind === 'platform' &&
     (principal.permissions.includes('control.upgrades.manage') || principal.permissions.includes('platform.admin'))
@@ -803,8 +801,6 @@ export default function ControlUpgradesPage() {
     (principal.permissions.includes('nodes.read') || principal.permissions.includes('platform.admin'))
   const canNodeManage = principal?.scope_kind === 'platform' &&
     (principal.permissions.includes('nodes.manage') || principal.permissions.includes('platform.admin'))
-  const ownerKey = `${sessionEpoch}:${principal?.scope_id ?? ''}:${principal?.user_id ?? ''}`
-  const [selectedNodeIDs, setSelectedNodeIDs] = useState<string[]>([])
 
   if (!canRead) {
     return <Result className="identity-page identity-forbidden" status="403"
@@ -814,14 +810,12 @@ export default function ControlUpgradesPage() {
   return <section className="identity-page maintenance-page" aria-labelledby="control-upgrades-title">
     <h1 id="control-upgrades-title">{t('title')}</h1>
     <MaintenanceOverview
-      key={`${ownerKey}:${canNodeRead}:${canNodeManage}`}
-      accessToken={accessToken!}
+      key={ownerKey}
+      accessToken={accessToken}
       ownerKey={ownerKey}
       canNodeRead={Boolean(canNodeRead)}
       canNodeManage={Boolean(canNodeManage)}
       canManage={Boolean(canManage)}
-      selectedNodeIDs={selectedNodeIDs}
-      onSelectedNodeIDsChange={setSelectedNodeIDs}
     />
   </section>
 }

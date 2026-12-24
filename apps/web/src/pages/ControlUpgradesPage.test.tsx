@@ -173,6 +173,40 @@ function nodeUpgrade(nodeID: string, overrides: Partial<MaintenanceUpgradeNode> 
 afterEach(() => window.localStorage.removeItem(pendingBackupKey))
 
 describe('ControlUpgradesPage', () => {
+  it('shares the first native status read with the inline upgrade action', async () => {
+    authenticate()
+    const status = vi.spyOn(nativeControlUpgradesApi, 'status').mockImplementation(async () => nativeStatusFixture())
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json({ data: maintenanceStatus() }))
+    renderWithProviders(<ControlUpgradesPage />, ['/sys/op'])
+    await waitFor(() => expect(screen.getByRole('button', { name: '升级主控' })).toBeEnabled())
+    expect(status).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['sign-in', 'permission change'])('clears a checked node on %s without submitting an upgrade', async (change) => {
+    const permissions = ['control.upgrades.read', 'control.upgrades.manage', 'nodes.read']
+    authenticate(permissions)
+    const node = inventoryNode(1)
+    const requests = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input), 'https://test.invalid')
+      if (url.pathname === '/v1/nodes') return json({ items: [node] })
+      if (url.pathname.endsWith('/maintenance-upgrade-status')) return json({ data: maintenanceStatus({
+        nodes: url.searchParams.has('node_id') ? [nodeUpgrade(node.id)] : [],
+      }) })
+      return json(listResponse())
+    })
+    renderWithProviders(<ControlUpgradesPage />, ['/sys/op'])
+    const checkbox = async () => within((await screen.findByText(node.name)).closest('tr')!).getByRole('checkbox')
+    await userEvent.click(await checkbox())
+    expect(await checkbox()).toBeChecked()
+    act(() => {
+      if (change === 'sign-in') authenticate(permissions)
+      else useSessionStore.getState().updatePrincipal({ permissions: ['control.upgrades.read', 'nodes.read'] })
+    })
+    expect(await checkbox()).not.toBeChecked()
+    expect(screen.queryByRole('button', { name: '升级节点（1）' })).not.toBeInTheDocument()
+    expect(requests.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+  })
+
   it('compacts only the healthy current-version state while keeping details and idle signed actions reachable', async () => {
     authenticate(['control.upgrades.read', 'control.upgrades.manage'])
     const data = maintenanceStatus()

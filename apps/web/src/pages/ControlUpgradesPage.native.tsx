@@ -12,6 +12,7 @@ import {
   type NativeUpgradeOption, type NativeUpgradeOptions, type NativeUpgradePreview, type NativeUpgradePublication,
 } from '../api/controlUpgrades.native'
 import { useSessionStore } from '../auth/session'
+import { sessionOwner } from './controlUpgradeSession'
 import { formatDateTime, formatNumber } from '../i18n/formatters'
 import { currentSchemaHeadMessage, issueRefusalMessage, maintenanceUpgradeMessage, maintenanceUpgradeReasonMessage, upgradeTargetReasonMessage } from '../i18n/maintenanceUpgrade'
 import { FeedbackWhen, OutcomeUnknown, useFeedback } from '@cdnca/ui'
@@ -21,8 +22,6 @@ type MessageKey = Parameters<typeof maintenanceUpgradeMessage>[1]
 const canManage = (session: Session) => session.status === 'authenticated' && session.principal?.scope_kind === 'platform' &&
   session.principal.tenant_id === null && Boolean(session.accessToken) &&
   session.principal.permissions.some((permission) => ['control.upgrades.manage', 'platform.admin'].includes(permission))
-const sessionOwner = (session: Session) => JSON.stringify([session.sessionEpoch, session.status, session.principal?.scope_kind,
-  session.principal?.scope_id, session.principal?.tenant_id, session.principal?.user_id, [...session.principal?.permissions ?? []].sort()])
 const unknownWrite = (error: unknown) => !(error instanceof ApiError) || error.code === 'network_error' ||
   error.code === 'invalid_response' || [0, 408, 429].includes(error.status) || error.status >= 500
 
@@ -61,7 +60,7 @@ function NativeUpgradePanel({ owner, permitted, actionsTarget, inline }: { owner
   const query = useQuery({
     queryKey: ['native-control-upgrade-status', owner],
     queryFn: () => nativeControlUpgradesApi.status(useSessionStore.getState().accessToken!),
-    enabled: permitted, retry: false, gcTime: 0, staleTime: 0,
+    enabled: permitted, retry: false, gcTime: 0, staleTime: inline ? 5000 : 0,
     refetchInterval: (status) => status.state.error instanceof ApiError && status.state.error.status === 404 ? false : 5000,
   })
   const optionsQuery = useQuery({
@@ -134,8 +133,7 @@ function NativeUpgradePanel({ owner, permitted, actionsTarget, inline }: { owner
       setPublished(receipt); setUnknown(null); setDraft(null); setConfirmed(false); setOpen(false); setFallback(false)
       if (fileInput.current) fileInput.current.value = ''
       void query.refetch()
-      void queryClient.invalidateQueries({ queryKey: ['maintenance-upgrade-status'] })
-      void queryClient.invalidateQueries({ queryKey: ['maintenance-master-upgrade-log'] })
+      void queryClient.invalidateQueries({ queryKey: ['maintenance-upgrade-status', owner] })
     } catch (error) {
       if (!current()) return
       if (fileInput.current) fileInput.current.value = ''
@@ -166,8 +164,7 @@ function NativeUpgradePanel({ owner, permitted, actionsTarget, inline }: { owner
       if (!current()) return
       setPublished(receipt); setConfirmed(false); setOpen(false); setFallback(false)
       void query.refetch()
-      void queryClient.invalidateQueries({ queryKey: ['maintenance-upgrade-status'] })
-      void queryClient.invalidateQueries({ queryKey: ['maintenance-master-upgrade-log'] })
+      void queryClient.invalidateQueries({ queryKey: ['maintenance-upgrade-status', owner] })
     } catch (error) {
       if (!current()) return
       if (error instanceof ApiError && error.status === 503 && error.code === 'plan_source_unavailable') {
