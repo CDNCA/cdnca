@@ -188,20 +188,33 @@ func TestNodeInventoryClientCompatibility(t *testing.T) {
 
 func TestUseObservedPeerOnlyFillsNATFamilies(t *testing.T) {
 	nat := &agentv1.ReportNodeNetworkInventoryV1Request{Ipv4Reason: "no_global_address", Ipv6Reason: "no_default_route"}
-	useObservedPeer(nat, "203.0.113.20")
-	if nat.Ipv4.GetAddress() != "203.0.113.20" || nat.Ipv4Reason != "" || nat.Ipv6 != nil || nat.Ipv6Reason != "no_default_route" {
+	useObservedPeer(nat, "1.1.1.1")
+	if nat.Ipv4.GetAddress() != "1.1.1.1" || nat.Ipv4.GetInterfaceName() != "gateway-observed" || nat.Ipv4Reason != "" || nat.Ipv6 != nil || nat.Ipv6Reason != "no_default_route" {
 		t.Fatalf("NAT request = %v", nat)
 	}
-	public := &agentv1.ReportNodeNetworkInventoryV1Request{Ipv4: &agentv1.NodeNetworkCandidateV1{Address: "198.51.100.1", InterfaceName: "eth0"}}
-	useObservedPeer(public, "203.0.113.20")
-	if public.Ipv4.GetAddress() != "198.51.100.1" {
-		t.Fatal("a detected public address was replaced")
+	public := &agentv1.ReportNodeNetworkInventoryV1Request{Ipv4: &agentv1.NodeNetworkCandidateV1{Address: "8.8.8.8", InterfaceName: "eth0"}, Ipv6Reason: "no_global_address"}
+	useObservedPeer(public, "1.1.1.1")
+	useObservedPeer(public, "2606:4700:4700::1111")
+	if public.Ipv4.GetAddress() != "8.8.8.8" || public.Ipv6.GetAddress() != "2606:4700:4700::1111" || public.Ipv6Reason != "" {
+		t.Fatalf("dual-stack request = %v", public)
 	}
-	for _, observed := range []string{"", "10.0.0.5", "127.0.0.1", "not-an-ip"} {
-		request := &agentv1.ReportNodeNetworkInventoryV1Request{Ipv4Reason: "no_global_address"}
+	for _, observed := range []string{
+		"", "10.0.0.5", "127.0.0.1", "not-an-ip", "198.51.100.30", "203.0.113.20", "192.0.2.1",
+		"100.64.0.1", "100.127.255.255", "198.18.0.1", "240.0.0.1", "::ffff:100.64.0.1", "::ffff:1.1.1.1",
+		"2001:db8::1", "2002::1", "fd00::1", "2606:4700:4700::1111%eth0",
+	} {
+		request := &agentv1.ReportNodeNetworkInventoryV1Request{Ipv4Reason: "no_global_address", Ipv6Reason: "no_global_address"}
 		useObservedPeer(request, observed)
-		if request.Ipv4 != nil {
-			t.Fatalf("observed %q became a candidate", observed)
+		if request.Ipv4 != nil || request.Ipv6 != nil || request.Ipv4Reason != "no_global_address" || request.Ipv6Reason != "no_global_address" {
+			t.Errorf("observed %q changed inventory: %v", observed, request)
+		}
+	}
+	for _, reason := range []string{"ambiguous_route", "unavailable", "no_default_route"} {
+		request := &agentv1.ReportNodeNetworkInventoryV1Request{Ipv4Reason: reason, Ipv6Reason: reason}
+		useObservedPeer(request, "1.1.1.1")
+		useObservedPeer(request, "2606:4700:4700::1111")
+		if request.Ipv4 != nil || request.Ipv6 != nil || request.Ipv4Reason != reason || request.Ipv6Reason != reason {
+			t.Errorf("overrode %q: %v", reason, request)
 		}
 	}
 }

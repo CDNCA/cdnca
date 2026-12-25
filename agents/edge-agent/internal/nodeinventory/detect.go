@@ -134,8 +134,8 @@ func detectFamily(ctx context.Context, query routeQuery, family string) (*agentv
 			continue
 		}
 		for _, item := range network.Addresses {
-			address, err := netip.ParseAddr(item.Local)
-			if err != nil || !publicAddress(address) || (family == "-4") != address.Is4() || (address.Is4() && item.Family != "inet") || (!address.Is4() && item.Family != "inet6") || item.Scope != "global" || item.Tentative || item.Deprecated || item.Dadfailed || slices.Contains(item.Flags, "tentative") || slices.Contains(item.Flags, "deprecated") || slices.Contains(item.Flags, "dadfailed") {
+			address, ok := ParsePublicAddress(item.Local)
+			if !ok || (family == "-4") != address.Is4() || (address.Is4() && item.Family != "inet") || (!address.Is4() && item.Family != "inet6") || item.Scope != "global" || item.Tentative || item.Deprecated || item.Dadfailed || slices.Contains(item.Flags, "tentative") || slices.Contains(item.Flags, "deprecated") || slices.Contains(item.Flags, "dadfailed") {
 				continue
 			}
 			if routes[selected].Prefsrc != "" && item.Local != routes[selected].Prefsrc {
@@ -153,14 +153,44 @@ func detectFamily(ctx context.Context, query routeQuery, family string) (*agentv
 	return candidate, ""
 }
 
+// ParsePublicAddress applies the same inventory policy to NIC and gateway observations.
+func ParsePublicAddress(value string) (netip.Addr, bool) {
+	address, err := netip.ParseAddr(value)
+	if err != nil || !publicAddress(address) {
+		return netip.Addr{}, false
+	}
+	return address, true
+}
+
+var reservedIPv4 = [...]netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+}
+
+var globalIPv6 = netip.MustParsePrefix("2000::/3")
+var reservedIPv6 = [...]netip.Prefix{
+	netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("3ffe::/16"), netip.MustParsePrefix("3fff::/20"),
+}
+
 func publicAddress(address netip.Addr) bool {
 	if !address.IsGlobalUnicast() || address.IsPrivate() || address.Is4In6() || address.Zone() != "" {
 		return false
 	}
-	for _, blocked := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "2001::/23", "2001:db8::/32", "2002::/16", "3ffe::/16", "3fff::/20"} {
-		if netip.MustParsePrefix(blocked).Contains(address) {
+	reserved := reservedIPv4[:]
+	if address.Is6() {
+		if !globalIPv6.Contains(address) {
+			return false
+		}
+		reserved = reservedIPv6[:]
+	}
+	for _, blocked := range reserved {
+		if blocked.Contains(address) {
 			return false
 		}
 	}
-	return address.Is4() || netip.MustParsePrefix("2000::/3").Contains(address)
+	return true
 }

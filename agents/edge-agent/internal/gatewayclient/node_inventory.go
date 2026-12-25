@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/netip"
 	"time"
 
+	"github.com/cdnca/cdnca/agents/edge-agent/internal/nodeinventory"
 	agentv1 "github.com/cdnca/cdnca/proto/gen/go/agent/v1"
 	commonv1 "github.com/cdnca/cdnca/proto/gen/go/common/v1"
 	"github.com/google/uuid"
@@ -78,11 +78,13 @@ func (c *Client) runNodeInventory(ctx context.Context, gateway agentv1.AgentGate
 // 0013 §4.4). The control plane still requires candidate == peer, so this
 // only helps when the session really comes from that address.
 func useObservedPeer(request *agentv1.ReportNodeNetworkInventoryV1Request, observed string) {
-	address, err := netip.ParseAddr(observed)
-	if err != nil || address.Zone() != "" || !address.IsGlobalUnicast() || address.IsPrivate() {
+	if request.Ipv4Reason != "no_global_address" && request.Ipv6Reason != "no_global_address" {
 		return
 	}
-	address = address.Unmap()
+	address, ok := nodeinventory.ParsePublicAddress(observed)
+	if !ok {
+		return
+	}
 	candidate := &agentv1.NodeNetworkCandidateV1{Address: address.String(), InterfaceName: "gateway-observed"}
 	if address.Is4() && request.Ipv4 == nil && request.Ipv4Reason == "no_global_address" {
 		request.Ipv4, request.Ipv4Reason = candidate, ""
