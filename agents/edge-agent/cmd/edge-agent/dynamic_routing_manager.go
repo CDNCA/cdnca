@@ -46,10 +46,9 @@ type dynamicRoutingManager struct {
 	remaining func([]string) int
 
 	mu sync.Mutex
-	// indexRoots/siteScopes: ScopeForSite's index and the current roots it
-	// was built from.
-	indexRoots map[string]string
-	siteScopes map[string]string
+	// ScopeForSite's partition index and the scope journals it was built from.
+	indexJournals map[string][sha256.Size]byte
+	siteScopes    map[string]string
 
 	// adaptive is the adaptive WAF (ADR 0011 ; nil without the local
 	// auto defense runtime): its node exclusion hooks go into the input, the
@@ -1068,14 +1067,9 @@ func (scope *dynamicRoutingScope) record(deploymentID string, result deployment.
 	}
 }
 
-// ScopeForSite maps a site to the scope whose current release carries it
-// (telemetry scoped_records on a MULTI_TENANT_RUNTIME session). The index
-// is rebuilt from the scope journals and the object store when the set of
-// current roots changes. A release current only because it kept serving
-// after its rollback failed maps no site: the control plane has not
-// confirmed it yet, so the Gateway's authorization may not carry its
-// version, and its records wait (telemetryclient.ErrAttributionUnconfirmed)
-// until a release of the scope is accepted again.
+// ScopeForSite resolves a telemetry partition from confirmed current releases.
+// Since tcp/udp v12 a forward uses its stream ID in the site ID field. The
+// selected streams and version can change without changing the website root.
 func (m *dynamicRoutingManager) ScopeForSite(siteID string) (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1083,20 +1077,36 @@ func (m *dynamicRoutingManager) ScopeForSite(siteID string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	roots := map[string]string{}
-	current := map[string]*dynamicRoutingRelease{}
+	journals := make(map[string][sha256.Size]byte, len(ids))
 	for _, scopeID := range ids {
-		scope, err := m.load(scopeID)
+		content, err := os.ReadFile(m.scopePath(scopeID))
 		if err != nil {
 			return "", false
 		}
-		if scope.Current != nil && scope.ServingAfterRollbackFailure == nil {
-			roots[scopeID], current[scopeID] = scope.Current.RootSHA256, scope.Current
-		}
+		journals[scopeID] = sha256.Sum256(content)
 	}
-	if !maps.Equal(roots, m.indexRoots) {
+	if m.indexJournals == nil || !maps.Equal(journals, m.indexJournals) {
 		sites := map[string]string{}
-		for scopeID, release := range current {
+		register := func(id, scopeID string) {
+			if _, duplicate := sites[id]; duplicate {
+				scopeID = "" // ambiguous, even on a third occurrence
+			}
+			sites[id] = scopeID
+		}
+		for _, scopeID := range ids {
+			scope, err := m.read(scopeID)
+			if err != nil {
+				return "", false
+			}
+			if scope.Pending != nil {
+				// Runtime activation can settle a pending journal without a write.
+				m.settle(scopeID, &scope, false)
+				journals = nil // recheck the runtime until the pending intent is written away
+			}
+			release := scope.Current
+			if release == nil || scope.ServingAfterRollbackFailure != nil {
+				continue
+			}
 			for _, digest := range release.Sites {
 				raw, err := m.objects.Get(digest)
 				if err != nil {
@@ -1106,13 +1116,23 @@ func (m *dynamicRoutingManager) ScopeForSite(siteID string) (string, bool) {
 				if err != nil {
 					return "", false
 				}
-				sites[object.Site.SiteID] = scopeID
+				register(object.Site.SiteID, scopeID)
+			}
+			if streams := release.Streams; streams != nil {
+				for i := range streams.StreamsV2 {
+					stream := &streams.StreamsV2[i]
+					if stream.TenantID == "" || stream.TenantID != streams.TenantID {
+						register(stream.StreamID, "")
+						continue
+					}
+					register(stream.StreamID, scopeID)
+				}
 			}
 		}
-		m.indexRoots, m.siteScopes = roots, sites
+		m.indexJournals, m.siteScopes = journals, sites
 	}
-	scopeID, ok := m.siteScopes[siteID]
-	return scopeID, ok
+	scopeID := m.siteScopes[siteID]
+	return scopeID, scopeID != ""
 }
 
 // writeFileAtomic replaces path with content through a synced temporary file in dir.

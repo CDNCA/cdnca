@@ -271,6 +271,9 @@ func TestEnsurePrivateTelemetrySourceRejectsSpecialFilesPromptly(t *testing.T) {
 		if err := os.WriteFile(path, nil, 0o640); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Chmod(path, 0o640); err != nil { // Keep the intended invalid mode under a restrictive umask.
+			t.Fatal(err)
+		}
 		if err := ensurePrivateTelemetrySource(root, path, uid, gid); err == nil {
 			t.Fatal("wrong-mode telemetry source was accepted")
 		}

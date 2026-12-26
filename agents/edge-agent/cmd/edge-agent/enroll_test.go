@@ -136,6 +136,9 @@ func TestExecuteEnrollmentResumeModes(t *testing.T) {
 	if err := os.WriteFile(response, []byte(`{}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(response, 0o644); err != nil { // Keep the intended invalid mode under a restrictive umask.
+		t.Fatal(err)
+	}
 	stdout.Reset()
 	stderr.Reset()
 	code = executeEnrollment(context.Background(), []string{"--recover-from-response", response, "--identity-dir", identity},
