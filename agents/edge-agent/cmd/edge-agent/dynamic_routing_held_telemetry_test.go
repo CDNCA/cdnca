@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/cdnca/cdnca/agents/edge-agent/internal/deployment"
@@ -97,6 +98,13 @@ func (g *heldTestGateway) StreamTelemetry(stream grpc.BidiStreamingServer[agentv
 }
 
 func heldTestRecordVersion(record *agentv1.TelemetryRecord) string {
+	if record.GetKind() == agentv1.TelemetryKind_TELEMETRY_KIND_L4_SESSION_V1 {
+		var envelope agentv1.L4SessionEnvelopeV1
+		if proto.Unmarshal(record.GetPayload(), &envelope) != nil {
+			return ""
+		}
+		return envelope.GetConfigVersionId()
+	}
 	var envelope struct {
 		Events []struct {
 			ConfigVersionID string `json:"config_version_id"`
@@ -140,6 +148,25 @@ func (d *heldTestDialer) Dial(context.Context) (telemetryclient.Connection, erro
 // version in after (sequences 23, 24, ...).
 func heldTestPipeline(t *testing.T, manager *dynamicRoutingManager, gateway *heldTestGateway, after ...string) (*eventspool.Spool, *telemetryclient.Publisher) {
 	t.Helper()
+	now := time.Now().UTC().Truncate(time.Second)
+	events := make([]eventspool.Envelope, 0, heldTestEvents)
+	for i := 0; i < heldTestEvents; i++ {
+		events = append(events, eventspool.Envelope{SchemaVersion: eventspool.SchemaVersion, Type: eventspool.EventAccess,
+			EventID: fmt.Sprintf("evt-%d", i), OccurredAt: now, TenantID: heldTestTenant, SiteID: heldTestSite, NodeID: heldTestNode,
+			ConfigVersionID: heldTestFailed, RequestID: fmt.Sprintf("r%d", i), Host: "a.example.test", Path: "/",
+			ClientIP: "198.51.100.7", Method: "GET", Protocol: "HTTP/1.1", CacheStatus: "MISS", StatusCode: 200, ResponseBytes: 512})
+	}
+	for i, version := range after {
+		events = append(events, eventspool.Envelope{SchemaVersion: eventspool.SchemaVersion, Type: eventspool.EventAccess,
+			EventID: fmt.Sprintf("evt-after-%d", i), OccurredAt: now, TenantID: heldTestTenant, SiteID: heldTestSite, NodeID: heldTestNode,
+			ConfigVersionID: version, RequestID: fmt.Sprintf("after-%d", i), Host: "a.example.test", Path: "/",
+			ClientIP: "198.51.100.7", Method: "GET", Protocol: "HTTP/1.1", CacheStatus: "MISS", StatusCode: 200, ResponseBytes: 512})
+	}
+	return heldPipelineWithEvents(t, manager, gateway, events)
+}
+
+func heldPipelineWithEvents(t *testing.T, manager *dynamicRoutingManager, gateway *heldTestGateway, events []eventspool.Envelope) (*eventspool.Spool, *telemetryclient.Publisher) {
+	t.Helper()
 	listener := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
 	agentv1.RegisterAgentGatewayServiceServer(server, gateway)
@@ -154,19 +181,6 @@ func heldTestPipeline(t *testing.T, manager *dynamicRoutingManager, gateway *hel
 		Now: func() time.Time { return now.Add(time.Minute) }})
 	if err != nil {
 		t.Fatal(err)
-	}
-	events := make([]eventspool.Envelope, 0, heldTestEvents)
-	for i := 0; i < heldTestEvents; i++ {
-		events = append(events, eventspool.Envelope{SchemaVersion: eventspool.SchemaVersion, Type: eventspool.EventAccess,
-			EventID: fmt.Sprintf("evt-%d", i), OccurredAt: now, TenantID: heldTestTenant, SiteID: heldTestSite, NodeID: heldTestNode,
-			ConfigVersionID: heldTestFailed, RequestID: fmt.Sprintf("r%d", i), Host: "a.example.test", Path: "/",
-			ClientIP: "198.51.100.7", Method: "GET", Protocol: "HTTP/1.1", CacheStatus: "MISS", StatusCode: 200, ResponseBytes: 512})
-	}
-	for i, version := range after {
-		events = append(events, eventspool.Envelope{SchemaVersion: eventspool.SchemaVersion, Type: eventspool.EventAccess,
-			EventID: fmt.Sprintf("evt-after-%d", i), OccurredAt: now, TenantID: heldTestTenant, SiteID: heldTestSite, NodeID: heldTestNode,
-			ConfigVersionID: version, RequestID: fmt.Sprintf("after-%d", i), Host: "a.example.test", Path: "/",
-			ClientIP: "198.51.100.7", Method: "GET", Protocol: "HTTP/1.1", CacheStatus: "MISS", StatusCode: 200, ResponseBytes: 512})
 	}
 	if _, err := spool.AppendBatch(context.Background(), events); err != nil {
 		t.Fatal(err)
