@@ -238,6 +238,11 @@ func (t *Tailer) TailOnce(ctx context.Context, sink BatchSink) (TailResult, erro
 			return result, err
 		}
 	}
+	// Each L4 socket has its own log. Avoid allocating a full line and
+	// batch for an idle socket after the rotation and fingerprint checks.
+	if t.config.EventType == EventL4Session && checkpoint.Offset == activeIdentity.size {
+		return result, ctx.Err()
+	}
 	_, err = t.processSource(ctx, active, activeIdentity, &checkpoint, sink, &result)
 	return result, err
 }

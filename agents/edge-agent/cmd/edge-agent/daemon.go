@@ -888,11 +888,15 @@ func assembleClient(config fileConfig, timeouts parsedTimeouts, bootID string) (
 			// counters of the sessions the L4 runtime registered.
 			l4Usage = &l4UsageSource{manager: l4Manager}
 		}
-		telemetry, err = assembleTelemetryPipeline(config, timeouts, nodeID, bootID, telemetryDialer, dynamicManager,
+		pipeline, err := assembleTelemetryPipeline(config, timeouts, nodeID, bootID, telemetryDialer, dynamicManager,
 			dynamicRouting, firewallStateRoot, l4Usage)
 		if err != nil {
 			return nil, err
 		}
+		if dynamic := pipeline.sources.config.DynamicRouting; dynamic != nil {
+			dynamic.L4Draining = func() bool { return l4OpenResty.DrainStatus().Generations > 0 }
+		}
+		telemetry = pipeline
 	}
 	logGuard, err := assembleLogDiskGuard(config)
 	if err != nil {
@@ -1044,6 +1048,7 @@ func assembleTelemetryPipeline(config fileConfig, timeouts parsedTimeouts, nodeI
 		// manager keeps per-scope state): records name their scope.
 		telemetryConfig.ScopedRecords = true
 		telemetryConfig.ScopeForSite = dynamicManager.ScopeForSite
+		telemetryConfig.ScopeForStream = dynamicManager.ScopeForStream
 		telemetryConfig.HeldVersion = dynamicManager.HeldVersion
 	}
 	sender, err := telemetryclient.New(telemetryConfig, dialer)
@@ -1089,6 +1094,9 @@ func assembleTelemetryPipeline(config fileConfig, timeouts parsedTimeouts, nodeI
 	}, sink)
 	if err != nil {
 		return nil, fmt.Errorf("configure telemetry sources: %w", err)
+	}
+	if dynamicManager != nil && sources.config.DynamicRouting != nil {
+		sources.config.DynamicRouting.ScopeForStream = dynamicManager.ScopeForStream
 	}
 	pipeline := &telemetryPipeline{worker: worker, sources: sources, spool: spool, l4Usage: ledger, l4UsageSink: spool}
 	if config.Telemetry.IndependentMetricsEnabled {

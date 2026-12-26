@@ -419,39 +419,22 @@ func (l4 dynamicRoutingL4) Finish(ctx context.Context, versionID string, succeed
 	return l4.manager.FinishRelease(ctx, versionID, succeeded)
 }
 
+func (l4 dynamicRoutingL4) ActiveConfigV2(ctx context.Context) (*l4runtime.ConfigV2, error) {
+	return l4.manager.ActiveConfigV2(ctx)
+}
+
 func (l4 dynamicRoutingL4) prepareTelemetry(config l4runtime.ConfigV2) error {
 	realRoot, err := filepath.EvalSymlinks(l4.deploymentRoot)
 	if err != nil || realRoot == string(filepath.Separator) {
 		return errors.New("L4 telemetry deployment root is unsafe")
 	}
-	for _, listener := range config.Listeners {
-		versionID := listener.ConfigVersionID
-		if versionID == "" {
-			versionID = config.VersionID
-		}
-		sockets := []struct {
-			id       string
-			protocol l4runtime.Protocol
-			address  string
-			port     int
-		}{{listener.ID, listener.Protocol, listener.Address, listener.Port}}
-		for _, socket := range listener.AdditionalListeners {
-			sockets = append(sockets, struct {
-				id       string
-				protocol l4runtime.Protocol
-				address  string
-				port     int
-			}{socket.ID, socket.Protocol, socket.Address, socket.Port})
-		}
-		for _, socket := range sockets {
-			path, err := l4runtime.L4TelemetryLogPathForIdentity(realRoot, versionID, listener.SiteID, listener.StreamID,
-				socket.id, socket.protocol, socket.address, socket.port)
-			if err != nil {
-				return err
-			}
-			if err := ensurePrivateTelemetrySource(realRoot, path, os.Geteuid(), os.Getegid()); err != nil {
-				return fmt.Errorf("prepare L4 telemetry log source: %w", err)
-			}
+	sources, err := l4ListenerRegistrations(realRoot, "", config, nil)
+	if err != nil {
+		return err
+	}
+	for _, source := range sources {
+		if err := ensurePrivateTelemetrySource(realRoot, source.SourcePath, os.Geteuid(), os.Getegid()); err != nil {
+			return fmt.Errorf("prepare L4 telemetry log source: %w", err)
 		}
 	}
 	return nil
@@ -469,7 +452,7 @@ func dynamicRoutingTelemetrySource(runtime *dynroute.Runtime, nodeID string) *dy
 	resolver := &dyntelemetry.Resolver{Registry: runtime.TelemetryRegistry(),
 		Sites: &dyntelemetry.ObjectSites{Root: runtime.ObjectsRoot()}, NodeID: strings.ToLower(nodeID)}
 	return &dynamicRoutingTelemetry{AccessLogPath: access, SecurityLogPath: security, Resolve: resolver.ResolveTail,
-		Sites: runtime.MetricSites, Connections: runtime.SiteConnections,
+		Sites: runtime.MetricSites, Connections: runtime.SiteConnections, L4: runtime.TelemetryL4,
 		SubscriptionMinutes: &dyntelemetry.SubscriptionMinutes{NodeID: strings.ToLower(nodeID), Take: runtime.SubscriptionMinutes,
 			Sites: runtime.SubscriptionMinuteSites},
 		RUMMinutes: &dyntelemetry.RUMMinutes{NodeID: strings.ToLower(nodeID), Take: runtime.RUMMinutes,

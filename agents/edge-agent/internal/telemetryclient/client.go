@@ -48,6 +48,7 @@ type sessionLimits struct {
 	maxBatchBytes  int
 	scoped         bool
 	scopeForSite   func(string) (string, bool)
+	scopeForStream func(string, string) (string, bool)
 	heldVersion    func(scopeID, configVersionID string) bool
 }
 
@@ -84,7 +85,7 @@ func (c *Client) Send(ctx context.Context, batch Batch) (SendAck, error) {
 	// A batch headed by a record whose site's scope is unconfirmed waits
 	// without opening a session (no Gateway round trip per retry).
 	if c.config.ScopedRecords && c.session == nil {
-		if err := headAttribution(batch, c.config.ScopeForSite, c.config.HeldVersion); errors.Is(err, ErrAttributionUnconfirmed) {
+		if err := headAttribution(batch, c.config); errors.Is(err, ErrAttributionUnconfirmed) {
 			return SendAck{}, err
 		}
 	}
@@ -253,7 +254,7 @@ func (c *Client) validateHello(hello *agentv1.TelemetryGatewayHello) (sessionLim
 	}
 	return sessionLimits{
 		maxRecords: maxRecords, maxRecordBytes: maxRecordBytes, maxBatchBytes: maxBatchBytes,
-		scoped: hello.ScopedRecords, scopeForSite: c.config.ScopeForSite, heldVersion: c.config.HeldVersion,
+		scoped: hello.ScopedRecords, scopeForSite: c.config.ScopeForSite, scopeForStream: c.config.ScopeForStream, heldVersion: c.config.HeldVersion,
 	}, nil
 }
 
@@ -523,13 +524,7 @@ records:
 			PackageSubscriptionId: subscriptionID,
 		}
 		if limits.scoped {
-			var scopeID string
-			var err error
-			if record.trusted {
-				scopeID, err = siteScope(record.siteID, record.configVersionID, limits.scopeForSite, limits.heldVersion)
-			} else {
-				scopeID, err = recordScope(record, limits.scopeForSite, limits.heldVersion)
-			}
+			scopeID, err := recordScope(record, limits.scopeForSite, limits.scopeForStream, limits.heldVersion)
 			if err != nil {
 				if len(wireRecords) > 0 && heldRecordError(err) {
 					break
@@ -594,15 +589,18 @@ func buildConnectionsWireBatch(records []ConnectionsRecord, limits sessionLimits
 // recordScope is the configuration scope that published the record's site.
 // It is resolved from the site, never taken from the payload tenant: scope and
 // tenant are distinct identifiers.
-func recordScope(record Record, scopeForSite func(string) (string, bool), heldVersion func(string, string) bool) (string, error) {
-	var siteID, configVersionID string
-	if record.Kind == "l4_session.v1" {
+func recordScope(record Record, scopeForSite func(string) (string, bool), scopeForStream func(string, string) (string, bool), heldVersion func(string, string) bool) (string, error) {
+	siteID, configVersionID := record.siteID, record.configVersionID
+	switch {
+	case record.trusted:
+		// The spool already validated and extracted the identity.
+	case record.Kind == "l4_session.v1":
 		var envelope agentv1.L4SessionEnvelopeV1
 		if err := proto.Unmarshal(record.Payload, &envelope); err != nil {
 			return "", errRecordInvalid
 		}
 		siteID, configVersionID = envelope.GetSiteId(), envelope.GetConfigVersionId()
-	} else {
+	default:
 		var envelope struct {
 			Events []struct {
 				SiteID          string `json:"site_id"`
@@ -628,6 +626,12 @@ func recordScope(record Record, scopeForSite func(string) (string, bool), heldVe
 			}
 		}
 		return scopeID, nil
+	}
+	if record.Kind == "l4_session.v1" && scopeForStream != nil {
+		if !canonicalUUID(configVersionID) {
+			return "", errRecordInvalid
+		}
+		scopeForSite = func(id string) (string, bool) { return scopeForStream(id, configVersionID) }
 	}
 	return siteScope(siteID, configVersionID, scopeForSite, heldVersion)
 }
@@ -657,19 +661,16 @@ func siteScope(siteID, configVersionID string, scopeForSite func(string) (string
 }
 
 // headAttribution resolves the scope of the batch's first record.
-func headAttribution(batch Batch, scopeForSite func(string) (string, bool), heldVersion func(string, string) bool) error {
+func headAttribution(batch Batch, config Config) error {
 	switch {
 	case len(batch.Connections) > 0:
 		envelope := batch.Connections[0].Envelope
-		_, err := siteScope(envelope.GetSiteId(), envelope.GetConfigVersionId(), scopeForSite, heldVersion)
+		_, err := siteScope(envelope.GetSiteId(), envelope.GetConfigVersionId(), config.ScopeForSite, config.HeldVersion)
 		return err
 	case len(batch.Records) == 0:
 		return nil
-	case batch.Records[0].trusted:
-		_, err := siteScope(batch.Records[0].siteID, batch.Records[0].configVersionID, scopeForSite, heldVersion)
-		return err
 	default:
-		_, err := recordScope(batch.Records[0], scopeForSite, heldVersion)
+		_, err := recordScope(batch.Records[0], config.ScopeForSite, config.ScopeForStream, config.HeldVersion)
 		return err
 	}
 }

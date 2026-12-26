@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -72,22 +73,33 @@ func l4TelemetryRegistrations(deploymentRoot, nodeID string, document l4StreamSe
 	if err != nil {
 		return nil, err
 	}
-	counts := l4TelemetryListenerCountBySite(document.Streams)
+	return l4ListenerRegistrations(deploymentRoot, nodeID, config, l4TelemetryListenerCountBySite(document.Streams))
+}
+
+// Only legacy documents can fall back to a single unnamed log. Dynamic
+// listeners are prepared and read using exactly the same socket identity.
+func l4ListenerRegistrations(deploymentRoot, nodeID string, config l4runtime.ConfigV2, counts map[string]int) ([]telemetrySourceRegistration, error) {
 	var sources []telemetrySourceRegistration
 	for _, stream := range config.Listeners {
 		// A composed runtime's streams carry their own scope's release.
-		versionID, revision := document.VersionID, document.Revision
+		versionID, revision := config.VersionID, config.Revision
 		if stream.ConfigVersionID != "" {
 			versionID, revision = stream.ConfigVersionID, stream.ConfigRevision
 		}
-		primary := l4runtime.StreamRuntimeSpecV2{StreamID: stream.StreamID,
-			Listener: l4runtime.ListenerSocketV2{Protocol: stream.Protocol, Address: stream.Address, Port: stream.Port}}
-		path, err := l4TelemetrySourcePath(deploymentRoot, versionID, primary, counts)
+		var path string
+		var err error
+		if counts == nil {
+			path, err = l4runtime.L4TelemetryLogPathForConfigListener(deploymentRoot, versionID, stream)
+		} else {
+			primary := l4runtime.StreamRuntimeSpecV2{StreamID: stream.StreamID,
+				Listener: l4runtime.ListenerSocketV2{Protocol: stream.Protocol, Address: stream.Address, Port: stream.Port}}
+			path, err = l4TelemetrySourcePath(deploymentRoot, versionID, primary, counts)
+		}
 		if err != nil {
 			return nil, err
 		}
 		identity := eventspool.TrustedIdentity{EnrollmentNodeID: nodeID, TenantID: stream.TenantID, SiteID: stream.SiteID,
-			ConfigVersionID: versionID, ConfigRevision: uint64(revision), StreamID: stream.StreamID, ListenerID: stream.StreamID,
+			ConfigVersionID: versionID, ConfigRevision: uint64(revision), StreamID: stream.StreamID, ListenerID: stream.ID,
 			PackageSubscriptionID: stream.PackageSubscriptionID}
 		sources = append(sources, telemetrySourceRegistration{SourcePath: path, Identity: identity, EventType: eventspool.EventL4Session})
 		for _, socket := range stream.AdditionalListeners {
@@ -218,6 +230,9 @@ type telemetrySourceConfig struct {
 type dynamicRoutingTelemetry struct {
 	AccessLogPath, SecurityLogPath string
 	Resolve                        func([]byte) (eventspool.ResolvedLine, error)
+	L4                             func(context.Context, string) (string, []l4runtime.ListenerV2, error)
+	ScopeForStream                 func(string, string) (string, bool)
+	L4Draining                     func() bool
 	// Sites and Connections feed the independent connections metrics:
 	// the active site listeners and their requests in flight (D13-b2).
 	Sites       func() []dynroute.MetricSite
@@ -252,10 +267,13 @@ type telemetrySourceRunner struct {
 	config          telemetrySourceConfig
 	sink            eventspool.BatchSink
 	registryPath    string
+	registryLimit   int
 	stateDir        string
 	sources         map[string]telemetrySourceRegistration
 	tailers         map[string]*eventspool.Tailer
 	shared          []*eventspool.Tailer // dynamic routing node-level logs
+	l4Version       string
+	l4Active        map[string]telemetrySourceRegistration
 	mu              sync.RWMutex
 	lastError       string
 	firewallHits    firewallHitSource
@@ -312,6 +330,14 @@ func newTelemetrySourceRunner(config telemetrySourceConfig, sink eventspool.Batc
 		stateDir: stateDir, sources: make(map[string]telemetrySourceRegistration), tailers: make(map[string]*eventspool.Tailer),
 		tailState: make(map[string]string),
 	}
+	runner.registryLimit = telemetrySourceRegistryMax
+	if shared := config.DynamicRouting; shared != nil && shared.L4 != nil {
+		// Up to 256 sockets per generation, including four draining
+		// generations. A separate file keeps the legacy 1 MiB reader safe
+		// on rollback. Both use the same per-file tail checkpoints.
+		runner.registryPath = filepath.Join(config.SpoolRoot, "state", "dynamic-l4-sources-v1.json")
+		runner.registryLimit = 8 << 20
+	}
 	if err := runner.loadRegistry(); err != nil {
 		return nil, err
 	}
@@ -361,18 +387,34 @@ func (r *telemetrySourceRunner) Run(ctx context.Context) error {
 }
 
 func (r *telemetrySourceRunner) syncOnce(ctx context.Context) error {
-	if err := r.observeActive(); err != nil {
+	var firstError error
+	shared := r.config.DynamicRouting
+	dynamicL4 := shared != nil && shared.L4 != nil
+	if dynamicL4 {
+		firstError = r.observeDynamicL4(ctx, shared)
+	} else if err := r.observeActive(); err != nil {
 		if r.metrics != nil {
 			r.metrics.invalidate()
 		}
 		return err
 	}
 	paths := make([]string, 0, len(r.sources))
-	for path := range r.sources {
-		paths = append(paths, path)
+	if firstError == nil {
+		for path := range r.sources {
+			paths = append(paths, path)
+		}
+		sort.Strings(paths)
 	}
-	sort.Strings(paths)
-	var firstError error
+	sink := r.sink
+	var remaining map[string]telemetrySourceRegistration
+	if dynamicL4 {
+		sink = scopedL4Sink{r.sink, shared.ScopeForStream}
+		// Check for exiting workers before the final read, so the last
+		// session they log is included. Keep failed reads for retry.
+		if firstError == nil && len(r.sources) > len(r.l4Active) && (shared.L4Draining == nil || !shared.L4Draining()) {
+			remaining = maps.Clone(r.l4Active)
+		}
+	}
 	accessHealthy := true
 	expired := 0
 	for _, path := range paths {
@@ -382,19 +424,29 @@ func (r *telemetrySourceRunner) syncOnce(ctx context.Context) error {
 		tailer, err := r.tailer(r.sources[path])
 		if err == nil {
 			var result eventspool.TailResult
-			result, err = tailer.TailOnce(ctx, r.sink)
+			result, err = tailer.TailOnce(ctx, sink)
 			r.reportTail(tailer, result, err)
 			expired += result.ExpiredEvents
-			if result.QuarantinedLines > 0 || result.SampledEvents > 0 || result.ExpiredEvents > 0 || len(result.Issues) > 0 {
+			if !dynamicL4 && (result.QuarantinedLines > 0 || result.SampledEvents > 0 || result.ExpiredEvents > 0 || len(result.Issues) > 0) {
 				accessHealthy = false
 			}
 		} else {
 			r.reportSource(path, err)
 		}
 		if err != nil {
-			accessHealthy = false
+			if remaining != nil {
+				remaining[path] = r.sources[path]
+			}
+			if !dynamicL4 {
+				accessHealthy = false
+			}
+			if firstError == nil {
+				firstError = err
+			}
 		}
-		if err != nil && firstError == nil {
+	}
+	if remaining != nil {
+		if err := r.reconcileSources(remaining); err != nil && firstError == nil {
 			firstError = err
 		}
 	}
@@ -512,6 +564,9 @@ func (r *telemetrySourceRunner) firewallHitIdentities() map[string]eventspool.Tr
 	}
 	sort.Strings(paths)
 	for _, path := range paths {
+		if r.config.DynamicRouting != nil && r.sources[path].EventType == eventspool.EventL4Session {
+			continue
+		}
 		identity := r.sources[path].Identity
 		if _, ok := identities[identity.SiteID]; !ok {
 			identities[identity.SiteID] = eventspool.TrustedIdentity{TenantID: identity.TenantID, SiteID: identity.SiteID,
@@ -650,6 +705,8 @@ func (r *telemetrySourceRunner) setError(err error) {
 	switch {
 	case errors.Is(err, eventspool.ErrBackpressure), errors.Is(err, eventspool.ErrHardLimit), errors.Is(err, eventspool.ErrTenantLimit):
 		r.lastError = "TELEMETRY_SOURCE_BACKPRESSURE"
+	case errors.Is(err, telemetryclient.ErrAttributionUnconfirmed):
+		r.lastError = "TELEMETRY_ATTRIBUTION_UNCONFIRMED"
 	case errors.Is(err, errTelemetryEventsExpired):
 		r.lastError = "TELEMETRY_SOURCE_EVENTS_EXPIRED"
 	case errors.Is(err, eventspool.ErrQuarantineLimit):
@@ -659,6 +716,55 @@ func (r *telemetrySourceRunner) setError(err error) {
 	default:
 		r.lastError = "TELEMETRY_SOURCE_UNAVAILABLE"
 	}
+}
+
+// An L4 tailer reads one immutable listener identity per file. Resolve it
+// only for nonempty batches, before advancing the cursor or sharing the spool.
+type scopedL4Sink struct {
+	sink  eventspool.BatchSink
+	scope func(string, string) (string, bool)
+}
+
+func (s scopedL4Sink) AppendBatch(ctx context.Context, events []eventspool.Envelope) ([]eventspool.AppendResult, error) {
+	if len(events) == 0 {
+		return nil, nil
+	}
+	if s.scope == nil {
+		return nil, telemetryclient.ErrAttributionUnconfirmed
+	}
+	if scope, ok := s.scope(events[0].StreamID, events[0].ConfigVersionID); !ok || scope == "" {
+		return nil, telemetryclient.ErrAttributionUnconfirmed
+	}
+	return s.sink.AppendBatch(ctx, events)
+}
+
+func (r *telemetrySourceRunner) observeDynamicL4(ctx context.Context, shared *dynamicRoutingTelemetry) error {
+	version, listeners, err := shared.L4(ctx, r.l4Version)
+	if err != nil || version == r.l4Version && r.l4Active != nil {
+		return err
+	}
+	sources, err := l4ListenerRegistrations(r.config.DeploymentRoot, r.config.EnrollmentNodeID, l4runtime.ConfigV2{Listeners: listeners}, nil)
+	if err != nil {
+		return err
+	}
+	desired := make(map[string]telemetrySourceRegistration, len(sources))
+	for _, source := range sources {
+		if _, duplicate := desired[source.SourcePath]; duplicate {
+			return errors.New("dynamic L4 telemetry source paths conflict")
+		}
+		desired[source.SourcePath] = source
+	}
+	all := maps.Clone(desired)
+	for path, source := range r.sources {
+		if _, active := desired[path]; !active && source.EventType == eventspool.EventL4Session {
+			all[path] = source
+		}
+	}
+	if err := r.reconcileSources(all); err != nil {
+		return err
+	}
+	r.l4Version, r.l4Active = version, desired
+	return nil
 }
 
 func (r *telemetrySourceRunner) observeActive() error {
@@ -726,43 +832,45 @@ func (r *telemetrySourceRunner) observeActive() error {
 			desired[registration.SourcePath] = registration
 		}
 	}
+	return r.reconcileSources(desired)
+}
+
+func (r *telemetrySourceRunner) reconcileSources(desired map[string]telemetrySourceRegistration) error {
 	if len(desired) > telemetrySourceLimit {
 		return errors.New("telemetry source registration limit reached")
 	}
-	upgradedLegacy := false
-	for path, existing := range r.sources {
-		if registration, ok := desired[path]; ok && !sameTelemetryRegistration(existing, registration) {
-			legacy := registration
-			legacy.Identity.ListenPort = 0
-			if existing.Identity.ListenPort == 0 && registration.Identity.ListenPort > 0 && sameTelemetryRegistration(existing, legacy) {
-				r.sources[path] = registration
-				delete(r.tailers, path)
-				upgradedLegacy = true
-				continue
-			}
-			return errors.New("active telemetry source identity conflicts with persisted registration")
-		}
-	}
-	changed := upgradedLegacy || len(r.sources) != len(desired)
-	for path := range r.sources {
-		if _, ok := desired[path]; !ok {
-			delete(r.sources, path)
-			delete(r.tailers, path)
-		}
-	}
+	changed := len(r.sources) != len(desired)
 	for path, registration := range desired {
-		if _, ok := r.sources[path]; ok {
+		existing, ok := r.sources[path]
+		if ok && sameTelemetryRegistration(existing, registration) {
 			continue
 		}
-		if _, err := r.tailer(registration); err != nil {
+		if ok {
+			legacy := registration
+			legacy.Identity.ListenPort = 0
+			if registration.Identity.ListenPort == 0 || !sameTelemetryRegistration(existing, legacy) {
+				return errors.New("active telemetry source identity conflicts with persisted registration")
+			}
+		}
+		if err := validateTelemetryRegistration(r.config, registration); err != nil {
 			return err
 		}
-		r.sources[path] = registration
 		changed = true
 	}
-	if changed {
-		return r.saveRegistry()
+	if !changed {
+		return nil
 	}
+	if err := r.saveRegistry(desired); err != nil {
+		return err
+	}
+	for path, existing := range r.sources {
+		if registration, ok := desired[path]; !ok || !sameTelemetryRegistration(existing, registration) {
+			delete(r.tailers, path)
+			delete(r.tailState, path)
+			delete(r.quarantine, path)
+		}
+	}
+	r.sources = desired
 	return nil
 }
 
@@ -787,7 +895,7 @@ func (r *telemetrySourceRunner) tailer(registration telemetrySourceRegistration)
 }
 
 func (r *telemetrySourceRunner) loadRegistry() error {
-	content, present, err := readPrivateFile(r.registryPath, telemetrySourceRegistryMax)
+	content, present, err := readPrivateFile(r.registryPath, int64(r.registryLimit))
 	if err != nil || !present {
 		return err
 	}
@@ -803,22 +911,26 @@ func (r *telemetrySourceRunner) loadRegistry() error {
 			validateTelemetryRegistration(r.config, registration) != nil {
 			return errors.New("telemetry source registry is corrupt")
 		}
-		if _, err := r.tailer(registration); err != nil {
-			return fmt.Errorf("restore telemetry source: %w", err)
+		// Dynamic registrations are reconciled against the committed runtime
+		// before opening any log. One missing source cannot stop the daemon.
+		if r.config.DynamicRouting == nil || r.config.DynamicRouting.L4 == nil {
+			if _, err := r.tailer(registration); err != nil {
+				return fmt.Errorf("restore telemetry source: %w", err)
+			}
 		}
 		r.sources[registration.SourcePath] = registration
 	}
 	return nil
 }
 
-func (r *telemetrySourceRunner) saveRegistry() error {
-	sources := make([]telemetrySourceRegistration, 0, len(r.sources))
-	for _, registration := range r.sources {
+func (r *telemetrySourceRunner) saveRegistry(desired map[string]telemetrySourceRegistration) error {
+	sources := make([]telemetrySourceRegistration, 0, len(desired))
+	for _, registration := range desired {
 		sources = append(sources, registration)
 	}
 	sort.Slice(sources, func(i, j int) bool { return sources[i].SourcePath < sources[j].SourcePath })
 	content, err := json.Marshal(telemetrySourceRegistry{SchemaVersion: 1, Sources: sources})
-	if err != nil || len(content) > telemetrySourceRegistryMax {
+	if err != nil || len(content) >= r.registryLimit {
 		return errors.New("encode telemetry source registry")
 	}
 	content = append(content, '\n')

@@ -87,6 +87,10 @@ type Config struct {
 	// (ErrAttributionUnconfirmed).
 	ScopedRecords bool
 	ScopeForSite  func(siteID string) (string, bool)
+	// ScopeForStream resolves an L4 partition at its original configuration
+	// version, including sessions closed by retiring workers. When supplied,
+	// a miss must never fall back to the current owner of the stream ID.
+	ScopeForStream func(streamID, versionID string) (string, bool)
 	// HeldVersion (optional, scoped records): the scope holds the records of
 	// this configuration version. The version ran on the node but the control
 	// plane has not confirmed it (an apply whose rollback failed,

@@ -49,6 +49,7 @@ type dynamicRoutingManager struct {
 	// ScopeForSite's partition index and the scope journals it was built from.
 	indexJournals map[string][sha256.Size]byte
 	siteScopes    map[string]string
+	streamIndex   *streamScopeIndex
 
 	// adaptive is the adaptive WAF (ADR 0011 ; nil without the local
 	// auto defense runtime): its node exclusion hooks go into the input, the
@@ -196,6 +197,9 @@ type dynamicRoutingDrain struct {
 type dynamicRoutingResult struct {
 	DeploymentID string            `json:"deployment_id"`
 	Result       deployment.Result `json:"result"`
+	// Only when a release leaves Previous. Older journals without a roster
+	// give no evidence of which streams belonged to that version.
+	StreamIDs []string `json:"stream_ids,omitempty"`
 }
 
 const dynamicRoutingKeptResults = 32
@@ -367,6 +371,15 @@ func (m *dynamicRoutingManager) loadForWrite(scopeID string) (dynamicRoutingScop
 func (m *dynamicRoutingManager) accept(scope *dynamicRoutingScope, release *dynamicRoutingRelease) {
 	scope.ServingAfterRollbackFailure = nil
 	if scope.Current == nil || scope.Current.ConfigVersionID != release.ConfigVersionID {
+		if previous := scope.Previous; previous != nil {
+			for i := len(scope.Results) - 1; i >= 0; i-- {
+				entry := &scope.Results[i]
+				if entry.Result.ConfigVersionID == previous.ConfigVersionID && entry.confirmed() {
+					entry.StreamIDs = previous.telemetryStreams()
+					break
+				}
+			}
+		}
 		scope.Previous, scope.Current = scope.Current, release
 	}
 	if scope.Accepted == nil || release.SourceRevision > scope.Accepted.SourceRevision {
@@ -1065,6 +1078,155 @@ func (scope *dynamicRoutingScope) record(deploymentID string, result deployment.
 	if len(scope.Results) > dynamicRoutingKeptResults {
 		scope.Results = scope.Results[len(scope.Results)-dynamicRoutingKeptResults:]
 	}
+}
+
+func (entry dynamicRoutingResult) confirmed() bool {
+	r := entry.Result
+	return r.Action == deployment.ActionApply && r.State == deployment.StateHealthy ||
+		r.Action == deployment.ActionRollback && r.State == deployment.StateReverted
+}
+
+func (release *dynamicRoutingRelease) telemetryStreams() []string {
+	var ids []string
+	if streams := release.Streams; streams != nil {
+		for i := range streams.StreamsV2 {
+			stream := &streams.StreamsV2[i]
+			if !scopeIDPattern.MatchString(stream.TenantID) || stream.TenantID != streams.TenantID {
+				return nil
+			}
+			ids = append(ids, stream.StreamID)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+type streamScopeIndex struct {
+	files    map[string]os.FileInfo
+	owners   map[string]string
+	versions map[string]streamVersionScope
+}
+
+type streamVersionScope struct {
+	scope   string
+	ids     []string
+	current bool
+}
+
+// ScopeForStream keeps retiring workers and the durable queue bound to the
+// release that produced each record. A later owner of the ID cannot claim it.
+func (m *dynamicRoutingManager) ScopeForStream(streamID, versionID string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !scopeIDPattern.MatchString(streamID) || !scopeIDPattern.MatchString(versionID) {
+		return "", false
+	}
+	index := m.streamIndex
+	if index != nil {
+		// Journals are atomically replaced. Check the directory for new scopes
+		// and file identity for replacements without decoding every journal.
+		for path, old := range index.files {
+			info, err := os.Lstat(path)
+			if err != nil || !os.SameFile(info, old) || info.Size() != old.Size() || info.Mode() != old.Mode() || !info.ModTime().Equal(old.ModTime()) {
+				index = nil
+				break
+			}
+		}
+	}
+	if index == nil {
+		index = m.indexStreamScopes()
+		if index == nil {
+			return "", false
+		}
+	}
+	v := index.versions[versionID]
+	i, found := slices.BinarySearch(v.ids, streamID)
+	if v.scope == "" || v.current && index.owners[streamID] != v.scope || !found || i+1 < len(v.ids) && v.ids[i+1] == streamID {
+		return "", false
+	}
+	return v.scope, true
+}
+
+// indexStreamScopes runs under m.mu. A pending activation can settle without
+// a journal write, so its index is for this lookup only.
+func (m *dynamicRoutingManager) indexStreamScopes() *streamScopeIndex {
+	m.streamIndex = nil
+	root, err := os.Lstat(m.root)
+	if err != nil || !root.IsDir() {
+		return nil
+	}
+	ids, err := m.scopeIDs()
+	if err != nil {
+		return nil
+	}
+	index := &streamScopeIndex{files: map[string]os.FileInfo{m.root: root}, owners: map[string]string{}, versions: map[string]streamVersionScope{}}
+	cacheable := true
+	for _, scopeID := range ids {
+		path := m.scopePath(scopeID)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		index.files[path] = info
+		scope, err := m.read(scopeID)
+		if err != nil {
+			return nil
+		}
+		if pending := scope.Pending; pending != nil {
+			cacheable = false
+			if pending.Release == nil || pending.Action == deployment.ActionRollback &&
+				(scope.Current == nil || scope.Previous == nil || scope.Previous.ConfigVersionID != pending.Release.ConfigVersionID) {
+				return nil
+			}
+			m.settle(scopeID, &scope, false)
+		}
+		current := scope.Current
+		if current == nil {
+			continue
+		}
+		for _, digest := range current.Sites {
+			raw, err := m.objects.Get(digest)
+			if err != nil {
+				return nil
+			}
+			object, err := siteindex.DecodeObject(digest, raw)
+			if err != nil {
+				return nil
+			}
+			index.owners[object.Site.SiteID] = ""
+		}
+		register := func(version string, streams []string, active bool) {
+			owner := scopeID
+			if old, exists := index.versions[version]; exists && old.scope != scopeID ||
+				scope.ServingAfterRollbackFailure != nil || slices.Contains(scope.heldVersions(), version) {
+				owner = ""
+			}
+			index.versions[version] = streamVersionScope{owner, streams, active}
+		}
+		// A successful receipt alone proves the version, not its membership.
+		// Current and Previous carry the authoritative rosters while retained.
+		for _, entry := range scope.Results {
+			if entry.confirmed() && len(entry.StreamIDs) != 0 {
+				register(entry.Result.ConfigVersionID, entry.StreamIDs, false)
+			}
+		}
+		if previous := scope.Previous; previous != nil {
+			register(previous.ConfigVersionID, previous.telemetryStreams(), false)
+		}
+		active := current.telemetryStreams()
+		register(current.ConfigVersionID, active, true)
+		for _, id := range active {
+			if _, exists := index.owners[id]; exists {
+				index.owners[id] = "" // current website or duplicate active stream
+			} else {
+				index.owners[id] = scopeID
+			}
+		}
+	}
+	if cacheable {
+		m.streamIndex = index
+	}
+	return index
 }
 
 // ScopeForSite resolves a telemetry partition from confirmed current releases.

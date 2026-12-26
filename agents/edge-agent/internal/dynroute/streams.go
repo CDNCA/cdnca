@@ -49,6 +49,31 @@ type L4Runtime interface {
 	Finish(ctx context.Context, versionID string, succeeded bool) error
 }
 
+// TelemetryL4 reads the verified listeners only when the committed L4 content
+// changes. Hold the apply lock so a tentative activation cannot become a source.
+func (runtime *Runtime) TelemetryL4(ctx context.Context, previous string) (string, []l4runtime.ListenerV2, error) {
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	version := runtime.state.L4
+	if version == previous || version == "" || version == "dynroute-l4-none" {
+		return version, nil, nil
+	}
+	reader, ok := runtime.config.L4.(interface {
+		ActiveConfigV2(context.Context) (*l4runtime.ConfigV2, error)
+	})
+	if !ok {
+		return "", nil, errors.New("L4 telemetry snapshot unavailable")
+	}
+	config, err := reader.ActiveConfigV2(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if config == nil || config.VersionID != version {
+		return "", nil, errors.New("L4 telemetry snapshot does not match committed runtime")
+	}
+	return version, config.Listeners, nil
+}
+
 // L4TrafficStopper is an L4Runtime that can close the open sessions of
 // forwards the release just finished withdrew (L4_TRAFFIC_STOP); without it
 // they drain.
