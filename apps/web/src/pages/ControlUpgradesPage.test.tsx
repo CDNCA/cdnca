@@ -267,6 +267,7 @@ describe('ControlUpgradesPage', () => {
       // ui-leftover3 #2：候选不可用（denied）时写出用户可读的原因与下一步，其余情况不露内部诊断。
       if (condition === 'denied') expect(summary).toHaveTextContent('当前授权状态不允许升级')
       else expect(summary).not.toHaveTextContent(/授权状态|满足升级资格|签名计划服务|执行器|配置版本与运行版本不一致/)
+      expect(summary).not.toHaveTextContent(/刷新授权|手动升级/)
       expect(summary).not.toHaveTextContent(/满足升级资格|签名计划服务|执行器|配置版本与运行版本不一致/)
       // upgrade-ui #1：运行版本就是新鲜候选的版本时直接显示已是最新，不再显示「状态未确认，暂不可升级」。
       if (condition === 'expired' || condition === 'denied') {
@@ -436,7 +437,7 @@ describe('ControlUpgradesPage', () => {
     expect(offline.querySelector('.maintenance-current-status')).toBeNull()
   })
 
-  it('keeps build provenance in accessible details without hiding upgrade blockers', async () => {
+  it('explains the community signed package upgrade and keeps build provenance and real blockers', async () => {
     authenticate(['control.upgrades.read'])
     const data = maintenanceStatus()
     data.control.build = {
@@ -454,16 +455,54 @@ describe('ControlUpgradesPage', () => {
     expect(await within(summary).findByText('3.4.0')).toBeInTheDocument()
     expect(screen.queryByText('a'.repeat(40))).not.toBeInTheDocument()
     expect(summary).not.toHaveTextContent(/签名升级计划/)
-    expect(within(summary).getByText('暂未取得有效授权')).toBeInTheDocument()
+    expect(summary).not.toHaveTextContent(/暂未取得有效授权|刷新授权|版本未确认|当前已经是最新版本/)
+    expect(summary).toHaveTextContent('手动升级')
+    expect(summary).toHaveTextContent('签名整包')
+    expect(within(summary).getByRole('link', { name: '查看社区版发布页' })).toHaveAttribute('href', 'https://github.com/CDNCA/cdnca/releases/latest')
+    expect(within(summary).getByRole('link', { name: '升级指南' })).toHaveAttribute('href', 'https://github.com/CDNCA/cdnca/blob/main/docs/installation-guide.md#16-升级主控')
     expect(within(summary).queryByRole('button', { name: '升级主控' })).not.toBeInTheDocument()
     await userEvent.click(within(summary).getByRole('button', { name: '版本详情' }))
     const details = await findDialog('版本详情')
     expect(within(details).getByText('尚未启用签名升级计划发布服务')).toBeInTheDocument()
-    expect(within(details).getByText('暂未取得有效授权')).toBeInTheDocument()
+    expect(within(details).getByText('社区版免激活')).toBeInTheDocument()
+    expect(details).not.toHaveTextContent('暂未取得有效授权')
     expect(within(details).getByText('a'.repeat(40))).toBeInTheDocument()
     expect(within(details).getByText('b'.repeat(40))).toBeInTheDocument()
     expect(within(details).getByText('c'.repeat(64))).toBeInTheDocument()
     expect(within(details).getByText('2026/10/08 09:02:03')).toBeInTheDocument()
+  })
+
+  it('keeps community nodes read-only for online upgrades without masking offline or disabled states', async () => {
+    authenticate(['control.upgrades.read', 'control.upgrades.manage', 'nodes.read', 'nodes.manage'])
+    const nodes = [inventoryNode(1), inventoryNode(2), inventoryNode(3)]
+    const data = maintenanceStatus({ node_downloads: { state: 'waiting_for_control_upgrade', source_version: '3.5.0' } })
+    data.control.authorization = { state: 'unavailable', reason: 'entitlement_unavailable' }
+    data.control.candidate = { state: 'unavailable', reason: 'entitlement_unavailable', version: null, expires_at: null }
+    data.control.runtime = { ready: false, reason: 'control_upgrade_current_release_unverified' }
+    const statuses = nodes.map((node, index) => nodeUpgrade(node.id, {
+      candidate: data.control.candidate, eligible: false, reason: ['entitlement_unavailable', 'node_offline', 'node_disabled'][index],
+    }))
+    vi.spyOn(nativeControlUpgradesApi, 'status').mockImplementation(async () => nativeStatusFixture())
+    const requests = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input), 'https://test.invalid')
+      if (url.pathname === '/v1/nodes') return json({ items: nodes })
+      if (url.pathname.endsWith('/maintenance-upgrade-status')) return json({ data: { ...data, nodes: url.searchParams.has('node_id') ? statuses : [] } })
+      return json(listResponse())
+    })
+    renderWithProviders(<ControlUpgradesPage />, ['/sys/op'])
+    expect(await screen.findByText('不支持在线升级')).toBeInTheDocument()
+    expect(screen.getByText('节点不在线')).toBeInTheDocument()
+    expect(screen.getByText('节点未启用')).toBeInTheDocument()
+    expect(screen.getByLabelText('节点版本摘要')).toHaveTextContent('要求版本 不适用')
+    expect(screen.getAllByText('2.0.0')).toHaveLength(3)
+    expect(screen.getByText('当前版本文件与签名清单不一致，升级执行器已暂停执行升级')).toBeInTheDocument()
+    expect(screen.queryByText('暂未取得有效授权')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '升级节点' })).toBeDisabled()
+    for (const action of screen.getAllByRole('button', { name: '升级' })) expect(action).toBeDisabled()
+    expect(screen.getByRole('link', { name: '安装新节点' })).toHaveAttribute('href', '/dashboard/node/list')
+    await userEvent.click(screen.getByRole('button', { name: '版本详情' }))
+    expect(await findDialog('版本详情')).toHaveTextContent('3.5.0')
+    expect(requests.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
   })
 
   it('does not render the advanced rollout plan section or read the rollout list', async () => {

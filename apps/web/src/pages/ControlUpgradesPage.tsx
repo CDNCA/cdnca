@@ -389,6 +389,9 @@ function MaintenanceOverview({
   const rows = canNodeRead ? [...new Map((nodeQuery.data?.pages ?? []).flatMap((page) => page.items).map((node) => [node.id, node])).values()] : []
   const nodeStates = new Map((canNodeRead ? nodeStatusQueries : []).flatMap((query) => query.isError ? [] : query.data?.nodes ?? []).map((node) => [node.node_id, node]))
   const control = controlQuery.isError ? undefined : controlQuery.data?.control
+  // Community installations have no signed lease. Keep other candidate and runtime errors visible.
+  const noLease = control?.authorization.state === 'unavailable' && control.authorization.reason === 'entitlement_unavailable'
+  const manualControl = noLease && control.candidate.reason === 'entitlement_unavailable'
   const nodeDownloads = controlQuery.isError ? undefined : controlQuery.data?.node_downloads
   const knownReasons = new Set<string>(maintenanceUpgradeReasons)
   const now = Date.now()
@@ -468,10 +471,9 @@ function MaintenanceOverview({
   const shownRows = nodeFilter
     ? rows.filter((node) => [node.name, node.ipv4, node.ipv6].some((value) => value?.toLowerCase().includes(nodeFilter)))
     : rows
-  const requiredVersions = new Set(rows.map((node) => {
-    const candidate = nodeStates.get(node.id)?.candidate
-    return freshCandidate(candidate) ? candidate?.version : undefined
-  }))
+  const nodeTargetVersion = (candidate?: MaintenanceUpgradeCandidate) =>
+    candidate?.reason === 'entitlement_unavailable' ? mt('noTargetVersion') : freshCandidate(candidate) ? candidate?.version : undefined
+  const requiredVersions = new Set(rows.map((node) => nodeTargetVersion(nodeStates.get(node.id)?.candidate)))
   const requiredVersion = !rows.length || requiredVersions.has(undefined) || nodeQuery.hasNextPage || nodeQuery.isError || cursorRepeated
     ? mt('versionUnconfirmed') : requiredVersions.size === 1 ? [...requiredVersions][0] : mt('requiredVersionMixed')
   // Paused plans remain visible, but do not block a fresh eligible upgrade.
@@ -605,6 +607,7 @@ function MaintenanceOverview({
     if (node && ['node_disabled', 'node_offline', 'node_capability_unavailable', 'version_unavailable'].includes(node.reason)) {
       return reasonText(node.reason)
     }
+    if (node?.candidate.reason === 'entitlement_unavailable') return mt('noOnlineUpgrade')
     return nodeUpToDate(node) ? mt('noUpgrade') : nodeEligible(node) ? canUpgradeText(node!) :
       !node ? mt('nodeStatusUnavailable') : !freshCandidate(node.candidate) ? candidateText(node.candidate) :
         node.candidate.state === 'rollback_required' ? mt('rollbackRequired') :
@@ -619,7 +622,7 @@ function MaintenanceOverview({
     { title: mt('currentVersion'), key: 'current_version', width: '11%', render: (_, item) => <strong>{nodeStates.get(item.id)?.current_version ?? mt('versionUnconfirmed')}</strong> },
     { title: mt('requiredVersion'), key: 'required_version', width: '11%', render: (_, item) => {
       const candidate = nodeStates.get(item.id)?.candidate
-      return <strong>{freshCandidate(candidate) ? candidate?.version : mt('versionUnconfirmed')}</strong>
+      return <strong>{nodeTargetVersion(candidate) ?? mt('versionUnconfirmed')}</strong>
     } },
     { title: mt('status'), key: 'status', width: '20%', sorter: (left, right) => statusCollator.compare(maintenanceNodeStatus(left), maintenanceNodeStatus(right)),
       render: (_, item) => {
@@ -679,15 +682,19 @@ function MaintenanceOverview({
         <div className="maintenance-section-heading"><div><h2 id="maintenance-overview-title">{mt('controlTitle')}</h2></div><Button disabled={!canManage} title={canManage ? undefined : mt('logPermissionDenied')} className="maintenance-view-logs" icon={<FileText size={14} />} onClick={() => { setMasterLogOpen(true); void masterLogQuery.refetch() }}>{mt('viewLogs')}</Button></div>
         <div className="maintenance-stat-grid">
           <div><span>{mt('currentVersion')}</span><button type="button" className="maintenance-version-value" aria-label={mt('versionDetails')} disabled={!control} onClick={() => setBuildDetailsOpen(true)}><strong>{control?.current_version ?? mt('versionUnconfirmed')}</strong></button></div>
-          <div><span>{mt('latestVersion')}</span><strong>{freshCandidate(control?.candidate) ? control?.candidate.version : mt('versionUnconfirmed')}</strong></div>
+          <div><span>{mt('latestVersion')}</span>{manualControl
+            ? <a href="https://github.com/CDNCA/cdnca/releases/latest" target="_blank" rel="noopener noreferrer">{mt('communityReleases')}</a>
+            : <strong>{freshCandidate(control?.candidate) ? control?.candidate.version : mt('versionUnconfirmed')}</strong>}</div>
           <div><span>{mt('versionUpgrade')}</span><Tag color={freshCandidate(control?.candidate) && control?.candidate.state === 'available' ? 'warning' : undefined}
             className={controlUpToDate ? 'maintenance-current-status' : undefined}
             icon={controlUpToDate ? <CircleCheck size={12} aria-hidden="true" /> : undefined}>{restartQuiet(controlQuery) ? mt('upgradeRestarting') : controlQuery.isError
               ? mt(controlQuery.error instanceof ApiError && controlQuery.error.status === 403 ? 'statusPermissionDenied' : 'statusLoadFailed')
-              : !control ? mt('pendingCheck') : !freshCandidate(control.candidate) ? candidateText(control.candidate)
+              : !control ? mt('pendingCheck') : manualControl ? mt('manualUpgrade') : !freshCandidate(control.candidate) ? candidateText(control.candidate)
                 : controlUpToDate ? mt('latest') : control.candidate.state === 'up_to_date'
                   ? controlRuntimeHint ? reasonText(control.runtime.reason) : mt('reasonUnknown') : candidateText(control.candidate)}</Tag>
-            {control && !controlQuery.isError && !freshCandidate(control.candidate)
+            {manualControl ? <span className="maintenance-candidate-hint">{mt('manualUpgradeHint')}
+              <a href="https://github.com/CDNCA/cdnca/blob/main/docs/installation-guide.md#16-升级主控" target="_blank" rel="noopener noreferrer">{mt('upgradeGuide')}</a></span>
+              : control && !controlQuery.isError && !freshCandidate(control.candidate)
               ? <span className="maintenance-candidate-hint">{maintenanceUpgradeCandidateHint(language, control.candidate.expires_at && Date.parse(control.candidate.expires_at) <= now ? 'candidate_expired' : control.candidate.reason)}</span> : null}
             {control && controlRuntimeHint ? <span className="maintenance-candidate-hint">
               {controlRuntimeReasonShown ? null : <><span>{reasonText(control.runtime.reason)}</span><br /></>}{controlRuntimeHint}</span> : null}
@@ -772,7 +779,7 @@ function MaintenanceOverview({
     <Drawer title={mt('versionDetails')} open={buildDetailsOpen} width={640} onClose={() => setBuildDetailsOpen(false)} destroyOnHidden>
       <Descriptions size="small" column={1} className="maintenance-build-facts" items={[
         { key: 'version', label: mt('currentVersion'), children: control?.current_version ?? mt('versionUnconfirmed') },
-        { key: 'authorization', label: mt('authorization'), children: control ? reasonText(control.authorization.reason) : mt('statusUnavailable') },
+        { key: 'authorization', label: mt('authorization'), children: noLease ? mt('communityLicense') : control ? reasonText(control.authorization.reason) : mt('statusUnavailable') },
         { key: 'runtime', label: mt('status'), children: control ? reasonText(control.runtime.reason) : mt('statusUnavailable') },
         { key: 'source', label: mt('sourceCommit'), children: <code>{control?.build?.source_commit ?? mt('buildFactUnavailable')}</code> },
         { key: 'tree', label: mt('sourceTree'), children: <code>{control?.build?.source_tree ?? mt('buildFactUnavailable')}</code> },
