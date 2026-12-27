@@ -1,0 +1,45 @@
+--- a/src/http/v2/ngx_http_v2.c
++++ b/src/http/v2/ngx_http_v2.c
+@@ -2277,13 +2277,13 @@
+ 
+     if (window_delta) {
+         h2c->init_window += window_delta;
+ 
+         if (ngx_http_v2_adjust_windows(h2c, window_delta) != NGX_OK) {
+             return ngx_http_v2_connection_error(h2c,
+-                                                NGX_HTTP_V2_INTERNAL_ERROR);
++                                                NGX_HTTP_V2_FLOW_CTRL_ERROR);
+         }
+     }
+ 
+     return ngx_http_v2_state_complete(h2c, pos, end);
+ }
+ 
+@@ -4908,20 +4908,19 @@
+             }
+ 
+             if (delta > 0
+                 && stream->send_window
+                       > (ssize_t) (NGX_HTTP_V2_MAX_WINDOW - delta))
+             {
+-                if (ngx_http_v2_terminate_stream(h2c, stream,
+-                                                 NGX_HTTP_V2_FLOW_CTRL_ERROR)
+-                    == NGX_ERROR)
+-                {
+-                    return NGX_ERROR;
+-                }
+-
+-                continue;
++                ngx_log_error(NGX_LOG_INFO, h2c->connection->log, 0,
++                              "client violated flow control for stream %ui: "
++                              "received INITIAL_WINDOW_SIZE "
++                              "with window increment %uz "
++                              "not allowed for window %z",
++                              node->id, delta, stream->send_window);
++                return NGX_ERROR;
+             }
+ 
+             stream->send_window += delta;
+ 
+             ngx_log_debug2(NGX_LOG_DEBUG_HTTP, h2c->connection->log, 0,
+                            "http2:%ui adjusted window: %z",

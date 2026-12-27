@@ -108,8 +108,8 @@ func TestAgentScheduleRunsOncePerSlotAndSkipsStaleSlots(t *testing.T) {
 		t.Fatalf("runs = %+v", runs)
 	}
 	at = time.Date(2026, 10, 18, 11, 0, 0, 0, time.Local) // 7h late
-	if _, due := agent.dueSlot(settings); due {
-		t.Fatal("a slot missed by more than six hours must be skipped")
+	if slot, err := agent.dueSlot(settings); err != nil || !slot.IsZero() {
+		t.Fatalf("a slot missed by more than six hours must be skipped: %v %v", slot, err)
 	}
 }
 

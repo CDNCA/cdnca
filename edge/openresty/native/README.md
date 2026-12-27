@@ -106,6 +106,12 @@ newest OpenResty release, contains NGINX 1.31.8 and none of these fixes.
 | CVE-2026-120993 PROXY protocol v2 NULL dereference | Not affected | Not ported: upstream PROXY v2 write support (cfb1d173) is 1.31.4+; OpenResty's own v2 writer in 1.31.1 already checks `SSL_get_certificate()` for NULL. |
 | CVE-2026-113425 mail proxy use-after-free | Not reachable | Not ported: `--with-mail` is built with POP3, IMAP and SMTP all disabled, so no `mail` server can be configured (`nginx -t` rejects it), and no renderer emits `mail`. Port e505109a, 754fe68c, a22ab710, 013ce187, 1d1d861a (they apply cleanly) if a mail protocol is ever enabled. |
 
+### NGINX 1.31.10 和 1.31.11 维护修复（2026-12-27 复核）
+
+按 [NGINX 维护公告](https://nginx.org/en/security_advisories.html) 和[变更记录](https://nginx.org/en/CHANGES)核对。步骤 41–42 更新写入进度处理，43 更新 HTTP/2 窗口处理，44–45 更新子请求和 TLS 事件处理，46–49 更新变量与路径处理，50 更新 QUIC 握手期间的连接管理，51 更新 MP4 模块。仍使用固定的 OpenResty 源包。补丁不改变已启用的模块。
+
+步骤 43 适配 1.31.1 的局部 `window_delta`，45 按四个 OpenSSL 函数重新定位 12 处重复上下文。两份适配的增删行逐字节、按顺序与上游一致。其余九份为原始补丁。清单分别记录上游提交、补丁及每个文件应用前后的摘要。只在完整源码校验、原生构建和运行验收均通过后使用。
+
 Every release accepts the runtime freshly built from its own commit
 (`scripts/native-node-runtime-acceptance.mjs`, below): a full native build,
 smoke and signing, with no dependency on an earlier signed runtime.

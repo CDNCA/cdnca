@@ -155,7 +155,13 @@ export function AppShell() {
   // 弹出层开合也走同一回调；两者都不得改写宽侧栏展开的分组和按角色保存的偏好。
   const [popupOpenKeys, setPopupOpenKeys] = useState<string[]>([])
   // PA-17 layout slots: sidebar variant, header links, footer text.
-  const { layout } = useThemeRuntime()
+  const { layout, pending, document: themeDocument } = useThemeRuntime()
+  const epoch = useSessionStore((state) => state.sessionEpoch)
+  const [requestedMenu, setRequestedMenu] = useState<number>()
+  // The editor stays mounted. A user can still open navigation if the theme service stalls.
+  const waitingForTheme = pending && (mobile ? !mobileOpen : requestedMenu !== epoch)
+  const waitingForBrand = pending && !themeDocument
+  const navigationCollapsed = collapsed || waitingForTheme
   const darkSidebar = layout.sidebar === 'dark' && themeMode !== 'dark'
   // layout_slots.header = dark: the top bar takes the dark sidebar's color (one frame).
   const darkHeader = darkSidebar && layout.header === 'dark'
@@ -443,7 +449,10 @@ export function AppShell() {
 
   const toggleNavigation = () => {
     if (mobile) setMobileOpen((open) => !open)
-    else setCollapsed((value) => !value)
+    else if (waitingForTheme) {
+      setRequestedMenu(epoch)
+      setCollapsed(false)
+    } else setCollapsed((value) => !value)
   }
 
   const goToOverview = () => {
@@ -452,21 +461,23 @@ export function AppShell() {
 
   return (
     <div className={`app-shell${role === 'admin' ? ' is-admin' : ''}${collapsed ? ' is-collapsed' : ''}${themeMode === 'dark' ? ' is-dark' : ''}${darkSidebar ? ' is-sidebar-dark' : ''}${darkHeader ? ' is-header-dark' : ''}`}>
-      <PublicBrandFavicon />
+      {!waitingForBrand && <PublicBrandFavicon />}
       <aside
         id={sidebarId}
         ref={sidebarRef}
         className={`app-sidebar${mobileOpen ? ' is-mobile-open' : ''}`}
-        inert={mobile && !mobileOpen}
+        aria-busy={waitingForTheme || undefined}
+        inert={waitingForTheme || (mobile && !mobileOpen)}
       >
         <button
           className="shell-brand"
+          disabled={waitingForBrand}
           type="button"
           aria-label={t('common:returnOverview')}
           onClick={goToOverview}
         >
           <span className="shell-brand-crop">
-            <PublicBrandAssetImage alt={brandName} slot={brandSlot} />
+            {!waitingForBrand && <PublicBrandAssetImage alt={brandName} slot={brandSlot} />}
           </span>
         </button>
         <Menu
@@ -495,16 +506,17 @@ export function AppShell() {
       <header className="app-header" inert={drawerOpen}>
         <button
           className="mobile-header-brand"
+          disabled={waitingForBrand}
           type="button"
           aria-label={t('common:returnOverview')}
           onClick={goToOverview}
         >
-          <PublicBrandAssetImage alt={brandName} slot={themeMode === 'dark' ? 'logo_dark' : 'logo'} />
+          {!waitingForBrand && <PublicBrandAssetImage alt={brandName} slot={themeMode === 'dark' ? 'logo_dark' : 'logo'} />}
         </button>
         <Tooltip
           title={mobile
             ? t('common:openNavigation')
-            : collapsed
+            : navigationCollapsed
               ? t('common:expandNavigation')
               : t('common:collapseNavigation')}
         >
@@ -512,15 +524,15 @@ export function AppShell() {
             className="header-icon-button"
             aria-label={mobile
               ? t('common:openNavigation')
-              : collapsed
+              : navigationCollapsed
                 ? t('common:expandNavigation')
                 : t('common:collapseNavigation')}
-            aria-expanded={mobile ? mobileOpen : !collapsed}
+            aria-expanded={mobile ? mobileOpen : !navigationCollapsed}
             aria-controls={sidebarId}
             ref={navigationToggleRef}
             onClick={toggleNavigation}
           >
-            {collapsed && !mobile
+            {navigationCollapsed && !mobile
               ? <IndentIncrease size={18} aria-hidden="true" />
               : <IndentDecrease size={18} aria-hidden="true" />}
           </NamedIconButton>

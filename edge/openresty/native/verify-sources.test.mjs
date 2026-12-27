@@ -96,8 +96,8 @@ test('rejects a dangling symlink preimage', () => {
 
 test('locked patches retain immutable upstream hashes and explicit port provenance', () => {
   const lock = JSON.parse(readFileSync(new URL('./sources.lock.json', import.meta.url)));
-  assert.equal(lock.patches.length, 40);
-  const ported = [7, 15, 16, 29, 37];
+  assert.equal(lock.patches.length, 51);
+  const ported = [7, 15, 16, 29, 37, 42, 44];
   for (const [index, entry] of lock.patches.entries()) {
     assert.equal(sha256(readFileSync(new URL(entry.file, import.meta.url))), entry.sha256);
     assert.ok(entry.files.every((file) => /^[0-9a-f]{64}$/.test(file.after)));
@@ -170,10 +170,12 @@ test('the upstream host check patch is step 29 and continues the upstream chain'
   assert.match(readFileSync(new URL(entry.file, import.meta.url), 'utf8'), /ngx_http_cdnca_upstream_set_ssl_host_check/);
 });
 
-test('steps 30-40 are the NGINX 1.31.9 security commits, chained on steps 01-29', () => {
+test('steps 30-51 are the NGINX 1.31.9–1.31.11 maintenance commits, chained on steps 01-29', () => {
   const lock = JSON.parse(readFileSync(new URL('./sources.lock.json', import.meta.url)));
   const commits = ['2df48a501d0f', '30b8bf67e21f', 'd9fd14eb3eb4', '6f9fceed8dd7', '2b129b9363f0', 'c51ffa2d1a6b',
-    '8492a8b8a92a', 'e39708edc69a', 'e27f5fa84fe6', 'b5252dae1ca0', 'd1ffe6fa89fe'];
+    '8492a8b8a92a', 'e39708edc69a', 'e27f5fa84fe6', 'b5252dae1ca0', 'd1ffe6fa89fe',
+    '2c84628229bd', 'a12a232e6472', '46ee78a0800a', '0cc54fb8c92f', '3a78ba90e976', 'f0ea02a0f257',
+    'ab3bce2cf8fd', 'f6f56c269c87', '6e3fa7d03c63', 'c8cc6dbf5e5b', '2ca0dc15151a'];
   const latest = new Map();
   for (const [index, step] of lock.patches.entries()) {
     for (const file of step.files) {
@@ -189,7 +191,7 @@ test('steps 30-40 are the NGINX 1.31.9 security commits, chained on steps 01-29'
     assert.equal(entry.upstream.url, `https://api.github.com/repos/nginx/nginx/commits/${entry.upstream.commit}`);
     assert.equal(entry.upstream.accept, 'application/vnd.github.patch');
   }
-  // The two context-only ports change exactly the upstream lines.
+  // Check the original HTTP/2 ports separately.
   const added = (index) => readFileSync(new URL(lock.patches[index].file, import.meta.url), 'utf8')
     .split('\n').filter((line) => /^\+[^+]/.test(line));
   assert.deepEqual(added(29), ['+    ngx_reusable_connection(h2c->connection, 0);']);
@@ -269,7 +271,7 @@ test('signed upstream archive replays the complete source-only patch chain', {
   try {
     const output = join(dir, 'verified');
     const result = verifySources(process.env.CDNCA_OPENRESTY_SOURCE, output);
-    assert.equal(result.patches, 40);
+    assert.equal(result.patches, 51);
     assert.equal(result.evidence, 'source-only');
     assert.throws(() => verifySources(process.env.CDNCA_OPENRESTY_SOURCE, output), /must not exist/);
     const core = (file) => readFileSync(join(output, 'bundle/nginx-1.31.1', file), 'utf8');

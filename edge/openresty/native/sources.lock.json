@@ -1,6 +1,6 @@
 {
   "schema": "cdnca.native-openresty.sources/v1",
-  "reviewed_at": "2026-11-19",
+  "reviewed_at": "2026-12-27",
   "validation_scope": "source-only; no runtime or release eligibility claim",
   "source": {
     "version": "1.31.1.1",
@@ -1065,6 +1065,226 @@
         "url": "https://api.github.com/repos/nginx/nginx/commits/d1ffe6fa89fee120411dd4d37206c1482d869480",
         "accept": "application/vnd.github.patch",
         "sha256": "8979bb82c9c3e1eace38dfebcdd92717c538c927103c3f7f1e7aa5edf113bcb0"
+      }
+    },
+    {
+      "file": "patches/41-2c84628229bd.patch",
+      "directory": "bundle/nginx-1.31.1",
+      "sha256": "373269ea0a7044ac91728c110e2813d1cac1bcd6505a307e091fc296907824d6",
+      "files": [
+        {
+          "path": "src/http/ngx_http_write_filter_module.c",
+          "before": "f3e6944e997eeaa9eab69b80b185848a48f235778b79be77a95b6b4fdaa7d8d1",
+          "after": "2b75a8325d8c7e1cb55e81d6959e4172638c844c83f84a08c845be3418e8832f"
+        }
+      ],
+      "upstream": {
+        "commit": "2c84628229bdeedd16db5980af6e8fdf754cc80d",
+        "url": "https://api.github.com/repos/nginx/nginx/commits/2c84628229bdeedd16db5980af6e8fdf754cc80d",
+        "accept": "application/vnd.github.patch",
+        "sha256": "373269ea0a7044ac91728c110e2813d1cac1bcd6505a307e091fc296907824d6"
+      }
+    },
+    {
+      "file": "patches/42-a12a232e6472.patch",
+      "directory": "bundle/nginx-1.31.1",
+      "sha256": "cf57a7584f6b63e986f67939419de7d5b2e31fa8b461efa5fc539dc5ca4ac051",
+      "files": [
+        {
+          "path": "src/core/ngx_output_chain.c",
+          "before": "381e4c2e4f2bcafcb52ca0ec779219be7df8e0b7c2473670dcd024dfa8fea400",
+          "after": "033cfd47168b1154f4d0f30f052c4133e41f6d8b5a5edc70d3ce3a5bfc8183bf"
+        }
+      ],
+      "upstream": {
+        "commit": "a12a232e6472b39a53b5e31266846843e142950d",
+        "url": "https://api.github.com/repos/nginx/nginx/commits/a12a232e6472b39a53b5e31266846843e142950d",
+        "accept": "application/vnd.github.patch",
+        "sha256": "cf57a7584f6b63e986f67939419de7d5b2e31fa8b461efa5fc539dc5ca4ac051"
+      }
+    },
+    {
+      "file": "patches/43-46ee78a0800a-1.31.1.patch",
+      "directory": "bundle/nginx-1.31.1",
+      "sha256": "06e27b673c7f64d452c6743d93304df6b9fc2305e7e40a4ff824a7c7f6337088",
+      "files": [
+        {
+          "path": "src/http/v2/ngx_http_v2.c",
+          "before": "f7ef0f2b111b9c8d326c8a9521778dd23e84f4cf68788e16aa8af2381543028e",
+          "after": "f7f572e532e36788a8ec16b6994e68f53cb8037e3e14301a0db3c59d2f981809"
+        }
+      ],
+      "upstream": {
+        "commit": "46ee78a0800a63bb2bcdf0d0637c84b3e5b1e61a",
+        "url": "https://api.github.com/repos/nginx/nginx/commits/46ee78a0800a63bb2bcdf0d0637c84b3e5b1e61a",
+        "accept": "application/vnd.github.patch",
+        "sha256": "9d062cbef91cf1f751059dc3cfd4a704ce88c306664ac0d49fcd5e4e1cd8802b"
+      },
+      "adaptation": "Context only. The 1.31.1 SETTINGS parser keeps window_delta local. The upstream changes to the return code and window adjustment are byte-identical."
+    },
+    {
+      "file": "patches/44-0cc54fb8c92f.patch",
+      "directory": "bundle/nginx-1.31.1",
+      "sha256": "ea4f30f0c2513994c40c1be7eec6cf036a65eb755758712dcb747f65ae532799",
+      "files": [
+        {
+          "path": "src/http/ngx_http_request.c",
+          "before": "3bf3be8343f6ef62be312eb39787ca51303d542a1e29456bc5f30dbafd7d7903",
+          "after": "d8ef89a344debca7c7aff1706d7fab1d85a3a85b1e64ebefac83e246994c4d29"
+        }
+      ],
+      "upstream": {
+        "commit": "0cc54fb8c92fb1498e35d8f34a94211a1bb5e733",
+        "url": "https://api.github.com/repos/nginx/nginx/commits/0cc54fb8c92fb1498e35d8f34a94211a1bb5e733",
+        "accept": "application/vnd.github.patch",
+        "sha256": "ea4f30f0c2513994c40c1be7eec6cf036a65eb755758712dcb747f65ae532799"
+      }
+    },
+    {
+      "file": "patches/45-3a78ba90e976-1.31.1.patch",
+      "directory": "bundle/nginx-1.31.1",
+      "sha256": "41ae60fddeeec58980355ae10c78ac69fa113068f3786eb4a2b59a041ab4b2a2",
+      "files": [
+        {
+          "path": "src/event/ngx_event_openssl.c",
+          "before": "beb9d11250609ea4f8d97567a8e67bf834e22485f4f557259535bb49bbb667ed",
+          "after": "04339e50a6ba771efb92848d9cf542fac6cd58e36b16b87ca448c31abbd0c6c6"
+        }
+      ],
+      "upstream": {
+        "commit": "3a78ba90e97649d54014a21a997ffe86a268d6ee",
+        "url": "https://api.github.com/repos/nginx/nginx/commits/3a78ba90e97649d54014a21a997ffe86a268d6ee",
+        "accept": "application/vnd.github.patch",
+        "sha256": "7bf086846a4aceb7478ebdfb673144f40db8986f73107165c0a2f59798026d0e"
+      },
+      "adaptation": "Context only. Anchor the twelve upstream changes to their named OpenSSL functions in the 1.31.1 layout. Repeated read-handler contexts have different offsets. All added and removed lines are identical and in upstream order."
+    },
+    {
+      "file": "patches/46-f0ea02a0f257.patch",
+      "directory": "bundle/nginx-1.31.1",
+      "sha256": "ba18e4027a4f67ae8f8b50122be2e593f260c994306e6103f687e5ffeae79c07",
+      "files": [
+        {
+          "path": "src/http/ngx_http_variables.c",
+          "before": "facc946f1b8c0c033bc1f785f3c728e8e96fd1d492a3c39d921f9ad76355b56d",
+          "after": "d8f0aa6ade4257fa3c99a7adf4b1cc35c75f03926e895deb4cb5ac16b2780661"
+        }
+      ],
+      "upstream": {
+        "commit": "f0ea02a0f2572596036212fe5ed9ec526c9e44aa",
+        "url": "https://api.github.com/repos/nginx/nginx/commits/f0ea02a0f2572596036212fe5ed9ec526c9e44aa",
+        "accept": "application/vnd.github.patch",
+        "sha256": "ba18e4027a4f67ae8f8b50122be2e593f260c994306e6103f687e5ffeae79c07"
+      }
+    },
+    {
+      "file": "patches/47-ab3bce2cf8fd.patch",
+      "directory": "bundle/nginx-1.31.1",
+      "sha256": "e98e794518d5120ee36a1093032092545cd0ade30eb17bac45668b465bea6d17",
+      "files": [
+        {
+          "path": "src/http/ngx_http_variables.c",
+          "before": "d8f0aa6ade4257fa3c99a7adf4b1cc35c75f03926e895deb4cb5ac16b2780661",
+          "after": "1edecb3f77ffa00e8b77a4d152accc7829c7dffbaf8151a7f57d5999875ad783"
+        }
+      ],
+      "upstream": {
+        "commit": "ab3bce2cf8fdf8dfc564dfbe098d07782910963c",
+        "url": "https://api.github.com/repos/nginx/nginx/commits/ab3bce2cf8fdf8dfc564dfbe098d07782910963c",
+        "accept": "application/vnd.github.patch",
+        "sha256": "e98e794518d5120ee36a1093032092545cd0ade30eb17bac45668b465bea6d17"
+      }
+    },
+    {
+      "file": "patches/48-f6f56c269c87.patch",
+      "directory": "bundle/nginx-1.31.1",
+      "sha256": "5c843cb64c906b3d50fb5a31e49273a1f5ed97c8448193193ec3cffd617e00b3",
+      "files": [
+        {
+          "path": "src/http/ngx_http_variables.c",
+          "before": "1edecb3f77ffa00e8b77a4d152accc7829c7dffbaf8151a7f57d5999875ad783",
+          "after": "550738d02911b4737f34a3af4426f562c7814d65145d3e35239eb559c0e3699e"
+        }
+      ],
+      "upstream": {
+        "commit": "f6f56c269c8777f612aa67a10159ba1ee12570b4",
+        "url": "https://api.github.com/repos/nginx/nginx/commits/f6f56c269c8777f612aa67a10159ba1ee12570b4",
+        "accept": "application/vnd.github.patch",
+        "sha256": "5c843cb64c906b3d50fb5a31e49273a1f5ed97c8448193193ec3cffd617e00b3"
+      }
+    },
+    {
+      "file": "patches/49-6e3fa7d03c63.patch",
+      "directory": "bundle/nginx-1.31.1",
+      "sha256": "9622a1873c3821e4f610343081997bded7277552dcb47ff25a0b211c910904ee",
+      "files": [
+        {
+          "path": "src/core/ngx_file.c",
+          "before": "c103106c38b5cebeeb229a8a3b7d8575be52638ebcb8561fb8828f81aadccbe1",
+          "after": "9e3eb09fb9c5eee9707ebccc9e1ad0ed0fdda2eee742d1f7d64f0c35a54be9df"
+        },
+        {
+          "path": "src/event/ngx_event_openssl_cache.c",
+          "before": "c407a39744c5bf8617d32bea22bf77b134b1f2a80c71e24ae186ca96de963281",
+          "after": "63be39a15d9d04b071f4e06750dee07437e8eafa58bb3a13f87a8161f03b521e"
+        },
+        {
+          "path": "src/http/ngx_http_upstream.c",
+          "before": "24bb083ee839af1a650bd27662f74aff850c8e5105a501d8499c1a23ad9658fd",
+          "after": "9dae0782406433f66e19d65250437f7415dd9ddce0a98a021772d209e5614628"
+        },
+        {
+          "path": "src/stream/ngx_stream_proxy_module.c",
+          "before": "9199a11b6c0c93773e4fa8d56b6c8834aec48f7c5445b0253b069225801d5c99",
+          "after": "3a486540ee844bdc9546e13ad81f2ab4ed3be676fce5ce9e6b6111538fca9d44"
+        }
+      ],
+      "upstream": {
+        "commit": "6e3fa7d03c6340964e756c69332676e1ccd2ab64",
+        "url": "https://api.github.com/repos/nginx/nginx/commits/6e3fa7d03c6340964e756c69332676e1ccd2ab64",
+        "accept": "application/vnd.github.patch",
+        "sha256": "9622a1873c3821e4f610343081997bded7277552dcb47ff25a0b211c910904ee"
+      }
+    },
+    {
+      "file": "patches/50-c8cc6dbf5e5b.patch",
+      "directory": "bundle/nginx-1.31.1",
+      "sha256": "5d4ea8d82dc563d3bec4f66ff3bb08dbaa984b3aced0f814de73cda9e15fccaf",
+      "files": [
+        {
+          "path": "src/event/quic/ngx_event_quic.c",
+          "before": "6c8df03da937aa9aacf16557174ec733509389363ad7d150aa1ab4df87a79d9e",
+          "after": "82c2424fca85badb0f9819717ee9a86ccc22b8a0828da8a96288cee77a239c7d"
+        },
+        {
+          "path": "src/event/quic/ngx_event_quic_streams.c",
+          "before": "1a84cda444207484e4bc3557ac1c58d88a09bafd6a4530acf68fea4f71fa36a5",
+          "after": "a0793fa65948f9ede3ddbceb9d78794c3f23d8db91a3fd9692e599f216c54b74"
+        }
+      ],
+      "upstream": {
+        "commit": "c8cc6dbf5e5b1ef48301e4a59034d14f1068167a",
+        "url": "https://api.github.com/repos/nginx/nginx/commits/c8cc6dbf5e5b1ef48301e4a59034d14f1068167a",
+        "accept": "application/vnd.github.patch",
+        "sha256": "5d4ea8d82dc563d3bec4f66ff3bb08dbaa984b3aced0f814de73cda9e15fccaf"
+      }
+    },
+    {
+      "file": "patches/51-2ca0dc15151a.patch",
+      "directory": "bundle/nginx-1.31.1",
+      "sha256": "c7080da5f5645314970f8915938bb7755ba0b7fdc8d9676581fb5f98929307a6",
+      "files": [
+        {
+          "path": "src/http/modules/ngx_http_mp4_module.c",
+          "before": "ff533d406e2e6170802783b75d7d1ab23070e4fb0089daa259058dbbff8e9a74",
+          "after": "4f54792c14795f3e48b1ed0dbe13be90eee422f9e461281d7127ce7462092ec8"
+        }
+      ],
+      "upstream": {
+        "commit": "2ca0dc15151a92f66a8d3a3255547736e1604fbd",
+        "url": "https://api.github.com/repos/nginx/nginx/commits/2ca0dc15151a92f66a8d3a3255547736e1604fbd",
+        "accept": "application/vnd.github.patch",
+        "sha256": "c7080da5f5645314970f8915938bb7755ba0b7fdc8d9676581fb5f98929307a6"
       }
     }
   ]

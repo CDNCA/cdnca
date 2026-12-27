@@ -370,6 +370,7 @@ func stopPath(layout Layout, id string) string {
 	return filepath.Join(runsDirectory(layout), id+".stop")
 }
 func requestsDirectory(layout Layout) string { return layout.Path(AgentRoot + "/requests") }
+func pendingDirectory(layout Layout) string  { return layout.Path(AgentRoot + "/pending-backups") }
 
 // SubmitRequest queues a job for the agent and records it as queued. Only one
 // backup or migration may be queued or running at a time.
@@ -545,7 +546,7 @@ func (agent Agent) Tick(ctx context.Context) error {
 		return err
 	}
 	defer unlock()
-	for _, directory := range []string{runsDirectory(agent.Layout), requestsDirectory(agent.Layout)} {
+	for _, directory := range []string{runsDirectory(agent.Layout), requestsDirectory(agent.Layout), pendingDirectory(agent.Layout)} {
 		if err := ensurePrivateDirectory(directory); err != nil {
 			return err
 		}
@@ -561,17 +562,18 @@ func (agent Agent) Tick(ctx context.Context) error {
 		return err
 	}
 	agent.recoverInterrupted()
-	entries, _ := os.ReadDir(requestsDirectory(agent.Layout))
-	var names []string
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".json") {
-			names = append(names, entry.Name())
-		}
-	}
-	sort.Strings(names)
 	joined := sealErr
-	for _, name := range names {
-		joined = errors.Join(joined, agent.handleRequest(ctx, settings, filepath.Join(requestsDirectory(agent.Layout), name)))
+	// Read deferred jobs first so a newly parked job waits for the next tick.
+	for _, directory := range []string{pendingDirectory(agent.Layout), requestsDirectory(agent.Layout)} {
+		entries, err := os.ReadDir(directory)
+		if err != nil {
+			return errors.Join(joined, err)
+		}
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".json") {
+				joined = errors.Join(joined, agent.handleRequest(ctx, settings, filepath.Join(directory, entry.Name())))
+			}
+		}
 	}
 	// A migrated-away host is held: scheduled backups would only copy a
 	// stale database.
@@ -579,12 +581,14 @@ func (agent Agent) Tick(ctx context.Context) error {
 	if current, err := (Freezer{Layout: agent.Layout}).Current(); err == nil && current != nil && current.Mode == FreezeHold {
 		held = true
 	}
-	if slot, due := agent.dueSlot(settings); due && !held {
+	if slot, err := agent.dueSlot(settings); err != nil {
+		joined = errors.Join(joined, err)
+	} else if !slot.IsZero() && !held {
 		run := Run{ID: newRunID(agent.Now()), Kind: RequestBackup, Reason: "scheduled", State: RunQueued, RequestedAt: agent.Now().UTC(), Log: []string{}}
-		// Mark first: a failing scheduled backup is reported once, not retried
-		// every tick.
-		joined = errors.Join(joined, agent.markSlot(slot), writeRun(agent.Layout, run))
-		joined = errors.Join(joined, agent.runBackup(ctx, settings, &run, "scheduled"))
+		err := agent.runBackup(ctx, settings, &run, func() error { return agent.markSlot(slot) })
+		if run.StartedAt != nil || !errors.Is(err, ErrBusy) {
+			joined = errors.Join(joined, err)
+		}
 	}
 	return errors.Join(joined, agent.retention(ctx, settings))
 }
@@ -604,22 +608,57 @@ func (agent Agent) recoverInterrupted() {
 
 func (agent Agent) handleRequest(ctx context.Context, settings Settings, path string) error {
 	encoded, err := readPrivateFile(path, 1<<20)
-	_ = os.Remove(path) // A request is consumed exactly once, secrets included.
 	if err != nil {
-		return err
+		return errors.Join(err, os.Remove(path))
 	}
 	var request Request
-	if err := json.Unmarshal(encoded, &request); err != nil || !runIDPattern.MatchString(request.ID) {
-		return errors.New("invalid backup request")
-	}
+	err = json.Unmarshal(encoded, &request)
 	clear(encoded)
+	pending := pendingDirectory(agent.Layout)
+	deferred := filepath.Dir(path) == pending
+	if err != nil || !runIDPattern.MatchString(request.ID) || filepath.Base(path) != request.ID+".json" ||
+		deferred && request.Kind != RequestBackup {
+		return errors.Join(errors.New("invalid backup request"), os.Remove(path))
+	}
+	if request.Kind != RequestBackup {
+		// Migration credentials must never enter the deferred queue.
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
 	run, err := ReadRun(agent.Layout, request.ID)
+	if request.Kind == RequestBackup {
+		if err != nil || run.ID != request.ID || run.Kind != RequestBackup || run.Reason != "manual" || run.State != RunQueued ||
+			run.StartedAt != nil || request.RequestedAt.IsZero() || !request.RequestedAt.Equal(run.RequestedAt) {
+			return errors.Join(errors.New("invalid queued backup"), os.Remove(path))
+		}
+		if request.Migration != nil || deferred && agent.Now().Sub(run.RequestedAt) > backupWaitLimit {
+			return errors.Join(agent.finish(&run, errors.New("invalid or expired backup request")), os.Remove(path))
+		}
+		err = agent.runBackup(ctx, settings, &run, func() error { return os.Remove(path) })
+		if run.StartedAt != nil {
+			return err
+		}
+		if !errors.Is(err, ErrBusy) {
+			return errors.Join(agent.finish(&run, err), os.Remove(path))
+		}
+		if deferred {
+			return nil
+		}
+		// Leaving the request under DirectoryNotEmpty would spin systemd.
+		destination := filepath.Join(pending, filepath.Base(path))
+		if fileExists(destination) { // The same queued ID was already parked.
+			return os.Remove(path)
+		}
+		if err := os.Rename(path, destination); err != nil {
+			return err
+		}
+		return errors.Join(syncDirectory(pending), syncDirectory(filepath.Dir(path)))
+	}
 	if err != nil {
 		run = Run{ID: request.ID, Kind: request.Kind, RequestedAt: request.RequestedAt, Log: []string{}}
 	}
 	switch request.Kind {
-	case RequestBackup:
-		return agent.runBackup(ctx, settings, &run, "manual")
 	case RequestDelete:
 		return agent.finish(&run, agent.deleteBundle(ctx, settings, request.BackupID))
 	case RequestMigrate:
@@ -709,10 +748,10 @@ func RequestStop(layout Layout, runID string) error {
 	return nil
 }
 
-func (agent Agent) start(run *Run) {
+func (agent Agent) start(run *Run) error {
 	now := agent.Now().UTC()
 	run.State, run.StartedAt = RunRunning, &now
-	_ = writeRun(agent.Layout, *run)
+	return writeRun(agent.Layout, *run)
 }
 
 func (agent Agent) finish(run *Run, err error) error {
@@ -724,14 +763,20 @@ func (agent Agent) finish(run *Run, err error) error {
 	return errors.Join(err, writeRun(agent.Layout, *run))
 }
 
-func (agent Agent) runBackup(ctx context.Context, settings Settings, run *Run, reason string) error {
-	agent.start(run)
-	run.Reason = reason
+func (agent Agent) runBackup(ctx context.Context, settings Settings, run *Run, claim func() error) error {
 	logger := &runLogger{layout: agent.Layout, run: run}
 	backuper := agent.Backuper
 	backuper.Progress = logger.line
-	result, err := backuper.Run(ctx, BackupRequest{Reason: reason, OutputDirectory: agent.Layout.Path(BackupRoot)})
+	result, err := backuper.runWithClaim(ctx, BackupRequest{Reason: run.Reason, OutputDirectory: agent.Layout.Path(BackupRoot)}, func() error {
+		if err := agent.start(run); err != nil {
+			return err
+		}
+		return claim()
+	})
 	if err != nil {
+		if run.StartedAt == nil {
+			return err
+		}
 		return agent.finish(run, err)
 	}
 	run.BackupID = result.BackupID
@@ -876,18 +921,24 @@ type scheduleState struct {
 	LastSlot time.Time `json:"last_slot"`
 }
 
+const backupWaitLimit = 6 * time.Hour
+
 func (agent Agent) schedulePath() string { return agent.Layout.Path(AgentRoot + "/schedule.json") }
 
 // dueSlot returns the most recent scheduled time not yet run. A slot older
 // than six hours (host was down) is skipped rather than run late.
-func (agent Agent) dueSlot(settings Settings) (time.Time, bool) {
+func (agent Agent) dueSlot(settings Settings) (time.Time, error) {
 	if !settings.Schedule.Enabled {
-		return time.Time{}, false
+		return time.Time{}, nil
 	}
 	now := agent.Now()
 	var state scheduleState
 	if encoded, err := readPrivateFile(agent.schedulePath(), 4096); err == nil {
-		_ = json.Unmarshal(encoded, &state)
+		if json.Unmarshal(encoded, &state) != nil || state.LastSlot.IsZero() {
+			return time.Time{}, errors.New("invalid backup schedule state")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return time.Time{}, err
 	}
 	for days := 0; days < 8; days++ {
 		day := now.AddDate(0, 0, -days)
@@ -895,12 +946,12 @@ func (agent Agent) dueSlot(settings Settings) (time.Time, bool) {
 		if slot.After(now) || !containsInt(settings.Schedule.Weekdays, int(slot.Weekday())) {
 			continue
 		}
-		if !slot.After(state.LastSlot) || now.Sub(slot) > 6*time.Hour {
-			return time.Time{}, false
+		if !slot.After(state.LastSlot) || now.Sub(slot) > backupWaitLimit {
+			return time.Time{}, nil
 		}
-		return slot, true
+		return slot, nil
 	}
-	return time.Time{}, false
+	return time.Time{}, nil
 }
 
 // NextSlot is the next scheduled backup time after now (host local time), or

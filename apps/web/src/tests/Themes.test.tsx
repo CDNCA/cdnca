@@ -3,7 +3,7 @@ import { render } from '@testing-library/react'
 import { theme as antdTheme } from 'antd'
 import { Route, Routes } from 'react-router-dom'
 
-import { isThemeDocument, type ThemeDocument } from '../api/theme'
+import { isThemeDocument, themeApi, type ThemeDocument } from '../api/theme'
 import * as session from '../auth/session'
 import { AppShell } from '../components/AppShell'
 import { LoginPage } from '../pages/LoginPage'
@@ -147,6 +147,81 @@ describe('ThemeProvider', () => {
 })
 
 describe('themed shell and login page', () => {
+  it('刷新时保留编辑区，主题及样式就绪后才展示侧栏和品牌', async () => {
+    const actor = principal({ scope_kind: 'platform', tenant_id: null, roles: ['platform_admin'], permissions: ['platform.admin'] })
+    session.useSessionStore.getState().setSession(authResponse(actor), actor)
+    const theme = slateDocument()
+    let release!: (value: ThemeDocument) => void
+    const tokens = new Promise<ThemeDocument>((resolve) => { release = resolve })
+    vi.spyOn(themeApi, 'current').mockResolvedValue({ schema: 'cdnca.theme.current/v1', revision: 1, theme_id: theme.id,
+      version: theme.version, package_sha256: theme.package_sha256, tokens_url: `/v1/theme/theme.${sha('b')}.json`,
+      stylesheet_url: `/v1/theme/theme.${sha('c')}.css`, scope: 'platform', brand_assets: { logo: 7 } })
+    vi.spyOn(themeApi, 'document').mockReturnValue(tokens)
+    const view = renderWithProviders(
+      <ThemeProvider><Routes><Route element={<AppShell />}><Route path="*" element={<input aria-label="编辑区" />} /></Route></Routes></ThemeProvider>,
+      ['/admin-home'],
+    )
+    const sidebar = view.container.querySelector('.app-sidebar')
+    expect(screen.getByLabelText('编辑区')).toBeEnabled()
+    expect(sidebar).toHaveAttribute('aria-busy', 'true')
+    expect(view.container.querySelector('.shell-brand img, .mobile-header-brand img')).toBeNull()
+    await act(async () => { release(theme) })
+    const css = document.getElementById('cdnca-theme-stylesheet')!
+    expect(sidebar).toHaveAttribute('aria-busy', 'true')
+    fireEvent.load(css)
+    await waitFor(() => expect(sidebar).not.toHaveAttribute('aria-busy', 'true'))
+    expect(view.container.querySelector('.app-shell')).toHaveClass('is-sidebar-dark')
+    expect(view.container.querySelector('.shell-brand img')).toHaveAttribute('src', `/v1/theme/assets/${sha('d')}`)
+    expect(view.container.querySelector('.mobile-header-brand img')).toHaveAttribute('src', '/v1/brand-assets/logo?v=7')
+    act(() => { window.dispatchEvent(new Event(themeChangedEvent)) })
+    await waitFor(() => expect(themeApi.document).toHaveBeenCalledTimes(2))
+    expect(document.getElementById('cdnca-theme-stylesheet')).toBe(css)
+    expect(sidebar).not.toHaveAttribute('aria-busy', 'true')
+  })
+
+  it('主题服务无响应时可手动展开导航，不请求默认标志', () => {
+    const actor = principal({ permissions: ['sites.read'] })
+    session.useSessionStore.getState().setSession(authResponse(actor), actor)
+    vi.spyOn(themeApi, 'current').mockReturnValue(new Promise(() => {}))
+    const view = renderWithProviders(
+      <ThemeProvider><Routes><Route element={<AppShell />}><Route path="*" element={<span />} /></Route></Routes></ThemeProvider>,
+      ['/admin-home'],
+    )
+    const sidebar = view.container.querySelector('.app-sidebar')!
+    const toggle = view.container.querySelector(`[aria-controls="${sidebar.id}"]`)!
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(sidebar).not.toHaveAttribute('inert')
+    expect(view.container.querySelector('.shell-brand img, .mobile-header-brand img')).toBeNull()
+  })
+
+  it('切换身份时立即清理旧品牌，样式提前失败不阻塞导航', async () => {
+    const first = principal({ scope_kind: 'platform', tenant_id: null, roles: ['platform_admin'], permissions: ['platform.admin'] })
+    session.useSessionStore.getState().setSession(authResponse(first), first)
+    const theme = slateDocument()
+    let release!: (value: ThemeDocument) => void
+    const tokens = new Promise<ThemeDocument>((resolve) => { release = resolve })
+    vi.spyOn(themeApi, 'current').mockResolvedValueOnce({ schema: 'cdnca.theme.current/v1', revision: 1, theme_id: theme.id,
+      version: theme.version, package_sha256: theme.package_sha256, tokens_url: `/v1/theme/theme.${sha('b')}.json`,
+      stylesheet_url: `/v1/theme/theme.${sha('c')}.css`, scope: 'platform' }).mockRejectedValueOnce(new Error('offline'))
+    vi.spyOn(themeApi, 'document').mockReturnValue(tokens)
+    const view = renderWithProviders(
+      <ThemeProvider><Routes><Route element={<AppShell />}><Route path="*" element={<span />} /></Route></Routes></ThemeProvider>,
+      ['/admin-home'],
+    )
+    await waitFor(() => expect(themeApi.document).toHaveBeenCalledTimes(1))
+    fireEvent.error(document.head.querySelector('link[media="not all"]')!)
+    await act(async () => { release(theme) })
+    expect(view.container.querySelector('.app-sidebar')).not.toHaveAttribute('aria-busy', 'true')
+    expect(view.container.querySelector('.shell-brand img')).toHaveAttribute('src', `/v1/theme/assets/${sha('d')}`)
+    const next = principal({ permissions: ['sites.read'] })
+    act(() => { session.useSessionStore.getState().setSession(authResponse(next), next) })
+    expect(view.container.querySelector('.shell-brand img')).toBeNull()
+    expect(document.getElementById('cdnca-theme-stylesheet')).toBeNull()
+    await waitFor(() => expect(view.container.querySelector('.shell-brand img')).toHaveAttribute('src', '/dashboard/logo.png'))
+  })
+
   it('renders the dark sidebar, themed logo, header links and footer from the layout slots', () => {
     const actor = principal({ scope_kind: 'platform', tenant_id: null, roles: ['platform_admin'], permissions: ['platform.admin'] })
     session.useSessionStore.getState().setSession(authResponse(actor), actor)

@@ -18,6 +18,7 @@ export const defaultThemeLayout: ThemeDocument['layout'] = {
 }
 
 export interface ThemeRuntime {
+  pending?: boolean
   document: ThemeDocument | null
   layout: ThemeDocument['layout']
   /** tenant: the tenant's own theme (PA-26), whose images replace the platform uploads. */

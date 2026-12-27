@@ -170,6 +170,10 @@ body.i-theme-dark .shell-account-menu .ant-dropdown-menu-item:hover {
   color: var(--cdnca-color-primary) !important;
 }
 
+.app-sidebar[aria-busy="true"] {
+  visibility: hidden;
+}
+
 /* layout_slots.sidebar = dark (the page's own dark mode keeps its colors). */
 .app-shell.is-sidebar-dark .app-sidebar,
 .app-shell.is-sidebar-dark .shell-brand,

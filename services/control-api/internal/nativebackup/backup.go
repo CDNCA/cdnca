@@ -51,7 +51,12 @@ func (backuper Backuper) progress(format string, values ...any) {
 	}
 }
 
-func (backuper Backuper) Run(ctx context.Context, request BackupRequest) (result BackupResult, err error) {
+func (backuper Backuper) Run(ctx context.Context, request BackupRequest) (BackupResult, error) {
+	return backuper.runWithClaim(ctx, request, nil)
+}
+
+// Claim the job under the same release lock that protects the capture.
+func (backuper Backuper) runWithClaim(ctx context.Context, request BackupRequest, claim func() error) (result BackupResult, err error) {
 	switch request.Reason {
 	case "manual", "scheduled", "migration", "pre-restore":
 	default:
@@ -65,6 +70,11 @@ func (backuper Backuper) Run(ctx context.Context, request BackupRequest) (result
 		return BackupResult{}, err
 	}
 	defer unlock()
+	if claim != nil {
+		if err := claim(); err != nil {
+			return BackupResult{}, err
+		}
+	}
 	backupID := NewBackupID(backuper.Now())
 	recipients := append([]string{backuper.Keys.Recipient()}, request.ExtraRecipients...)
 	writer, err := NewBundleWriter(request.OutputDirectory, backupID, recipients, backuper.Now)

@@ -1,0 +1,44 @@
+From 0cc54fb8c92fb1498e35d8f34a94211a1bb5e733 Mon Sep 17 00:00:00 2001
+From: Roman Arutyunyan <arut@nginx.com>
+Date: Fri, 13 Nov 2026 17:54:55 +0400
+Subject: [PATCH] Avoid discarding body in subrequests
+
+If a subrequest is created while the request body is being discarded,
+the subrequest inherits "r->discard_body = 1".  It retains this flag
+even after the body is fully discarded by the main request.  For a
+subrequest, this flag is not a reliable indication of a body being
+discarded, rather it's a snapshot of the body discard state at the
+moment of the subrequest creation.  However, previously, this flag was
+used to install ngx_http_discarded_request_body_handler() on the
+subrequest finalization.  This could result in duplicate body discard,
+followed by a duplicate request count decrement, eventually leading
+to use-after-free.
+
+Fix is to ignore r->discard_body for subrequests.  Subrequests are not
+supposed to read or discard request body.
+---
+ src/http/ngx_http_request.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/http/ngx_http_request.c b/src/http/ngx_http_request.c
+index c8ada1cec5..4177c4de8a 100644
+--- a/src/http/ngx_http_request.c
++++ b/src/http/ngx_http_request.c
+@@ -3018,7 +3018,7 @@ ngx_http_finalize_connection(ngx_http_request_t *r)
+ 
+     if (r->main->count != 1) {
+ 
+-        if (r->discard_body) {
++        if (r == r->main && r->discard_body) {
+             r->read_event_handler = ngx_http_discarded_request_body_handler;
+             ngx_add_timer(r->connection->read, clcf->lingering_timeout);
+ 
+@@ -3083,7 +3083,7 @@ ngx_http_set_write_handler(ngx_http_request_t *r)
+ 
+     r->http_state = NGX_HTTP_WRITING_REQUEST_STATE;
+ 
+-    r->read_event_handler = r->discard_body ?
++    r->read_event_handler = (r == r->main && r->discard_body) ?
+                                 ngx_http_discarded_request_body_handler:
+                                 ngx_http_test_reading;
+     r->write_event_handler = ngx_http_writer;
