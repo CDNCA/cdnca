@@ -3,7 +3,8 @@ RUN apk add --no-cache build-base linux-headers perl zlib-dev geoip-dev gd-dev l
 COPY edge/openresty/native/verify-sources.mjs edge/openresty/native/sources.lock.json edge/openresty/native/build-openresty.sh /source-contract/
 COPY edge/openresty/native/patches /source-contract/patches
 # Shared with the container image (edge/openresty/Dockerfile); see build-openresty.sh.
-RUN sh /source-contract/build-openresty.sh /source-contract
+RUN --mount=type=bind,source=.,target=/build-context,ro \
+    sh /source-contract/build-openresty.sh /source-contract
 # The firewall action engine needs resty.ipmatcher: the container image
 # downloads the same pinned file, the native build is offline (vendored). In
 # the source contract, so the exporter records it among the build inputs.

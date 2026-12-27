@@ -333,3 +333,10 @@ test('signed upstream archive replays the complete source-only patch chain', {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('native builds use a read-only source cache and verify both input paths before configure', () => {
+  const dockerfile = readFileSync(new URL('./Dockerfile', import.meta.url), 'utf8');
+  const recipe = readFileSync(new URL('./build-openresty.sh', import.meta.url), 'utf8');
+  assert.match(dockerfile, /RUN --mount=type=bind,source=\.,target=\/build-context,ro \\\n\s+sh \/source-contract\/build-openresty\.sh/);
+  assert.match(recipe, /cp \/build-context\/\.release-inputs\/openresty\.tar\.gz \/tmp\/openresty\.tar\.gz\nelse\n\s+curl [^]*--proto '=https'[^]*-o \/tmp\/openresty\.tar\.gz\nfi\nnode "\$\{contract\}\/verify-sources\.mjs" \/tmp\/openresty\.tar\.gz [^]*\n\.\/configure/);
+});

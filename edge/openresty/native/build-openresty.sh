@@ -10,8 +10,12 @@
 set -eu
 contract=$1
 source_url=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1])).source.url)' "${contract}/sources.lock.json")
-curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-  "${source_url}" -o /tmp/openresty.tar.gz
+if [ -s /build-context/.release-inputs/openresty.tar.gz ]; then
+  cp /build-context/.release-inputs/openresty.tar.gz /tmp/openresty.tar.gz
+else
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    "${source_url}" -o /tmp/openresty.tar.gz
+fi
 node "${contract}/verify-sources.mjs" /tmp/openresty.tar.gz /tmp/openresty-source > /source-verification.json
 cd /tmp/openresty-source
 ./configure -j4 \
