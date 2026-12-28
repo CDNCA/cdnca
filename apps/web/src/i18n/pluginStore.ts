@@ -19,6 +19,7 @@ const zhCN = {
   },
   card: { developer: '开发者', installs: '{{count}} 次安装', latest: '最新版本 {{version}}', free: '免费', from: '{{price}} 起', privileged: '高权限' },
   detail: {
+    verified: '开发者签名与平台复签已验证', signedBy: '签名主体 {{subject}} · 平台复签于 {{date}}', serial: '证书序列号 {{serial}}',
     summary: '简介', screenshots: '截图', homepage: '主页', support: '支持', license: '许可证协议', compat: '兼容范围',
     permissions: '权限声明', highRisk: '高风险', permissionsChanged: '本版本权限有变化', versions: '版本历史', beta: '测试版', changelog: '更新日志',
     plans: '价格计划', noPlans: '这个插件还没有在售的价格计划', privilegedHint: '主控扩展会在主控进程旁运行，权限较高，请确认开发者可信。',
@@ -87,6 +88,7 @@ const enUS: Messages = {
   },
   card: { developer: 'Developer', installs: '{{count}} installs', latest: 'Latest {{version}}', free: 'Free', from: 'From {{price}}', privileged: 'Privileged' },
   detail: {
+    verified: 'Developer and platform signatures verified', signedBy: 'Signed by {{subject}} · Countersigned {{date}}', serial: 'Certificate serial {{serial}}',
     summary: 'Summary', screenshots: 'Screenshots', homepage: 'Homepage', support: 'Support', license: 'License', compat: 'Compatibility',
     permissions: 'Permissions', highRisk: 'High risk', permissionsChanged: 'Permissions changed in this version', versions: 'Version history', beta: 'Beta', changelog: 'Changelog',
     plans: 'Price plans', noPlans: 'This plugin has no plan on sale yet', privilegedHint: 'Controller extensions run beside the controller with broad access; make sure you trust the developer.',

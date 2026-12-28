@@ -82,6 +82,20 @@ describe('plugin store model', () => {
 })
 
 describe('PluginStorePage', () => {
+  it('shows signature details only for verified versions matching the publisher and manifest', async () => {
+    const signing = { verified: true, subject: plugin.namespace, manifest_sha256: version.manifest_sha256, serial: '123abc', signed_at: '2026-12-27T12:34:56Z' }
+    const signatures = [signing, undefined, { ...signing, verified: false }, { ...signing, subject: 'other' },
+      { ...signing, manifest_sha256: 'b'.repeat(64) }, { ...signing, signed_at: 'invalid' }, { ...signing, serial: '' }]
+    vi.stubGlobal('fetch', routes({ [`/v1/admin/market/plugins/${plugin.id}`]: () => json({ plugin, price_plans: [],
+      versions: signatures.map((proof, i) => ({ ...version, id: String(i), version: `1.0.${i}`, signing: proof })) }) }))
+    renderWithProviders(<PluginStorePage />)
+    fireEvent.click(await screen.findByText('Acme WAF'))
+    const marker = await screen.findByText('开发者签名与平台复签已验证')
+    fireEvent.click(marker)
+    expect(screen.getByText('证书序列号 123abc')).toBeInTheDocument()
+    expect(screen.getByText(version.manifest_sha256)).toBeInTheDocument()
+  })
+
   it('browses with filters, marks plugins with open advisories and shows permissions and history', async () => {
     const fetchMock = routes()
     vi.stubGlobal('fetch', fetchMock)

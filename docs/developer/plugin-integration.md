@@ -8,9 +8,9 @@
 
 ## 1. 目标与范围
 
-插件市场用于接入 DNS、短信、邮件、备案查询、支付、分析导出和自动化系统。v1 第三方插件只有三种形态：运行在开发者自己服务器上的 HTTPS 服务（`external_https`，含 provider）、由核心引擎解释的声明式数据包（`rule_pack`、`theme`）、开发者自己 origin 上的沙箱页面（`ui_page`）；不把第三方二进制、Lua 或前端脚本加载进控制面和边缘请求路径。该约束保证插件故障不会中断已有 CDN 流量，也避免插件取得数据库或节点私钥。
+插件市场用于接入 DNS、短信、邮件、备案查询、支付、分析导出和自动化系统。第三方插件可提供外部 HTTPS 服务、声明式数据包、沙箱页面或隔离的本机进程。`local_process` 仅在支持该能力的客户主机上单独运行，须通过人工审核。第三方代码不得载入主控进程或边缘请求路径，也不能直接访问数据库或节点私钥。
 
-本文件定义实现必须遵守的契约。当前仓库已交付平台授权运营端的受信目录注册表、远程签名快照同步、发布者信任管理、单个清单远程验签、安装授权、安装实例级能力批准与可撤销短时工作负载身份，以及客户主控中的 Webhook 订阅、测试事件控制 API、加密 secret 轮换和持久测试投递运行时。通用领域事件 outbox 已接入（见第 8.1 节），扩展点目录中状态为 `available` 的事件可以订阅；客户 Control 的第三方进程安装执行仍属于独立挂载边界。目录项保持 `reserved` 时不能用于生产安装，也不能把测试事件链路、包内测试或数据库迁移当成插件已在客户控制面执行的证据。
+本文件定义实现必须遵守的契约。平台授权服务提供受信目录注册表、远程签名快照同步、发布者信任管理、单个清单远程验签、安装授权、安装实例级能力批准与可撤销短时工作负载身份，以及客户主控中的 Webhook 订阅、测试事件控制 API、加密 secret 轮换和持久测试投递运行时。通用领域事件 outbox 已接入（见第 8.1 节），扩展点目录中状态为 `available` 的事件可以订阅；客户 Control 的第三方进程安装执行仍属于独立挂载边界。目录项保持 `reserved` 时不能用于生产安装，也不能把测试事件链路、包内测试或数据库迁移当成插件已在客户控制面执行的证据。
 
 隔离外部进程、签名 manifest 和持久幂等原则见 [`Webhook 审计接收器示例`](examples/webhook-audit-sink.md)。该示例仍演示 legacy v1 接收格式，不是当前生产 v2 测试 Webhook 的验收客户端。
 
@@ -76,7 +76,9 @@
 }
 ```
 
-canonical payload bytes 使用 UTF-8、无 BOM、无空白、无尾随换行。字段顺序固定为 `schema,plugins`，插件字段顺序固定为 `plugin_id,version,manifest_path,manifest_sha256`，数组顺序保持不变；字符串只转义 JSON 控制字符、双引号、反斜线、U+2028 和 U+2029，不转义 `<`、`>`、`&`，不额外执行 Unicode normalization。计算 SHA-256 后使用无填充 base64url 写入 envelope。
+上例展示存量快照的最小字段。新市场版本还包含 `approval`，详见[完整发布证明](plugin-supply-chain.md)。
+
+canonical payload bytes 使用 UTF-8、无 BOM、无空白、无尾随换行。字段顺序固定为 `schema,plugins`，插件字段顺序固定为 `plugin_id,version,manifest_path,manifest_sha256`，可选字段 `existing_only` 和 `approval` 依次追加，省略空值。数组顺序保持不变；字符串只转义 JSON 控制字符、双引号、反斜线、U+2028 和 U+2029，不转义 `<`、`>`、`&`，不额外执行 Unicode normalization。计算 SHA-256 后使用无填充 base64url 写入 envelope。
 
 canonical envelope bytes 使用相同编码规则，字段顺序固定为 `domain,catalog_id,key_version,sequence,issued_at,expires_at,canonical_payload_sha256`。发布者用登记 `key_version` 对应的 Ed25519 私钥直接签名这些 bytes，并将 64 字节签名编码为无填充 base64url。验签同时绑定目录 ID、密钥版本和 payload 摘要；远程正文不能声明或自动引入新信任密钥。
 
@@ -88,7 +90,7 @@ canonical envelope bytes 使用相同编码规则，字段顺序固定为 `domai
 
 ## 4. 发布包
 
-发布包至少包含：
+以下是开发目录示例。上传时使用签名后的清单，表单字段见下表。
 
 ```text
 plugin.json
@@ -96,11 +98,24 @@ schemas/config.schema.json
 README.zh-CN.md
 ```
 
-上传到市场时不是打一个压缩包，而是 `POST /seller/v1/plugins/{id}/versions` 的 `multipart/form-data`：`manifest`（签名后的 `plugin.json`）、`configuration_schema`（其 SHA-256 等于 `spec.configuration_schema.sha256`）、`rule_pack`/`theme` 版本的 `content`（等于 `spec.entrypoint.sha256`）或 `external_https` 版本的 1–16 个 `package:<platform>`，另有可选 `changelog_md`、`channel`、`auto_publish`；其他字段名直接 400（`services/market-service/internal/httpapi/plugin_seller.go` `parseVersionUpload`）。官网开发者页“按类型开发指南”逐类列出。
+由证书绑定的签名人调用 `POST /seller/v1/plugins/{id}/versions`。这里的 `{id}` 是创建插件返回的记录 UUID。使用卖家会话、同源请求和 `multipart/form-data`，每次写入携带一个 1–128 字符的 `Idempotency-Key`。请先按[签名工具说明](plugin-signing.md)准备文件。
 
-`plugin.json` 必须通过 [`plugin-manifest.schema.json`](../../api/schemas/marketplace/v1/plugin-manifest.schema.json)。清单使用稳定的反向域名 ID 和语义化版本；所有用户可见名称和说明必须提供 `zh-CN`，英文是可选补充。配置 JSON Schema 只描述配置形状，密码、API Token 和私钥字段必须带写入敏感标记，并由控制面信封加密，读取接口只能返回“已配置”状态。
+| 表单字段 | 文件或取值 | 适用范围 |
+| --- | --- | --- |
+| `manifest` | `sign-manifest` 生成的签名清单 | 全部 |
+| `configuration_schema` | 清单声明的配置模型原件 | 全部 |
+| `publisher_proof` | `sign-release` 生成的原始 JSON，1 字节至 32 KiB | 全部 |
+| `content` | 与清单摘要相符的数据文件 | 仅 `theme` 和 `rule_pack` |
+| `package:<platform>` | 例如 `package:linux-amd64`，每个平台一份，共 1–16 份 | `external_https` 和 `local_process` |
+| `changelog_md`、`channel`、`auto_publish` | 更新说明、发布渠道、通过后自动公开 | 可选 |
 
-v1 清单的 `spec.entrypoint.type` 是 schema `oneOf` 的四种之一：`external_https`（开发者自己的 HTTPS 服务，provider 插件也用这一种）、`rule_pack` 与 `theme`（声明式数据包，文件随版本上传，`sha256` 由发布者签名覆盖，最大 8 MiB，不执行代码）、`ui_page`（开发者自己 origin 上的沙箱页面，见第 8.3 节）。各类型的字段互斥，见 [`plugin-manifest.schema.json`](../../api/schemas/marketplace/v1/plugin-manifest.schema.json) 第 106–181 行。市场按插件 kind 强制入口：`rule_pack` 插件只能上传 `rule_pack` 版本、`theme` 插件只能上传 `theme` 版本、`ui_page` 插件只能上传 `ui_page` 版本，其余 kind 一律 `external_https`（`services/market-service/internal/plugin/version.go` `checkEntrypoint`）。
+页面插件 `ui_page` 只上传前三个文件。所有类型均禁止重复字段。不要上传私钥或另附证书，证明中已携带公开证书链。超时后先确认版本是否已经创建，原样重试使用原幂等键。修改任一文件或重新生成不同的证明后使用新幂等键。已经创建的版本号不能重复使用。
+
+常规入口的 `plugin.json` 必须通过 [`plugin-manifest.schema.json`](../../api/schemas/marketplace/v1/plugin-manifest.schema.json)。清单使用稳定的反向域名 ID 和语义化版本；所有用户可见名称和说明必须提供 `zh-CN`，英文是可选补充。配置 JSON Schema 只描述配置形状，密码、API Token 和私钥字段必须带写入敏感标记，并由控制面信封加密，读取接口只能返回“已配置”状态。
+
+常规清单的 `spec.entrypoint.type` 可为 `external_https`（含 provider）、`rule_pack`、`theme` 或 `ui_page`。规则包和主题只接受最大 8 MiB 的声明式内容，页面插件使用开发者自己的来源，见第 8.3 节。
+
+本机进程使用单独的 `local_process` 清单和 `.cdncapkg` 平台包。社区版主控不支持安装这类进程。市场逐项核对插件类型、入口和上传文件。不同入口的专用字段不能混用。
 
 `external_https` 入口的生产安装必须使用公网或管理员明确批准的私网 HTTPS 地址；实现方必须拒绝明文 HTTP、URL 用户信息、非标准重定向以及解析到 loopback、link-local、metadata 和未授权私网网段的地址。每次连接都要重新校验 DNS 结果，防止 DNS rebinding。
 
@@ -114,7 +129,13 @@ v1 清单的 `spec.entrypoint.type` 是 schema `oneOf` 的四种之一：`extern
 4. 对 `UTF8("cdnca-plugin-manifest/v1\n") || sha256_bytes` 做 Ed25519 签名。
 5. 将 64 字节签名编码为无填充 base64url，写入 `integrity.signature`。
 
-服务端先校验 Schema、包内配置 Schema 摘要和发布者状态，再校验清单签名。被撤销密钥不能签发新版本；已安装版本进入告警和管理员决策流程，不得静默替换或直接影响边缘流量。
+### 完整发布包与市场复签
+
+清单签名通过后，仍需按[签名工具说明](plugin-signing.md)生成发布证明。开发者签署的内容包括插件 ID、版本、清单原始字节摘要、配置模型摘要、可选内容文件摘要和按平台区分的全部包摘要。摘要为小写十六进制 SHA-256。发布渠道、更新说明、定价和自动公开选项由市场单独管理。
+
+市场核对证书链、发布者、命名空间、密钥、签名人权限和文件摘要。首次发布时再次核对证书和原件，复签开发者证明及发布时间，并将 `approval` 放入签名目录。买方详情仅在核验成功时附带 `signing`。请继续检查插件权限和审核结果，签名仅证明来源和文件完整性。
+
+授权端校验目录与复签。社区版主控按已签发的运行授权逐项核验插件标识、版本、清单摘要和授权范围。吊销通过新目录传播，离线验签无法判断刚发生的吊销。
 
 ## 6. 安装与授权
 

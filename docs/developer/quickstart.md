@@ -82,9 +82,16 @@ secret 轮换和持久测试投递运行时；规范 CloudEvents 正文中的可
 
 ## 插件发布者的当前可执行步骤
 
-插件市场已交付：开发者在卖家站（developer.cdnca.com）入驻、登记发布者公钥（ui_page
-另登记页面来源）、新建插件、上传签名后的版本；市场审核 worker 预检后按规则进入人工审核或
-直接通过，发布后经授权端同步到每个主控的插件市场，客户在主控内购买、安装确认和启用。
+新签名流程适用于已启用开发者证书的插件市场。先运行 `cdnca-plugin`，确认用法中包含 `sign-release` 和 `verify-release`。旧工具只生成清单签名，需先更新。
+
+1. 签名人在本机运行 `cdnca-plugin keygen -out publisher.key`，把打印的公钥交给主账号，保管好私钥。
+2. 主账号在卖家站“开发者证书”中选择签名人并申请证书。签名人在本机签署一次性挑战，主账号提交结果，下载 `publisher.pem`。页面插件还需登记页面来源。
+3. 新建插件，准备清单、配置模型和该入口所需文件。先用 `sign-manifest` 签清单，再用 `sign-release` 对完整文件集签名，生成 `publisher-proof.json`。
+4. 由证书绑定的账号在“我的插件”中上传签名清单、配置模型、发布证明及参与签名的内容文件或全部平台包。保留签名时的文件原件。
+5. 预检及所需审核通过后，市场在首次发布时复核文件并复签。授权端同步新目录后，客户才能按授权安装。发布者可用 `verify-release` 离线核对原件。
+
+详见[证书申请与签名命令](plugin-signing.md)和[上传字段及重试规则](plugin-integration.md)。
+
 官网开发者页（<https://www.cdnca.com/developers>）按 `rule_pack`、`theme`、`provider`、
 `external_service`/`ui_page` 给出开发指南，并公开审核规则清单。
 

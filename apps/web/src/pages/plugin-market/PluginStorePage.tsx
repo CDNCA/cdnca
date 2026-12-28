@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { ApiError } from '../../api/auth'
 import {
   checkoutURL, marketApi, marketPluginKinds, marketUnavailable, newIdempotencyKey, type MarketLicense,
-  type MarketOrder, type MarketPlugin, type MarketPluginKind, type MarketPricePlan, type PluginFilters,
+  type MarketOrder, type MarketPlugin, type MarketPluginKind, type MarketPluginVersion, type MarketPricePlan, type PluginFilters,
 } from '../../api/market'
 import { marketAccess } from '../../api/marketAccess'
 import { useSessionStore } from '../../auth/session'
@@ -150,6 +150,19 @@ function usePluginPreview(token: string | null | undefined, row: string | undefi
   return url
 }
 
+function VersionSigning({ version, namespace }: { version: MarketPluginVersion; namespace: string }) {
+  const { t, i18n } = useTranslation('pluginStore')
+  const signing = version.signing
+  if (signing?.verified !== true || !namespace || signing.subject !== namespace || !/^[a-f0-9]{64}$/.test(version.manifest_sha256) ||
+    signing.manifest_sha256 !== version.manifest_sha256 || !/^[a-f0-9]+$/.test(signing.serial) || !Number.isFinite(Date.parse(signing.signed_at))) return null
+  return <details style={{ overflowWrap: 'anywhere' }}>
+    <summary style={{ cursor: 'pointer' }}><Tag color="success">{t('detail.verified')}</Tag></summary>
+    <div>{t('detail.signedBy', { subject: signing.subject, date: formatDateTime(signing.signed_at, i18n.resolvedLanguage ?? 'zh-CN') })}</div>
+    <div>{t('detail.serial', { serial: signing.serial })}</div>
+    <Typography.Text code copyable>{signing.manifest_sha256}</Typography.Text>
+  </details>
+}
+
 function PluginDetail({ plugin, onClose }: { plugin: MarketPlugin | null; onClose: () => void }) {
   const { t, i18n } = useTranslation('pluginStore')
   const token = useToken()
@@ -205,12 +218,12 @@ function PluginDetail({ plugin, onClose }: { plugin: MarketPlugin | null; onClos
         {detail?.versions.length ? <div>
           <Typography.Title level={5}>{t('detail.versions')}</Typography.Title>
           <List size="small" dataSource={detail.versions} renderItem={(version) => <List.Item>
-            <List.Item.Meta title={<Space size={6}>
+            <List.Item.Meta title={<Space size={6} wrap>
               <strong>{version.version}</strong>{version.channel === 'beta' ? <Tag color="orange">{t('detail.beta')}</Tag> : null}
               {version.permissions_changed ? <Tag color="warning">{t('detail.permissionsChanged')}</Tag> : null}
               {version.created_at ? <Typography.Text type="secondary">{formatDateTime(version.created_at, i18n.resolvedLanguage ?? 'zh-CN')}</Typography.Text> : null}
-            </Space>} description={version.changelog_md ? <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}
-              aria-label={t('detail.changelog')}>{version.changelog_md}</Typography.Paragraph> : null} />
+            </Space>} description={<><VersionSigning version={version} namespace={info.namespace} />{version.changelog_md ? <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}
+              aria-label={t('detail.changelog')}>{version.changelog_md}</Typography.Paragraph> : null}</>} />
           </List.Item>} />
         </div> : null}
       </Space> : null}

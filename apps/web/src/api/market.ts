@@ -449,6 +449,7 @@ export interface MarketLocalDisable {
 }
 export interface MarketDownload { plugin_id: string; publisher_kind: string; source: 'licensed' | 'free'; license: MarketLicense }
 export interface MarketPluginVersion {
+  signing?: { verified: boolean; subject: string; serial: string; signed_at: string; manifest_sha256: string }
   id: string
   plugin_id: string
   version: string

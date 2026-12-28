@@ -15,7 +15,7 @@
 | Agent 和内部服务协议 | [gRPC 契约索引](grpc-contracts.md)与 [`proto/`](../../proto/) | protobuf 是 service、method、message 和字段的唯一事实源 |
 | API 调用约定 | [API 接入指南](api-usage.md) | 认证域、权限、幂等、并发、错误与重试规则 |
 | 插件与 Webhook | [插件集成契约](plugin-integration.md) | 目录注册/同步、清单验签、安装生命周期、短时工作负载授权和 test-event 投递运行时已有版本化实现；通用领域事件 producer 与跨进程生产验收仍未完成 |
-| 发布者签名 | [cdnca-plugin 签名工具](plugin-signing.md) | 生成密钥、签公钥登记挑战、签 manifest，离线执行 |
+| 发布者签名 | [cdnca-plugin 签名工具](plugin-signing.md) | 申请和续签开发者证书、离线签署清单和全部文件、验证市场复签、处理吊销 |
 | 契约防漂移 | [契约文档检查](contract-checks.md) | 一条命令校验 OpenAPI、protobuf、插件示例和本地引用 |
 | 最小调用示例 | [开发者快速开始](quickstart.md) | Bearer、API key、幂等写入和 Webhook 验签顺序 |
 | 系统与 API 文档 | [系统文档](../system/README.md)、[API 文档](../api/README.md) | 架构、部署、运行、OpenAPI 与 gRPC 索引 |

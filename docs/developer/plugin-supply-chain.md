@@ -6,6 +6,8 @@
 [`plugin-manifest.schema.json`](../../api/schemas/marketplace/v1/plugin-manifest.schema.json)
 定义。
 
+开发者在卖家站申请证书，操作步骤见[插件签名工具](plugin-signing.md)。运营端登记发布者与卖家站证书申请分属两个入口。本文的清单验签只能证明清单本身，市场新版本还要通过完整发布包验签和市场复签。
+
 ## 1. 信任域与当前边界
 
 七个接口都属于 `license-service` 的 operator trust domain：
@@ -159,11 +161,12 @@ curl --fail-with-body \
   publisher 及其 current immutable key。
 - `metadata.version` 是 5 到 128 bytes 的 canonical SemVer，不接受前导 `v`、核心
   版本前导零或非 canonical prerelease。
-- `spec.entrypoint.type` 是 schema `oneOf` 的四种之一：`external_https`（`base_url`、
+- 常规入口的 `spec.entrypoint.type` 是 schema `oneOf` 的四种之一：`external_https`（`base_url`、
   `health_path`，provider 另带 `provider_response_key`）、`rule_pack` / `theme`（`path`、
   `sha256`，数据包文件随版本上传）、`ui_page`（`origin`、`api_base_url`、`pages`）。字段集合
   互斥，多余字段即拒绝（`plugin_manifest_verifier.go` `validPluginManifestEntrypoint`）。
   这只是 manifest 声明，不代表 license-service 会调用插件 entrypoint。
+- 本机进程 `local_process` 在支持本机进程的版本上另行校验 `binaries` 和能力范围。不得混入页面、数据包、外部服务字段或订阅、Webhook 声明。
 - `spec.provides` 只允许 `external_https` 入口声明；`kind=cdn` 只限官方发布者。
 - manifest 是严格 UTF-8 JSON，不允许重复或未知字段、尾随值、非法 surrogate、
   `null`、number 或 boolean 等 schema 外值。
@@ -185,6 +188,12 @@ curl --fail-with-body \
 
 不要把普通 `JSON.stringify`、格式化后的源文件 bytes 或 RFC 8785 库未经固定向量验证
 就当成签名输入。仓库 fixture、schema 和 contract checks 是当前 v1 的可执行向量。
+
+### 市场目录中的完整发布证明
+
+市场目录条目的 `approval` 是使用标准 Base64 编码的复签 JSON。使用专用可信根验证市场复签及开发者签名，再将发布者身份、密钥、插件 ID、版本和原始文件摘要与预期值核对。市场复签时间是市场时钟记录的 UTC 秒。正常过期的证书可按历史复签时间验证，撤销则以最新受信目录和授权结果为准。恢复原版本沿用原复签记录。
+
+社区版主控通过市场详情获取已核验的签名信息。需要独立复核文件时，按[离线验证步骤](plugin-signing.md)使用可信渠道取得的插件签名根证书，核对市场复签和发布原件。请勿使用社区版安装包的发布公钥代替插件根证书。
 
 ## 6. 发起 Manifest 验证
 
