@@ -45,6 +45,7 @@ SIGNATURE = "release.manifest.sig"
 SIGNED_SCHEMA = "cdnca.native-management.release/v2"
 # The existing install-only runner profile is narrower than the Go 1 GiB limit.
 ARCHIVE_LIMIT = 285229182
+MANAGEMENT_TAR_LIMIT = 512 << 20
 JSON_LIMIT = 8 << 20
 HEX40 = r"[0-9a-f]{40}"
 HEX64 = r"[0-9a-f]{64}"
@@ -160,7 +161,7 @@ def load_inputs(filename):
         require(value.startswith("/") and str(Path(value)) == value == os.path.normpath(value) and
                 not any(ord(char) < 32 for char in value), "noncanonical input path")
     require(re.fullmatch(VERSION, values["version"]) and values["source_commit"] != values.get("previous_source_commit") and
-            type(values["archive_bytes"]) is int and 1024 <= values["archive_bytes"] <= ARCHIVE_LIMIT, "invalid release pin")
+            type(values["archive_bytes"]) is int and 1024 <= values["archive_bytes"] <= MANAGEMENT_TAR_LIMIT, "invalid release pin")
     require(stat.S_IMODE(filename.parent.stat().st_mode) == 0o700, "inputs directory must be private")
     for key in ("installation_id_file", "runner_environment_file"):
         value = Path(values[key])
@@ -244,7 +245,7 @@ def validate_archive(inputs, manifest, encoded, destination=None):
     expected = {item["path"]: item for item in manifest["files"]}
     expected[MANIFEST] = {"mode": 0o644, "bytes": len(encoded), "sha256": hashlib.sha256(encoded).hexdigest()}
     signed, signature = manifest["schema"] == SIGNED_SCHEMA, None
-    with read_regular(Path(inputs["archive"]), ARCHIVE_LIMIT, private=True) as source:
+    with read_regular(Path(inputs["archive"]), MANAGEMENT_TAR_LIMIT, private=True) as source:
         require(os.fstat(source.fileno()).st_size == inputs["archive_bytes"] and
                 sha256_stream(source).hexdigest() == inputs["archive_sha256"], "archive digest mismatch")
         source.seek(0)
@@ -478,7 +479,7 @@ def install(filename):
             os.chmod(directory, mode)
             sync_directory(directory.parent)
         artifact = ROOT / "artifacts" / (inputs["archive_sha256"] + ".tar")
-        with read_regular(Path(inputs["archive"]), ARCHIVE_LIMIT, private=True) as source:
+        with read_regular(Path(inputs["archive"]), MANAGEMENT_TAR_LIMIT, private=True) as source:
             size, digest = write_exclusive(artifact, source, 0o600)
         require((size, digest) == (inputs["archive_bytes"], inputs["archive_sha256"]), "copied artifact changed")
         destination = ROOT / "releases" / digest

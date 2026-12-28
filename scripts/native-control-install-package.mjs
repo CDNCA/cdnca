@@ -13,6 +13,8 @@ import { initialBaselineSemantics, verifyNativeManifestSignature } from './nativ
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const schema = 'cdnca.native-management.install/v1', signedSchema = 'cdnca.native-management.install/v2'
 const objectID = /^[a-f0-9]{40}$/, maximum = 1 << 30, smallLimit = 8 << 20, binaryLimit = 285229182
+// A management tar contains both binaries, migrations and preserved web assets.
+export const managementArchiveLimit = 512 << 20
 const encode = (value) => JSON.stringify(value, null, 2) + '\n'
 const sourcePaths = [
   'scripts/install-node.sh',
@@ -35,7 +37,8 @@ modes['release.manifest.sig'] = 0o644
 // source.bundle carries the whole Git history and grows with it: 768 MiB (was 512 MiB).
 // The outer package stays under `maximum` (1 GiB, also install-control.sh's download limit).
 const limits = Object.fromEntries(payloadPaths.map((name) => [name, name === 'source.bundle' ? 768 << 20
-  : ['native-management.tar', 'control-upgrade-runner', 'analytics-history-bootstrap', 'nats-server'].includes(name) ? binaryLimit : smallLimit]))
+  : name === 'native-management.tar' ? managementArchiveLimit
+  : ['control-upgrade-runner', 'analytics-history-bootstrap', 'nats-server'].includes(name) ? binaryLimit : smallLimit]))
 limits['release.manifest.sig'] = 128
 
 export function nativeControlInstallCommand(cwd, command, args, env = process.env) {
@@ -299,7 +302,7 @@ export function verifyNativeReleaseMigrations(manifest, source) {
 }
 
 export function validateNativeReleaseWithGo(archivePath, manifest, source, artifactPublicKeyPath) {
-  const archive = nativeControlInstallFile(archivePath, binaryLimit), signed = manifest.schema === 'cdnca.native-management.release/v2'
+  const archive = nativeControlInstallFile(archivePath, managementArchiveLimit), signed = manifest.schema === 'cdnca.native-management.release/v2'
   const module = path.join(source, 'services/control-api'), caller = fs.mkdtempSync(path.join(module, 'cmd/native-install-verify-'))
   if (signed) fs.writeFileSync(path.join(caller, 'trust.json'), encode({ version: 1, keys: [{ key_id: manifest.key_id, public_key_pem: fs.readFileSync(artifactPublicKeyPath, 'utf8') }] }), { flag: 'wx', mode: 0o600 })
   fs.writeFileSync(path.join(caller, 'main.go'), `package main
@@ -349,7 +352,7 @@ export function prepareNativeControlInstallPackage({ commit, remoteRef, initialB
   if (!baseline) origin.git('merge-base', '--is-ancestor', build.source.previous_commit, commit)
   const inherited = [['native-management.tar', build], ...(firstInstall ? [['control-upgrade-runner', build.runner]] : [])]
   for (const [name, expected] of inherited) {
-    const actual = nativeControlInstallFile(path.join(initial, name), binaryLimit)
+    const actual = nativeControlInstallFile(path.join(initial, name), limits[name])
     if (actual.sha256 !== expected.sha256 || actual.bytes !== expected.bytes) throw new Error('initial artifact digest mismatch')
   }
   const work = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'cdnca-control-install-package-')))

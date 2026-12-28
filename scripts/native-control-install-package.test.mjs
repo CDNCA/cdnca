@@ -637,7 +637,12 @@ test('each large-file cap and the total package cap reject sparse oversize files
   const fixture = nativeControlInstallFixture(t)
   withNativeControlInstallCommands(t, fixture); prepareNativeControlInstallPackage(fixture.options)
   const payload = path.join(fixture.options.outputDir, 'payload'), metadata = JSON.parse(fs.readFileSync(path.join(fixture.options.outputDir, 'install.manifest.json')))
-  for (const [name, limit] of [['native-management.tar', 285229182], ['control-upgrade-runner', 285229182], ['analytics-history-bootstrap', 285229182], ['source.bundle', 768 << 20]]) {
+  // The management archive also carries immutable assets from previous releases.
+  const archive = path.join(payload, 'native-management.tar'), savedArchive = fs.readFileSync(archive)
+  fs.truncateSync(archive, 288188928)
+  assert.equal(createNativeControlInstallManifest(payload, metadata).files.find((f) => f.path === 'native-management.tar').bytes, 288188928)
+  fs.writeFileSync(archive, savedArchive)
+  for (const [name, limit] of [['native-management.tar', 512 << 20], ['control-upgrade-runner', 285229182], ['analytics-history-bootstrap', 285229182], ['source.bundle', 768 << 20]]) {
     const filename = path.join(payload, name), saved = fs.readFileSync(filename)
     fs.truncateSync(filename, limit + 1)
     assert.throws(() => createNativeControlInstallManifest(payload, metadata), /size limit/)

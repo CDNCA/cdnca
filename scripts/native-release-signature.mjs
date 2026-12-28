@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { createNativeManifest, initialBaselineSemantics, nativeSchemaGateFacts, verifyNativeManifestSignature } from './native-release-package.mjs'
-import { nativeControlInstallCommand, nativeControlInstallFile, nativeControlInstallSource,
+import { managementArchiveLimit, nativeControlInstallCommand, nativeControlInstallFile, nativeControlInstallSource,
   verifyNativeControlInstallBundle, verifyNativeReleaseMigrations, validateNativeReleaseWithGo, buildNativeUpgradeRunner, nativeReleaseObfuscation } from './native-control-install-package.mjs'
 
 const encode = (value) => JSON.stringify(value, null, 2) + '\n'
@@ -18,7 +18,7 @@ export function finalizeNativeReleaseSignature({ buildDir, remoteRef, signatureP
       !fs.lstatSync(buildDir).isDirectory() || fs.realpathSync(buildDir) !== buildDir) throw new Error('invalid signing paths')
   const output = path.join(fs.realpathSync(path.dirname(outputDir)), path.basename(outputDir))
   if (fs.lstatSync(output, { throwIfNoEntry: false })) throw new Error('output exists; refusing to overwrite')
-  for (const [name, limit] of [['build.json', smallLimit], ['release.manifest.json', smallLimit], ['native-management.unsigned.tar', binaryLimit]]) {
+  for (const [name, limit] of [['build.json', smallLimit], ['release.manifest.json', smallLimit], ['native-management.unsigned.tar', managementArchiveLimit]]) {
     nativeControlInstallFile(path.join(buildDir, name), limit)
   }
   nativeControlInstallFile(fs.realpathSync(signaturePath), 128)
@@ -30,7 +30,7 @@ export function finalizeNativeReleaseSignature({ buildDir, remoteRef, signatureP
       encode(createNativeManifest(payload, manifest)) !== raw.toString('utf8') ||
       !fs.readFileSync(path.join(payload, 'release.manifest.json')).equals(raw) ||
       fs.lstatSync(path.join(payload, 'release.manifest.sig'), { throwIfNoEntry: false })) throw new Error('unsigned payload differs from signed manifest')
-  const unsigned = nativeControlInstallFile(path.join(buildDir, 'native-management.unsigned.tar'), binaryLimit)
+  const unsigned = nativeControlInstallFile(path.join(buildDir, 'native-management.unsigned.tar'), managementArchiveLimit)
   if (build.schema !== 'cdnca.native-management.unsigned-build/v2' || build.file !== 'native-management.unsigned.tar' || build.signing_required !== true ||
       build.sha256 !== unsigned.sha256 || build.bytes !== unsigned.bytes || build.version !== manifest.version || build.built_at !== manifest.built_at ||
       !isDeepStrictEqual(build.source, manifest.source)) throw new Error('unsigned build provenance mismatch')
@@ -69,9 +69,9 @@ export function finalizeNativeReleaseSignature({ buildDir, remoteRef, signatureP
       ? ['--uid', '0', '--gid', '0', '--uname', '', '--gname', '', '--no-mac-metadata'] : ['--owner=0', '--group=0', '--numeric-owner']
     const archive = path.join(work, 'native-management.tar')
     nativeControlInstallCommand(staging, 'tar', ['--format=ustar', ...ownership, '-cf', archive, '-T', path.join(work, 'members')], { ...process.env, COPYFILE_DISABLE: '1' })
-    const artifact = nativeControlInstallFile(archive, binaryLimit)
+    const artifact = nativeControlInstallFile(archive, managementArchiveLimit)
     validateNativeReleaseWithGo(archive, manifest, source, publicKeyPath)
-    if (!isDeepStrictEqual(nativeControlInstallFile(archive, binaryLimit), artifact)) throw new Error('archive changed during validation')
+    if (!isDeepStrictEqual(nativeControlInstallFile(archive, managementArchiveLimit), artifact)) throw new Error('archive changed during validation')
     let runner
     if (build.runner) {
       runner = nativeControlInstallFile(path.join(buildDir, 'control-upgrade-runner'), binaryLimit)
@@ -92,7 +92,7 @@ export function finalizeNativeReleaseSignature({ buildDir, remoteRef, signatureP
       ...(build.schema_gate ? { schema_gate: build.schema_gate } : {}) }
     fs.mkdirSync(output, { mode: 0o700 })
     fs.copyFileSync(archive, path.join(output, 'native-management.tar'), fs.constants.COPYFILE_EXCL); fs.chmodSync(path.join(output, 'native-management.tar'), 0o600)
-    if (!isDeepStrictEqual(nativeControlInstallFile(path.join(output, 'native-management.tar'), binaryLimit), { ...artifact, mode: 0o600 })) throw new Error('archive changed while copying')
+    if (!isDeepStrictEqual(nativeControlInstallFile(path.join(output, 'native-management.tar'), managementArchiveLimit), { ...artifact, mode: 0o600 })) throw new Error('archive changed while copying')
     fs.writeFileSync(path.join(output, 'release.manifest.json'), raw, { flag: 'wx', mode: 0o644 })
     fs.writeFileSync(path.join(output, 'release.manifest.sig'), signature.replace(/\n$/, '') + '\n', { flag: 'wx', mode: 0o644 })
     if (runner) { fs.copyFileSync(path.join(work, 'control-upgrade-runner'), path.join(output, 'control-upgrade-runner'), fs.constants.COPYFILE_EXCL); fs.chmodSync(path.join(output, 'control-upgrade-runner'), 0o755) }

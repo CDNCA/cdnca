@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { createNativeManifest, preserveNativeWebFiles, verifyNativeManifestSignature } from './native-release-package.mjs'
-import { nativeControlInstallCommand, nativeControlInstallFile } from './native-control-install-package.mjs'
+import { managementArchiveLimit as archiveLimit, nativeControlInstallCommand, nativeControlInstallFile } from './native-control-install-package.mjs'
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const schema = 'cdnca.native-management.release/v2', smallLimit = 8 << 20, archiveLimit = 285229182
+const schema = 'cdnca.native-management.release/v2', smallLimit = 8 << 20, binaryLimit = 285229182
 const initialPredecessor = '8b26d83421351b96a715fefa1d7f4fcdbb94ed1a'
 const encode = (value) => JSON.stringify(value, null, 2) + '\n'
 const hash = (value) => createHash('sha256').update(value).digest('hex')
@@ -92,7 +92,7 @@ function schemaBuildTar(filename, manifest, raw, signature, destination) {
 }
 
 function schemaBuildELF(filename, arch) {
-  nativeControlInstallFile(filename, archiveLimit)
+  nativeControlInstallFile(filename, binaryLimit)
   const descriptor = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW), header = Buffer.alloc(64)
   try {
     if (fs.readSync(descriptor, header, 0, 64, 0) !== 64 || !header.subarray(0, 7).equals(Buffer.from('\x7fELF\x02\x01\x01', 'binary')) ||
@@ -124,12 +124,12 @@ function schemaBuildSource(commit, remoteRef) {
 }
 
 function schemaBuildRunner(directory, build, manifest, snapshots) {
-  const filename = path.join(directory, 'control-upgrade-runner'), fact = nativeControlInstallFile(filename, archiveLimit)
+  const filename = path.join(directory, 'control-upgrade-runner'), fact = nativeControlInstallFile(filename, binaryLimit)
   if (!isDeepStrictEqual(build.runner, { file: 'control-upgrade-runner', sha256: fact.sha256, bytes: fact.bytes,
     source: { commit: manifest.source.commit, tree: manifest.source.tree }, platform: manifest.platform,
     version: manifest.version, signing_required: true }) || fact.mode !== 0o755) throw new Error('runner provenance mismatch')
   schemaBuildELF(filename, manifest.platform.arch)
-  snapshots.push({ filename, limit: archiveLimit, fact })
+  snapshots.push({ filename, limit: binaryLimit, fact })
 }
 
 function verifySchemaUpgradeInputs(options, work) {
