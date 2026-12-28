@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { chmodSync, chownSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { spawnSync } from './helpers/large-bash-script.mjs'
@@ -14,7 +14,7 @@ Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]).copy(elf)
 elf.writeUInt16LE(2, 16)
 elf.writeUInt16LE(62, 18)
 
-function runnerInstallerFixture(signed = false) {
+function runnerInstallerFixture(signed = false, archiveMiB = 0) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'cdnca-native-runner-installer.')))
   const file = (path, body, mode = 0o600) => {
     const target = join(root, path)
@@ -24,9 +24,15 @@ function runnerInstallerFixture(signed = false) {
   }
   const directory = (path, mode) => { mkdirSync(join(root, path), { recursive: true }); chmodSync(join(root, path), mode) }
   const archive = Buffer.from('fixture only: full signed archive verification belongs to the caller\n')
-  const baselineSHA = digest(archive)
+  const hash = createHash('sha256')
+  if (archiveMiB) {
+    const block = Buffer.alloc(1 << 20)
+    for (let i = 0; i < archiveMiB; i++) hash.update(block)
+  } else hash.update(archive)
+  const baselineSHA = hash.digest('hex')
   const release = `data/cdnca-native-root/cdnca/releases/${baselineSHA}`
-  file(`data/cdnca-native-root/cdnca/artifacts/${baselineSHA}.tar`, archive)
+  const tar = file(`data/cdnca-native-root/cdnca/artifacts/${baselineSHA}.tar`, archiveMiB ? '' : archive)
+  if (archiveMiB) truncateSync(tar, archiveMiB * (1 << 20))
   const key = signed ? generateKeyPairSync('ed25519') : null
   const manifest = JSON.stringify(signed ? { schema: 'cdnca.native-management.release/v2', key_id: 'artifact-fixture' } : { schema: 'cdnca.native-management.release/v1' })
   file(`${release}/release.manifest.json`, manifest, 0o644)
@@ -145,6 +151,19 @@ test('native runner static check never executes the runner, mutates inputs, or c
     assert.equal(existsSync(join(value.root, 'run/cdnca-upgrade/status.json')), false)
     assert.equal(existsSync(join(value.root, 'usr/local/libexec/cdnca/native-control-upgrade-runner')), false)
     assert.equal(existsSync(join(value.root, 'etc/tmpfiles.d/cdnca-native-control-upgrade-runner.conf')), false)
+  } finally { rmSync(value.root, { recursive: true, force: true }) }
+})
+
+test('signed runner checks the full management tar independently of the executable size limit', () => {
+  const value = runnerInstallerFixture(true, 275)
+  try {
+    const result = runRunnerInstaller(value)
+    assert.equal(result.status, 0, result.stderr)
+    const tar = join(value.root, `data/cdnca-native-root/cdnca/artifacts/${value.baselineSHA}.tar`)
+    truncateSync(tar, 275 * (1 << 20) - 1)
+    assert.notEqual(runRunnerInstaller(value).status, 0, 'modified archive')
+    truncateSync(tar, (512 << 20) + 1)
+    assert.notEqual(runRunnerInstaller(value).status, 0, 'oversized archive')
   } finally { rmSync(value.root, { recursive: true, force: true }) }
 })
 

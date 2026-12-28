@@ -44,7 +44,7 @@ def native_runner_directory(path):
         cursor = os.path.dirname(cursor)
     return os.lstat(path)
 
-def native_runner_file(path, maximum=1048576, secret=False, modes=None, empty=False):
+def native_runner_file(path, maximum=1048576, secret=False, modes=None, empty=False, expected_sha256=None):
     native_runner_require(os.path.isabs(path) and os.path.normpath(path) == path)
     native_runner_directory(os.path.dirname(path))
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
@@ -53,9 +53,22 @@ def native_runner_file(path, maximum=1048576, secret=False, modes=None, empty=Fa
                               not info.st_mode & 0o022 and (empty or info.st_size > 0) and info.st_size <= maximum)
         native_runner_require(not secret or not info.st_mode & 0o077)
         native_runner_require(modes is None or stat.S_IMODE(info.st_mode) in modes)
-        data = source.read(maximum + 1)
+        if expected_sha256 is None:
+            data = source.read(maximum + 1)
+            native_runner_require(len(data) == info.st_size)
+        else:
+            # The management tar includes the web history. Hash it without buffering the archive.
+            data = None
+            digest = hashlib.sha256()
+            remaining = info.st_size
+            while remaining:
+                chunk = source.read(min(remaining, 1 << 20))
+                native_runner_require(chunk)
+                digest.update(chunk)
+                remaining -= len(chunk)
+            native_runner_require(not source.read(1) and digest.hexdigest() == expected_sha256)
         after = os.fstat(source.fileno())
-        native_runner_require(len(data) == info.st_size and all(getattr(after, field) == getattr(info, field) for field in
+        native_runner_require(all(getattr(after, field) == getattr(info, field) for field in
                               ("st_dev", "st_ino", "st_mode", "st_uid", "st_gid", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")))
         return data
 
@@ -232,7 +245,7 @@ try:
     target = RELEASE + "/releases/" + args.baseline_sha256
     native_runner_require(stat.S_ISLNK(current.st_mode) and current.st_uid == OWNER and os.readlink(RELEASE + "/current") == target)
     native_runner_directory(target)
-    native_runner_digest(native_runner_file(RELEASE + "/artifacts/" + args.baseline_sha256 + ".tar", 285229182), args.baseline_sha256)
+    native_runner_file(RELEASE + "/artifacts/" + args.baseline_sha256 + ".tar", 512 << 20, expected_sha256=args.baseline_sha256)
     encoded_manifest = native_runner_file(target + "/release.manifest.json", 8388608, modes=(0o644,))
     manifest = json.loads(encoded_manifest, object_pairs_hook=native_runner_json)
     native_runner_require(isinstance(manifest, dict) and manifest.get("schema") ==
